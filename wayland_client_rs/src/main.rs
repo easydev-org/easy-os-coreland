@@ -41,7 +41,7 @@ pub extern "C" fn _start() -> ! {
 
     // Ship the whole message stream to the compositor in <=8-word IPC chunks.
     c.flush(|words| {
-        e::sendv(COMP_EP, words);
+        e::sendv(e::find_endpoint().unwrap_or(COMP_EP), words);
     });
 
     e::log(DONE);
