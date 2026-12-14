@@ -52,8 +52,16 @@ const TABLE_OFF: usize = 16;
 const P_PATH: usize = 1024; // path (blk writes only [0..512] slot0; keep path clear)
 const P_TOKEN: usize = 1280; // u64 token (disjoint from blk scratch/staging/ELF)
 const P_CHUNK: usize = 1288; // u64 chunk index
+const P_FLAGS: usize = 1296; // u64 open flags (bit0=create, bit1=truncate)
 const P_DATA: usize = 512; // chunk data lands here (blk uses [0..512])
+const P_WDATA: usize = 1536; // write payload for WRITE_CHUNK (clear of blk scratch/path)
 const CHUNK: usize = 512;
+// Superblock sector 0 holds at most 7 64-byte entries after the 16-byte header
+// (16 + 7*64 = 464 <= 512). We cap writes-visible files at 7 so the whole table
+// lives in one sector and persist is a single read-modify-write (simplest correct).
+const TABLE_MAX: usize = 7;
+const FLAG_CREATE: u64 = 1 << 0;
+const FLAG_TRUNC: u64 = 1 << 1;
 
 const UP: u64 = 0x7001;
 const PARSED: u64 = 0x7002;
@@ -100,6 +108,45 @@ impl Entry {
 fn drv_read(sector: u64, slot: u64) -> u64 {
     e::send(DRV_REQ, sector * 8 + slot);
     e::recv(DRV_REP)
+}
+
+/// Ask the ring-3 blk driver to write `sector` from page slot `slot` (0..7).
+fn drv_write(sector: u64, slot: u64) -> u64 {
+    e::send(DRV_REQ, (-(((sector * 8 + slot) as i64) + 2)) as u64);
+    e::recv(DRV_REP)
+}
+
+/// High-water sector: one past the last data sector used by any entry. New files
+/// are placed here. Falls back to 1 (data starts right after the superblock).
+fn high_water(count: usize, ents: &[Entry; MAX_FILES]) -> u64 {
+    let mut hi = 1u64;
+    let mut i = 0usize;
+    while i < count {
+        let end = ents[i].data_sector + (ents[i].length + 511) / 512;
+        if end > hi {
+            hi = end;
+        }
+        i += 1;
+    }
+    hi
+}
+
+/// Persist the whole table into sector 0 (single read-modify-write): magic, count,
+/// then the entries. Writes via the blk driver from pg[0..512].
+fn flush_table(pg: *mut u8, count: usize, ents: &[Entry; MAX_FILES]) -> bool {
+    unsafe { core::ptr::write_bytes(pg, 0, 512) };
+    unsafe { core::ptr::copy_nonoverlapping(b"EASYFS02".as_ptr(), pg, 8) };
+    wr64(unsafe { pg.add(8) }, count as u64);
+    let mut i = 0usize;
+    while i < count {
+        let e = &ents[i];
+        let off = TABLE_OFF + i * ENTRY;
+        unsafe { core::ptr::copy_nonoverlapping(e.name.as_ptr(), pg.add(off), NAME_FIELD) };
+        wr64(unsafe { pg.add(off + DSEC_OFF) }, e.data_sector);
+        wr64(unsafe { pg.add(off + LEN_OFF) }, e.length);
+        i += 1;
+    }
+    drv_write(0, 0) == 0
 }
 
 /// Read the on-disk table entry `i` (may be on a later sector for i>=8). Reads
@@ -215,6 +262,82 @@ pub extern "C" fn _start() -> ! {
                 let len = ents[tok - 1].length;
                 e::send(REP_EP, (len << 16) | (tok as u64 & 0xffff));
             }
+            continue;
+        }
+        if req == -12 {
+            // OPEN: path at P_PATH, flags at P_FLAGS. Returns handle = (len<<16)|token.
+            // flags bit0=create, bit1=truncate. This is the fd-style entry: the token
+            // IS the handle (a stable index into the table) that later READ/WRITE/CLOSE
+            // operate on. (M2: handle = table index; a fuller per-fd state is future work.)
+            let mut plen = 0usize;
+            while plen < 255 && unsafe { *pg.add(P_PATH + plen) } != 0 {
+                plen += 1;
+            }
+            let path = unsafe { core::slice::from_raw_parts(pg.add(P_PATH), plen) };
+            let flags = rd64(unsafe { pg.add(P_FLAGS) });
+            let mut tok = lookup(count, &ents, path);
+            if tok == 0 {
+                if flags & FLAG_CREATE == 0 {
+                    e::send(REP_EP, 0);
+                    continue;
+                }
+                if count >= TABLE_MAX {
+                    e::send(REP_EP, 0); // table full (single-sector table cap)
+                    continue;
+                }
+                // New file: place its data at the high-water sector, length 0.
+                let dsec = high_water(count, &ents);
+                let mut name = [0u8; NAME_FIELD];
+                let nb = core::cmp::min(plen, NAME_FIELD - 1);
+                for k in 0..nb { name[k] = path[k]; }
+                ents[count] = Entry { data_sector: dsec, length: 0, name };
+                count += 1;
+                tok = count;
+                if !flush_table(pg, count, &ents) {
+                    e::send(REP_EP, 0);
+                    continue;
+                }
+            } else if flags & FLAG_TRUNC != 0 {
+                ents[tok - 1].length = 0;
+                if !flush_table(pg, count, &ents) {
+                    e::send(REP_EP, 0);
+                    continue;
+                }
+            }
+            let len = ents[tok - 1].length;
+            e::send(REP_EP, (len << 16) | (tok as u64 & 0xffff));
+            continue;
+        }
+        if req == -13 {
+            // WRITE_CHUNK: token at P_TOKEN, chunk index at P_CHUNK, payload at P_WDATA.
+            // Writes up to CHUNK bytes at chunk*CHUNK. Extends the file length. Persists.
+            let tok = rd64(unsafe { pg.add(P_TOKEN) }) as usize;
+            let chunk = rd64(unsafe { pg.add(P_CHUNK) }) as usize;
+            if tok == 0 || tok > count {
+                e::send(REP_EP, 0);
+                continue;
+            }
+            let off = chunk * CHUNK;
+            let sector = ents[tok - 1].data_sector + (off / 512) as u64;
+            // Copy payload (P_WDATA) into blk slot 0, then write the sector.
+            let n = CHUNK;
+            for k in 0..n {
+                unsafe { *pg.add(k) = *pg.add(P_WDATA + k) };
+            }
+            if drv_write(sector, 0) != 0 {
+                e::send(REP_EP, 0);
+                continue;
+            }
+            // Extend length if needed.
+            let newlen = (off + CHUNK) as u64;
+            if newlen > ents[tok - 1].length {
+                ents[tok - 1].length = newlen;
+                if !flush_table(pg, count, &ents) {
+                    e::send(REP_EP, 0);
+                    continue;
+                }
+            }
+            e::send(REP_EP, CHUNK as u64);
             continue;
         }
         if req == -11 {
