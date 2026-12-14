@@ -22,7 +22,7 @@ use libeasyrt as e;
 
 use smoltcp::iface::{Config, Interface, SocketSet, SocketStorage};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
-use smoltcp::socket::udp::{PacketBuffer, PacketMetadata, Socket as UdpSocket};
+
 use smoltcp::socket::tcp::{Socket as TcpSocket, SocketBuffer as TcpBuffer, State as TcpState};
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr};
@@ -66,12 +66,6 @@ const UP: u64 = 0xF001;
 const READY: u64 = 0xF002;
 const BAD: u64 = 0xFBA0;
 const NET_IP: u64 = 0xF010;
-const UDP_ECHO: u64 = 0xF012;
-const POLLS: u64 = 0xF013;
-const TCP_ACCEPT: u64 = 0xF020;
-const TCP_DATA: u64 = 0xF021;
-const TCP_CLOSE: u64 = 0xF022;
-static mut TCP_WAS_ESTAB: bool = false;
 
 #[inline]
 // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
@@ -248,28 +242,24 @@ impl<'a> TxToken for NetTxToken<'a> {
     }
 }
 
-const ECHO_PORT: u16 = 7;
-const TCP_BUF: usize = 2048;
+const TCP_BUF: usize = 8192;
+
+struct Sess { listen: bool, port: u16, connected: bool }
+static mut TST: Sess = Sess { listen: false, port: 0, connected: false };
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
-
     let dev = match e::find_device() { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let mmio = match e::device_map(dev) { Some(b) => b, None => { e::log(BAD); e::exit(1); } };
-
     let rxq_s = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let txq_s = match e::find_cap_nth(e::CAP_SHAREDPAGE, 1) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let rxb_s = match e::find_cap_nth(e::CAP_SHAREDPAGE, 2) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
-
-    let rxq = Queue { base: match e::map_shared(rxq_s) { Some(v) => v, None => { e::log(BAD); e::exit(1); } }, phys: e::shared_phys(rxq_s), last_used: 0 };
-    let txq = Queue { base: match e::map_shared(txq_s) { Some(v) => v, None => { e::log(BAD); e::exit(1); } }, phys: e::shared_phys(txq_s), last_used: 0 };
-    let rxb_va = match e::map_shared(rxb_s) { Some(v) => v, None => { e::log(BAD); e::exit(1); } };
+    let rxq = Queue { base: e::map_shared(rxq_s).unwrap(), phys: e::shared_phys(rxq_s), last_used: 0 };
+    let txq = Queue { base: e::map_shared(txq_s).unwrap(), phys: e::shared_phys(txq_s), last_used: 0 };
+    let rxb_va = e::map_shared(rxb_s).unwrap();
     let rxb_pa = e::shared_phys(rxb_s);
-
-    let mut device = match VirtioNet::init(mmio, rxq, txq, rxb_va, rxb_pa) {
-        Some(d) => d, None => { e::log(BAD); e::exit(1); }
-    };
+    let mut device = match VirtioNet::init(mmio, rxq, txq, rxb_va, rxb_pa) { Some(d)=>d, None=>{ e::log(BAD); e::exit(1);} };
 
     let mac = EthernetAddress(device.mac);
     let mut config = Config::new(HardwareAddress::Ethernet(mac));
@@ -279,104 +269,136 @@ pub extern "C" fn _start() -> ! {
     let _ = iface.routes_mut().add_default_ipv4_route(smoltcp::wire::Ipv4Address::new(10, 0, 2, 2));
     e::log(NET_IP);
 
-    let mut udp_rx_meta = [PacketMetadata::EMPTY; 16];
-    let mut udp_tx_meta = [PacketMetadata::EMPTY; 16];
-    let mut udp_rx_payload = [0u8; 2048];
-    let mut udp_tx_payload = [0u8; 2048];
-    let udp_socket = UdpSocket::new(
-        PacketBuffer::new(&mut udp_rx_meta[..], &mut udp_rx_payload[..]),
-        PacketBuffer::new(&mut udp_tx_meta[..], &mut udp_tx_payload[..]),
-    );
-
     let mut tcp_rx = [0u8; TCP_BUF];
     let mut tcp_tx = [0u8; TCP_BUF];
-    let mut tcp_socket = TcpSocket::new(TcpBuffer::new(&mut tcp_rx[..]), TcpBuffer::new(&mut tcp_tx[..]));
-    let _ = tcp_socket.listen(ECHO_PORT);
-
-    let mut sockets_storage = [SocketStorage::EMPTY; 2];
+    let tcp_socket = TcpSocket::new(TcpBuffer::new(&mut tcp_rx[..]), TcpBuffer::new(&mut tcp_tx[..]));
+    let mut sockets_storage = [SocketStorage::EMPTY; 1];
     let mut sockets = SocketSet::new(&mut sockets_storage[..]);
-    let udp_handle = sockets.add(udp_socket);
     let tcp_handle = sockets.add(tcp_socket);
-    {
-        let s = sockets.get_mut::<UdpSocket>(udp_handle);
-        let _ = s.bind(ECHO_PORT);
-    }
+
+    let req_ep = e::find_endpoint_nth(0);
+    let rep_ep = e::find_endpoint_nth(1);
+    e::log(0xF030 | ((if req_ep.is_some() {1u64} else {0}) << 16) | ((if rep_ep.is_some() {1u64} else {0}) << 20));
+    // If no service endpoints were granted, fall back to the legacy echo on port 7.
+    if req_ep.is_none() { let _ = sockets.get_mut::<TcpSocket>(tcp_handle).listen(7); }
 
     e::log(READY);
-
     let mut polls: u64 = 0;
     loop {
-        let t = now();
-        iface.poll(t, &mut device, &mut sockets);
-
-        loop {
-            let s = sockets.get_mut::<UdpSocket>(udp_handle);
-            if !s.can_recv() { break; }
-            let mut data = [0u8; 2048];
-            match s.recv_slice(&mut data) {
-                Ok((n, meta)) => { let _ = s.send_slice(&data[..n], meta); e::log(UDP_ECHO | ((n as u64) << 16)); }
-                Err(_) => break,
-            }
+        iface.poll(now(), &mut device, &mut sockets);
+        let s = sockets.get_mut::<TcpSocket>(tcp_handle);
+        let est = s.state() == TcpState::Established;
+        unsafe { TST.connected = est; }
+        // Re-arm a listener once the previous connection has fully closed.
+        if unsafe { TST.listen } && s.state() == TcpState::Closed {
+            let _ = s.listen(unsafe { TST.port });
         }
 
-        {
-            let s = sockets.get_mut::<TcpSocket>(tcp_handle);
-            let st = s.state();
-            let is_estab = st == TcpState::Established;
-            // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
-            let was_estab = unsafe { TCP_WAS_ESTAB };
-            if is_estab && !was_estab { e::log(TCP_ACCEPT); }
-            // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
-            unsafe { TCP_WAS_ESTAB = is_estab; }
-
-            // Re-arm the listener for the next connection. A short-lived echo
-            // server must NOT wait out TIME_WAIT: while the socket sits in
-            // TimeWait/Closing/LastAck (is_open()==true) the next SYN is refused
-            // (RST). abort() drops it straight to Closed so we can re-listen now.
-            match s.state() {
-                TcpState::Closed => { let _ = s.listen(ECHO_PORT); }
-                TcpState::TimeWait | TcpState::Closing | TcpState::LastAck | TcpState::CloseWait
-                    if !s.may_recv() => { s.abort(); let _ = s.listen(ECHO_PORT); }
-                _ => {}
-            }
-
-            // Echo: only move as many bytes as we can immediately enqueue, so we
-            // NEVER dequeue data we cannot send (that would drop bytes and stall
-            // large transfers -> the peer times out and resets). Repeat until
-            // either the recv buffer is empty or the send window is full.
-            if s.may_recv() {
-                let mut total = 0u64;
-                loop {
-                    if !s.can_recv() { break; }
-                    let can = s.send_capacity() - s.send_queue();
-                    if can == 0 { break; }
-                    let mut data = [0u8; TCP_BUF];
-                    let want = core::cmp::min(can, TCP_BUF);
-                    match s.recv_slice(&mut data[..want]) {
-                        Ok(n) if n > 0 => {
-                            total += n as u64;
-                            let mut off = 0usize;
-                            while off < n {
-                                match s.send_slice(&data[off..n]) {
-                                    Ok(w) if w > 0 => off += w,
-                                    _ => break,
-                                }
+        if let (Some(req), Some(rep)) = (req_ep, rep_ep) {
+            let mut w = [0u64; 8];
+            let n = e::recvv_nb(req, &mut w);
+            if n > 0 {
+                let op = w[0] & 0xFFFF_FFFF;
+                let arg = w[0] >> 32; // length for READ/WRITE
+                let s = sockets.get_mut::<TcpSocket>(tcp_handle);
+                if op == e::tcp::OP_OPEN {
+                    let r = handle_open(s, iface.context(), &w[1..n]);
+                    e::send(rep, if r {1} else {0});
+                } else if op == e::tcp::OP_CLOSE {
+                    s.abort();
+                    unsafe { TST.listen = false; TST.connected = false; }
+                    e::send(rep, 0);
+                } else if op == e::tcp::OP_STATE {
+                    e::send(rep, if s.state()==TcpState::Established {1} else {0});
+                } else if op == e::tcp::OP_WRITE || op == e::tcp::OP_READ {
+                    // Map the client's data buffer (cap delivered with this request)
+                    // and stream bytes between it and the socket buffer.
+                    let cap_len = arg.max(1) as usize;
+                    let r = match e::recv_buffer(cap_len) {
+                        Some(mut buf) => {
+                            if op == e::tcp::OP_WRITE {
+                                do_write(s, buf.as_mut_slice(), arg as usize)
+                            } else {
+                                do_read(s, buf.as_mut_slice(), arg as usize)
                             }
                         }
-                        _ => break,
-                    }
+                        None => 0,
+                    };
+                    e::send(rep, r);
+                } else {
+                    e::send(rep, 0);
                 }
-                if total > 0 { e::log(TCP_DATA | (total << 16)); }
-            } else if s.may_send() {
-                // Peer half-closed and nothing left to echo: shut our half too.
-                s.close();
             }
-            if s.state() == TcpState::TimeWait { e::log(TCP_CLOSE); }
         }
 
         polls = polls.wrapping_add(1);
-        if polls % 200_000 == 0 { e::log(POLLS); }
+        let _ = polls;
     }
+}
+
+/// Parse "listen:PORT" or "connect:IP:PORT" packed into words (little-endian
+/// bytes from words[0] onward) and arm/connect the socket.
+fn handle_open(s: &mut TcpSocket, cx: &mut smoltcp::iface::Context, words: &[u64]) -> bool {
+    // Reassemble up to 15 spec bytes.
+    let mut spec = [0u8; 40];
+    let mut k = 0usize;
+    for wi in 0..words.len() {
+        for bi in 0..8 { if k < 31 { spec[k] = ((words[wi] >> (bi*8)) & 0xff) as u8; k += 1; } }
+    }
+    let spec = e::rd_cstr(&spec, 0);
+    if let Some(rest) = spec.strip_prefix(b"listen:") {
+        let port = parse_u16(rest).unwrap_or(0);
+        if port == 0 { return false; }
+        unsafe { TST.listen = true; TST.port = port; }
+        // Re-arm listener even if the socket is currently in TIME_WAIT.
+        if s.state() != TcpState::Closed { s.abort(); }
+        s.listen(port).is_ok()
+    } else if let Some(rest) = spec.strip_prefix(b"connect:") {
+        // rest = "a.b.c.d:port"
+        let colon = match rest.iter().position(|&c| c == b':') { Some(p)=>p, None=>return false };
+        let ipb = &rest[..colon];
+        let mut oct = [0u8; 4];
+        let mut oi = 0; let mut cur = 0u32; let mut any = false;
+        for &c in ipb.iter() {
+            if c == b'.' { if oi < 4 { oct[oi] = cur as u8; } oi += 1; cur = 0; any = false; }
+            else if c.is_ascii_digit() { cur = cur*10 + (c-b'0') as u32; any = true; }
+        }
+        if oi < 4 { oct[oi] = cur as u8; }
+        let _ = any;
+        let port = parse_u16(&rest[colon+1..]).unwrap_or(0);
+        if port == 0 { return false; }
+        let addr = smoltcp::wire::IpAddress::v4(oct[0], oct[1], oct[2], oct[3]);
+        let remote = smoltcp::wire::IpEndpoint::new(addr, port);
+        // smoltcp rejects local port 0; use a fixed ephemeral source port.
+        let local = smoltcp::wire::IpListenEndpoint { addr: None, port: 49152 };
+        s.connect(cx, remote, local).is_ok()
+    } else {
+        false
+    }
+}
+
+fn parse_u16(b: &[u8]) -> Option<u16> {
+    let mut v: u32 = 0; let mut any = false;
+    for &c in b { if c.is_ascii_digit() { v = v*10 + (c-b'0') as u32; any = true; } else if any { break; } }
+    if any && v <= 65535 { Some(v as u16) } else { None }
+}
+
+/// Write `n` bytes from `buf` to the socket; returns bytes queued (0 if not ready).
+fn do_write(s: &mut TcpSocket, buf: &mut [u8], n: usize) -> u64 {
+    if !s.may_send() { return 0; }
+    let cap = s.send_capacity() - s.send_queue();
+    let m = core::cmp::min(core::cmp::min(n, cap), buf.len());
+    if m == 0 { return 0; }
+    match s.send_slice(&buf[..m]) { Ok(w) => w as u64, _ => 0 }
+}
+
+/// Read up to `n` bytes from the socket into `buf`; returns bytes read.
+fn do_read(s: &mut TcpSocket, buf: &mut [u8], n: usize) -> u64 {
+    if !s.may_recv() { return 0; }
+    let m = core::cmp::min(n, buf.len());
+    if m == 0 { return 0; }
+    if !s.can_recv() { return 0; }
+    match s.recv_slice(&mut buf[..m]) { Ok(r) => r as u64, _ => 0 }
 }
 
 fn now() -> Instant { Instant::from_millis(e::clock_millis() as i64) }

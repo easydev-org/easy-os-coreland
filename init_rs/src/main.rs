@@ -82,6 +82,8 @@ fn ensure_load_arena() -> bool {
 }
 /// Cap slot of the shared client<->compositor endpoint (created once, passed to both).
 static mut CLIENT_EP: isize = -1; // -1 = not created (slot 0 is valid!)
+static mut NET_REQ: isize = -1; // TCP-terminal request endpoint (client SEND -> netstack RECV)
+static mut NET_REP: isize = -1; // TCP-terminal reply endpoint (netstack SEND -> client RECV)
 const FS_REQ: u64 = 50;
 const FS_REP: u64 = 51;
 
@@ -172,6 +174,13 @@ pub extern "C" fn _start() -> ! {
     if let Some(ep) = e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_SEND | e::CAP_RECV) {
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         unsafe { CLIENT_EP = ep as isize; }
+    }
+    // TCP-terminal endpoints: one request + one reply endpoint, shared by netstack
+    // (RECV req / SEND rep) and a NETCLIENT service (SEND req / RECV rep).
+    // SAFETY: single-threaded statics, set once at startup.
+    unsafe {
+        if let Some(e1) = e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_SEND | e::CAP_RECV) { NET_REQ = e1 as isize; }
+        if let Some(e2) = e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_SEND | e::CAP_RECV) { NET_REP = e2 as isize; }
     }
 
     // Pass 1: spawn everything, granting caps per need.
@@ -472,6 +481,11 @@ fn grant_role(role: u32, target: usize) {
                     let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
                 }
             }
+            // TCP-terminal endpoints: netstack receives requests, sends replies.
+            unsafe {
+                if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_RECV); }
+                if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_SEND); }
+            }
         }
         _ => {}
     }
@@ -584,6 +598,14 @@ fn grant(svc: Service, target: usize) {
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
             return;
         }
+        role::NETCLIENT => {
+            // SAFETY: single-threaded statics; client SEND req / RECV rep.
+            unsafe {
+                if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_SEND); }
+                if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_RECV); }
+            }
+            return;
+        }
         role::NET => {
             // device (net), then 4 DMA shared pages minted here so the driver sees
             // SharedPage#0=rxq, #1=txq, #2=rxbuf, #3=data (by kind+order).
@@ -593,6 +615,11 @@ fn grant(svc: Service, target: usize) {
                 if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
                     let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
                 }
+            }
+            // SAFETY: single-threaded statics; netstack RECV req / SEND rep.
+            unsafe {
+                if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_RECV); }
+                if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_SEND); }
             }
             return;
         }

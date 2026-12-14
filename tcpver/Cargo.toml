@@ -1,0 +1,9 @@
+[package]
+name="tcpver"
+version="0.1.0"
+edition="2021"
+[[bin]]
+name="tcpver"
+path="src/main.rs"
+[dependencies]
+libeasyrt={workspace=true}
