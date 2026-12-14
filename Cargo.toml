@@ -2,6 +2,7 @@
 exclude = ["easyemu_vmm_rs"]
 resolver = "2"
 members = [
+    "minixver",
     "tcpver",
     "fsver",
     "asyncdemo",

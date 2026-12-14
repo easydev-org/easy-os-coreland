@@ -36,8 +36,12 @@ const P_WDATA: usize = 1536;
 const BS: usize = 1024;
 const MAGIC: u16 = 0x138F;
 const INO_SIZE: usize = 32;
-const DIR_ENTRY: usize = 16;
-const NAME_LEN: usize = 14;
+// Minix v1 with 30-char names (magic 0x138F): a directory entry is a 2-byte
+// inode number followed by a 30-byte NUL-padded name, i.e. 32 bytes total.
+// (The 14-char variant, magic 0x137F, uses 16-byte entries.) We target 0x138F
+// to match util-linux mkfs.minix -1 defaults and stay fsck-clean.
+const DIR_ENTRY: usize = 32;
+const NAME_LEN: usize = 30;
 const MAX_INODES: usize = 256;
 
 const UP: u64 = 0x7F01;
@@ -144,9 +148,12 @@ impl Fs {
     fn rebuild_zone_bitmap(&self) {
         let mut bm = [0u8; BS];
         if !read_bytes(self.zone_bitmap_block() * BS as u64, &mut bm) { return; }
-        // Clear all data-zone bits first (we recompute them).
+        // Clear all data-zone bits first (we recompute them). The zmap uses the
+        // fsck.minix v1 convention: physical zone Z <-> bit (Z - (firstdata - 1)),
+        // so clear via zbit(Z) (NOT the absolute zone number).
         for z in self.sb.firstdata..self.sb.nzones {
-            bm[z/8] &= !(1 << (z%8));
+            let bit = self.zbit(z);
+            if bit/8 < bm.len() { bm[bit/8] &= !(1 << (bit%8)); }
         }
         let nzones = self.sb.nzones;
         let mark = |bm: &mut [u8], z: usize| {
@@ -207,6 +214,36 @@ impl Fs {
     fn ino_size(&self, ino_buf: &[u8; INO_SIZE]) -> usize { rd32(ino_buf, 4) as usize }
     fn ino_is_dir(&self, ino_buf: &[u8; INO_SIZE]) -> bool { rd16(ino_buf, 0) & 0o170000 == 0o040000 }
     fn ino_zone(&self, ino_buf: &[u8; INO_SIZE], i: usize) -> u16 { rd16(ino_buf, 14 + i * 2) }
+
+    /// Adjust inode `n`'s link count by `delta` and persist the inode.
+    fn bump_nlinks(&self, n: usize, delta: i8) {
+        let mut ib = [0u8; INO_SIZE];
+        if !self.read_inode(n, &mut ib) { return; }
+        let cur = ib[13] as i16;
+        let nv = (cur + delta as i16).max(0);
+        ib[13] = nv as u8;
+        self.write_inode(n, &ib);
+    }
+
+    /// Drop one link to inode `n`. When the count reaches zero, free every zone
+    /// it references and its inode bit, then zero the on-disk record so fsck sees
+    /// an unused inode.
+    fn unlink_inode(&self, n: usize) {
+        let mut ib = [0u8; INO_SIZE];
+        if !self.read_inode(n, &mut ib) { return; }
+        let cur = ib[13] as i16;
+        if cur > 1 {
+            ib[13] = (cur - 1) as u8;
+            self.write_inode(n, &ib);
+            return;
+        }
+        // Last link: free zones + bitmap bit, then clear the inode.
+        self.free_file_zones(&mut ib);
+        self.free_inode(n);
+        for b in ib.iter_mut() { *b = 0; }
+        self.write_inode(n, &ib);
+    }
+
 
     /// Read a file's full bytes (up to `cap`) into out; returns length.
     fn read_file(&self, ino_buf: &[u8; INO_SIZE], out: &mut [u8], cap: usize) -> usize {
@@ -528,13 +565,40 @@ pub extern "C" fn _start() -> ! {
     unsafe { PG = page_va; }
     let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
 
-    let mut whole = [0u8; 65536];
+    // 64 KiB whole-file scratch lives in .bss, not the (small) user stack.
+    let whole = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
     let mut ibuf = [0u8; INO_SIZE];
 
     loop {
         let req = e::recv(REQ_EP) as i64;
         if req == -1 { break; }
         match req {
+            -20 => { // READ_INTO (dataspace): whole file decoded into a shared buffer.
+                // The client passed a SharedBuffer cap (size at fs::P_BUFLEN) and the
+                // path at fs::P_PATH. We read the file straight into that buffer and
+                // reply with the byte count — no per-chunk IPC.
+                let want = e::rd_u64(page(), e::fs::P_BUFLEN) as usize;
+                if want == 0 { e::send(REP_EP, 0); continue; }
+                // Snapshot the path before we re-map the page as the buffer.
+                let mut pbuf = [0u8; 256];
+                let pl = e::rd_cstr(page(), e::fs::P_PATH).len().min(255);
+                pbuf[..pl].copy_from_slice(&e::rd_cstr(page(), e::fs::P_PATH)[..pl]);
+                let ino = match fs.lookup(&pbuf[..pl]) {
+                    Some(i) => i,
+                    None => { e::send(REP_EP, 0); continue; }
+                };
+                if !fs.read_inode(ino, &mut ibuf) || fs.ino_is_dir(&ibuf) {
+                    e::send(REP_EP, 0); continue;
+                }
+                let mut copy = [0u8; INO_SIZE];
+                copy.copy_from_slice(&ibuf);
+                let cap = core::cmp::min(want, fs.ino_size(&copy));
+                let got = match e::recv_buffer(want) {
+                    Some(mut buf) => fs.read_file(&copy, buf.as_mut_slice(), cap),
+                    None => { e::send(REP_EP, 0); continue; }
+                };
+                e::send(REP_EP, got as u64);
+            }
             -3 => { // mount
                 let nm = b"minix";
                 for (i, &b) in nm.iter().enumerate() { { let __p = page(); __p[i] = b; } }
@@ -549,13 +613,15 @@ pub extern "C" fn _start() -> ! {
                         let isdir = fs.ino_is_dir(&ibuf);
                         if isdir { e::send(REP_EP, 1u64 << 63); }
                         else {
+                            // Report the TRUE inode size (the dataspace READ_INTO path
+                            // re-reads into the client buffer independently), so files
+                            // larger than the legacy 64 KiB chunk cache are not truncated.
                             let sz = fs.ino_size(&ibuf) as u64;
                             let cap = whole.len();
-                            let n = fs.read_file(&ibuf, &mut whole, cap);
+                            let n = fs.read_file(&ibuf, &mut whole[..], cap);
                             // SAFETY: single-threaded no_std static or kernel-mapped memory access.
                             unsafe { CACHE_LEN = n; CACHE_VALID = 1; }
-                            let _ = sz;
-                            e::send(REP_EP, (n as u64) << 16 | 1);
+                            e::send(REP_EP, (sz << 16) | 1);
                         }
                     }
                     None => e::send(REP_EP, 0),
@@ -621,10 +687,10 @@ pub extern "C" fn _start() -> ! {
                 let chunk = e::rd_u32(page(), P_CHUNK) as usize;
                 if ino == 0 { e::send(REP_EP, 0); continue; }
                 // load existing file, splice chunk, rewrite (simple whole-file model)
-                let mut cur = [0u8; 65536];
+                let cur = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
                 let mut ib = [0u8; INO_SIZE]; fs.read_inode(ino, &mut ib);
                 let ccap = cur.len();
-                let curlen = fs.read_file(&ib, &mut cur, ccap);
+                let curlen = fs.read_file(&ib, &mut cur[..], ccap);
                 let off = chunk * 512;
                 if off + 512 > cur.len() { e::send(REP_EP, 0); continue; }
                 for k in 0..512 { cur[off+k] = page()[P_WDATA + k]; }
@@ -649,13 +715,26 @@ pub extern "C" fn _start() -> ! {
                 let parent = fs.lookup_parent(path).map(|(p,_,_)| p).unwrap_or(1);
                 wr16(&mut body, DIR_ENTRY, parent as u16); body[DIR_ENTRY+2]=b'.'; body[DIR_ENTRY+3]=b'.';
                 fs.write_file(nino, &body);
-                if let Some((p, noff, nlen)) = fs.lookup_parent(path) { fs.dir_add(p, &path[noff..noff+nlen], nino); }
+                if let Some((p, noff, nlen)) = fs.lookup_parent(path) {
+                    fs.dir_add(p, &path[noff..noff+nlen], nino);
+                    fs.bump_nlinks(p, 1); // the child's '..' adds a link to parent
+                }
                 e::send(REP_EP, 1);
             }
             -16 => { // UNLINK
                 let path = read_path();
                 if let Some((parent, noff, nlen)) = fs.lookup_parent(path) {
+                    // Resolve the child before removing the dir entry.
+                    let child = fs.lookup(path);
                     let ok = fs.dir_remove(parent, &path[noff..noff+nlen]);
+                    if ok {
+                        if let Some(c) = child {
+                            let mut cb = [0u8; INO_SIZE];
+                            let is_dir = fs.read_inode(c, &mut cb) && fs.ino_is_dir(&cb);
+                            fs.unlink_inode(c);
+                            if is_dir { fs.bump_nlinks(parent, -1); } // drop the child's '..'
+                        }
+                    }
                     e::send(REP_EP, if ok {1} else {0});
                 } else { e::send(REP_EP, 0); }
             }
@@ -666,5 +745,6 @@ pub extern "C" fn _start() -> ! {
     e::exit(0);
 }
 
+static mut WHOLE: [u8; 65536] = [0u8; 65536];
 static mut CACHE_LEN: usize = 0;
 static mut CACHE_VALID: u8 = 0;

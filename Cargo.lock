@@ -240,6 +240,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "minixver"
+version = "0.1.0"
+dependencies = [
+ "libeasyrt",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "git+https://github.com/Frommi/miniz_oxide.git?tag=0.8.9#44e43c7786e379b2b1a7fde4aa0e63be719e583d"
