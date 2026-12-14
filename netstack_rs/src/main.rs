@@ -310,31 +310,40 @@ pub extern "C" fn _start() -> ! {
         {
             let s = sockets.get_mut::<TcpSocket>(tcp_handle);
             let st = s.state();
-            // Log only on the transition into Established (once per connection),
-            // not every poll.
-            let was_estab = unsafe { TCP_WAS_ESTAB };
             let is_estab = st == TcpState::Established;
+            let was_estab = unsafe { TCP_WAS_ESTAB };
             if is_estab && !was_estab { e::log(TCP_ACCEPT); }
             unsafe { TCP_WAS_ESTAB = is_estab; }
-            // Echo bytes only while the connection carries data. Never touch the
-            // socket in Listen/Closed: the old code's "!may_recv() && queue==0 ->
-            // close()" fired on the LISTENING socket every poll and tore down the
-            // listener (so the SYN/ACK worked but echo saw a FinWait socket).
-            if st == TcpState::Established || st == TcpState::FinWait1 || st == TcpState::FinWait2
-               || st == TcpState::CloseWait {
+
+            // Re-arm the listener for the next connection. A short-lived echo
+            // server must NOT wait out TIME_WAIT: while the socket sits in
+            // TimeWait/Closing/LastAck (is_open()==true) the next SYN is refused
+            // (RST). abort() drops it straight to Closed so we can re-listen now.
+            match s.state() {
+                TcpState::Closed => { let _ = s.listen(ECHO_PORT); }
+                TcpState::TimeWait | TcpState::Closing | TcpState::LastAck | TcpState::CloseWait
+                    if !s.may_recv() => { s.abort(); let _ = s.listen(ECHO_PORT); }
+                _ => {}
+            }
+
+            // Echo: only move as many bytes as we can immediately enqueue, so we
+            // NEVER dequeue data we cannot send (that would drop bytes and stall
+            // large transfers -> the peer times out and resets). Repeat until
+            // either the recv buffer is empty or the send window is full.
+            if s.may_recv() {
                 let mut total = 0u64;
                 loop {
                     if !s.can_recv() { break; }
+                    let can = s.send_capacity() - s.send_queue();
+                    if can == 0 { break; }
                     let mut data = [0u8; TCP_BUF];
-                    match s.recv_slice(&mut data) {
+                    let want = core::cmp::min(can, TCP_BUF);
+                    match s.recv_slice(&mut data[..want]) {
                         Ok(n) if n > 0 => {
                             total += n as u64;
                             let mut off = 0usize;
                             while off < n {
-                                let can = s.send_capacity() - s.send_queue();
-                                if can == 0 { break; }
-                                let chunk = core::cmp::min(can, n - off);
-                                match s.send_slice(&data[off..off + chunk]) {
+                                match s.send_slice(&data[off..n]) {
                                     Ok(w) if w > 0 => off += w,
                                     _ => break,
                                 }
@@ -344,12 +353,11 @@ pub extern "C" fn _start() -> ! {
                     }
                 }
                 if total > 0 { e::log(TCP_DATA | (total << 16)); }
-                // Peer closed its sending half and we have no more to send: FIN.
-                if !s.may_recv() && s.send_queue() == 0 { s.close(); }
+            } else if s.may_send() {
+                // Peer half-closed and nothing left to echo: shut our half too.
+                s.close();
             }
-            // Re-arm the listener only once the connection is fully torn down.
-            if s.state() == TcpState::Closed { let _ = s.listen(ECHO_PORT); }
-            else if s.state() == TcpState::TimeWait { e::log(TCP_CLOSE); let _ = s.listen(ECHO_PORT); }
+            if s.state() == TcpState::TimeWait { e::log(TCP_CLOSE); }
         }
 
         polls = polls.wrapping_add(1);
