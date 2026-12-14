@@ -135,11 +135,14 @@ fn spawn_by_path(fp: &mut e::SharedPage, sp: &mut e::SharedPage, path: &[u8], _s
         let got = e::recv(FS_REP) as usize;
         if got == 0 { break; }
         let cnt = core::cmp::min(got, len - off);
-        for k in 0..cnt {
+        // src page[P_DATA..] -> dst page[ELF_BASE..]; copy high->low (overlap-safe).
+        let mut k = cnt;
+        while k > 0 {
+            k -= 1;
             let b = e::rd_u8(fp.as_slice(), FS_P_DATA + k);
             e::wr_u8(fp.as_mut_slice(), ELF_BASE + off + k, b);
         }
-        off += cnt; chunk += 1;
+        off += cnt; chunk += (cnt + 511) / 512;
     }
     if off != len { return None; }
     // Snapshot the image before fill_startup mutates the (different) startup page.

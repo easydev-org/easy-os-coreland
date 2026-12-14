@@ -171,7 +171,11 @@ fn load(fsp: &mut e::SharedPage, path: &[u8]) -> Option<&'static [u8]> {
         let got = e::recv(FS_REP) as usize;
         if got == 0 { break; }
         let cnt = core::cmp::min(got, len - off);
-        for k in 0..cnt {
+        // src page[P_DATA..] -> dst page[ELF_BASE..]; large chunks overlap, so
+        // copy high->low (dst above src) to avoid clobbering unread bytes.
+        let mut k = cnt;
+        while k > 0 {
+            k -= 1;
             let b = e::rd_u8(fsp.as_slice(), FS_P_DATA + k);
             e::wr_u8(fsp.as_mut_slice(), ELF_BASE + off + k, b);
         }

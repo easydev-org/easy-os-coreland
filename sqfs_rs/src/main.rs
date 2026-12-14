@@ -396,7 +396,12 @@ pub extern "C" fn _start() -> ! {
             let n = unsafe { CACHE_LEN };
             let off = chunk * 512;
             if n == 0 || off >= n { e::send(REP_EP, 0); continue; }
-            let cnt = core::cmp::min(512, n - off);
+            // Return as many bytes as fit from P_DATA to the end of the 4 KiB page
+            // (issue #5: was capped at 512 B/call). The protocol header (P_PATH/
+            // P_TOKEN/P_CHUNK) sits above P_DATA, but it is read *before* this copy
+            // and rewritten by the client each call, so overwriting it is harmless
+            // for READ_CHUNK. Bigger chunks = far fewer fs<->client round-trips.
+            let cnt = core::cmp::min(4096 - P_DATA, n - off);
             // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
             let whole = unsafe { &*core::ptr::addr_of!(WHOLE) };
             let pgp = page();

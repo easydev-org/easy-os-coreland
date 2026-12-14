@@ -428,8 +428,12 @@ pub extern "C" fn _start() -> ! {
                 let n = unsafe { if CACHE_VALID != 0 { CACHE_LEN } else { 0 } };
                 let off = chunk * 512;
                 if off >= n { e::send(REP_EP, 0); continue; }
-                let cnt = core::cmp::min(512, n - off);
-                for k in 0..cnt { { let __p = page(); __p[P_DATA + k] = whole[off + k]; } }
+                // Return up to the rest of the page (issue #5): was 512 B/call.
+                let cnt = core::cmp::min(4096 - P_DATA, n - off);
+                {
+                    let __p = page();
+                    for k in 0..cnt { __p[P_DATA + k] = whole[off + k]; }
+                }
                 e::send(REP_EP, cnt as u64);
             }
             -17 => { // STAT

@@ -548,7 +548,13 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
         }
         let cnt = core::cmp::min(got, len - off);
         let src = fs_page.as_slice();
-        for k in 0..cnt {
+        // Small images (dest inside the fs page at ELF_BASE=1536) may overlap the
+        // chunk data region [512..]; copy high->low so no unread byte is clobbered.
+        // (Large images land in a separate arena region — no overlap — but reverse
+        // copy is correct for both.)
+        let mut k = cnt;
+        while k > 0 {
+            k -= 1;
             dest[off + k] = e::rd_u8(src, 512 + k);
         }
         off += cnt;
