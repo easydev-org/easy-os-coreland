@@ -422,11 +422,10 @@ pub extern "C" fn _start() -> ! {
                     None => e::send(REP_EP, 0),
                 }
             }
-            -11 => { // READ_CHUNK
-                let chunk = e::rd_u32(page(), P_CHUNK) as usize;
+            -11 => { // READ_CHUNK (P_CHUNK is a BYTE offset, protocol v2)
+                let off = e::rd_u32(page(), P_CHUNK) as usize;
                 // SAFETY: single-threaded no_std static or kernel-mapped memory access.
                 let n = unsafe { if CACHE_VALID != 0 { CACHE_LEN } else { 0 } };
-                let off = chunk * 512;
                 if off >= n { e::send(REP_EP, 0); continue; }
                 // Return up to the rest of the page (issue #5): was 512 B/call.
                 let cnt = core::cmp::min(4096 - P_DATA, n - off);

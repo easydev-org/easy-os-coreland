@@ -483,87 +483,16 @@ fn grant_role(role: u32, target: usize) {
 /// Protocol (see easyfs_rs): PATH_OPEN(-10) path at page[0] -> reply (len<<16|tok);
 /// READ_CHUNK(-11) tok@page[256], chunk@page[264] -> reply n, data at page[2048].
 fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
-    // SAFETY: VFS_PAGE is set once at startup; read of a single-task static.
-    let base = unsafe { VFS_PAGE };
-    if base == 0 {
-        return None;
-    }
-    const P_PATH: usize = 1024;
-    // The fs data page as a byte slice (4 KiB frame mapped at VFS_PAGE).
-    // SAFETY: VFS_PAGE is the fs shared frame; this task is its sole client now.
-    let mut fs_page = e::SharedPage::map(
-        e::find_cap_nth(e::CAP_SHAREDPAGE, 0)?, 4096)?;
-    let _ = base;
-    e::wr_cstr(fs_page.as_mut_slice(), P_PATH, path);
-    // PATH_OPEN (-10): reply = (len<<16) | token.
-    e::send(FS_REQ, 0u64.wrapping_sub(10));
-    let rep = e::recv(FS_REP);
-    if rep == 0 {
-        return None;
-    }
-    let len = (rep >> 16) as usize;
-    let tok = rep & 0xffff;
-    if len == 0 || len > 1024 * 1024 {
-        return None;
-    }
-    const ELF_BASE: usize = 1536;
-    let dest_base: usize = if len <= 4096 - ELF_BASE {
-        (base + ELF_BASE) as usize
-    } else {
-        let mut placed: Option<usize> = None;
-        if ensure_load_arena() {
-            // SAFETY: single-task LOAD_* statics, updated only here.
-            let cur = unsafe { LOAD_CUR };
-            let aligned = (cur + 4095) & !4095;
-            let need_end = aligned + ((len + 4095) & !4095);
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            if need_end <= unsafe { LOAD_END } {
-                placed = Some(aligned);
-                // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-                unsafe { LOAD_CUR = need_end; }
-            }
-        }
-        match placed {
-            Some(v) => v,
-            None => {
-                let pages = ((len + 4095) / 4096) as u64;
-                match e::untyped_create(pages).and_then(|u| e::region_create_from_untyped(u, 0, pages)).and_then(|r| e::region_map(r)) {
-                    Some(v) => v as usize,
-                    None => return None,
-                }
-            }
-        }
-    };
-    // READ_CHUNK (-11): fs stages up to several sectors at pg[1536..]; copy to dest.
-    let mut off = 0usize;
-    let mut chunk = 0usize;
-    let dest = e::slice_at_mut(dest_base, len);
-    while off < len {
-        e::wr_u64(fs_page.as_mut_slice(), 1280, tok);
-        e::wr_u64(fs_page.as_mut_slice(), 1288, chunk as u64);
-        e::send(FS_REQ, 0u64.wrapping_sub(11));
-        let got = e::recv(FS_REP) as usize;
-        if got == 0 {
-            break;
-        }
-        let cnt = core::cmp::min(got, len - off);
-        let src = fs_page.as_slice();
-        // Small images (dest inside the fs page at ELF_BASE=1536) may overlap the
-        // chunk data region [512..]; copy high->low so no unread byte is clobbered.
-        // (Large images land in a separate arena region — no overlap — but reverse
-        // copy is correct for both.)
-        let mut k = cnt;
-        while k > 0 {
-            k -= 1;
-            dest[off + k] = e::rd_u8(src, 512 + k);
-        }
-        off += cnt;
-        chunk += (cnt + 511) / 512;
-    }
-    if off != len {
-        return None;
-    }
-    Some(e::slice_at(dest_base, len))
+    // Dataspace model (seL4/Genode): one control IPC to get the size, then the fs
+    // server decodes the WHOLE file straight into a shared buffer we pass it — no
+    // per-chunk READ_CHUNK loop, no 1 MiB cap, no offset constants to drift.
+    let mut ctl = e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0)?, 4096)?;
+    let (buf, len) = e::fs_read_all(FS_REQ, FS_REP, &mut ctl, path)?;
+    // Keep the buffer alive for the process lifetime (services are spawned from it,
+    // and the returned slice aliases it). The buffer's frames stay mapped.
+    let base = buf.base();
+    core::mem::forget(buf);
+    Some(e::slice_at(base, len))
 }
 
 #[inline]

@@ -157,32 +157,10 @@ pub extern "C" fn _start() -> ! {
 
 /// Load an ELF from the VFS into the fs page at ELF_BASE; returns a slice.
 fn load(fsp: &mut e::SharedPage, path: &[u8]) -> Option<&'static [u8]> {
-    e::wr_cstr(fsp.as_mut_slice(), FS_P_PATH, path);
-    e::send(FS_REQ, 0u64.wrapping_sub(10));
-    let rep = e::recv(FS_REP);
-    let len = (rep >> 16) as usize;
-    let tok = rep & 0xffff;
-    if tok == 0 || len == 0 || len > (4096 - ELF_BASE) { return None; }
-    let mut off = 0usize; let mut chunk = 0usize;
-    while off < len {
-        e::wr_u64(fsp.as_mut_slice(), FS_P_TOKEN, tok);
-        e::wr_u64(fsp.as_mut_slice(), FS_P_CHUNK, chunk as u64);
-        e::send(FS_REQ, 0u64.wrapping_sub(11));
-        let got = e::recv(FS_REP) as usize;
-        if got == 0 { break; }
-        let cnt = core::cmp::min(got, len - off);
-        // src page[P_DATA..] -> dst page[ELF_BASE..]; large chunks overlap, so
-        // copy high->low (dst above src) to avoid clobbering unread bytes.
-        let mut k = cnt;
-        while k > 0 {
-            k -= 1;
-            let b = e::rd_u8(fsp.as_slice(), FS_P_DATA + k);
-            e::wr_u8(fsp.as_mut_slice(), ELF_BASE + off + k, b);
-        }
-        off += cnt; chunk += (cnt + 511) / 512;
-    }
-    if off != len { return None; }
-    // SAFETY: the entire image was just assembled at ELF_BASE within the mapped
-    // shared page; the returned slice aliases that stable, process-lifetime page.
-    Some(unsafe { core::slice::from_raw_parts(fsp.as_slice().as_ptr().add(ELF_BASE), len) })
+    // Dataspace model: fs decodes the whole file straight into a shared buffer we
+    // pass it (one IPC for control, one for the data) — no per-chunk loop.
+    let (buf, len) = e::fs_read_all(FS_REQ, FS_REP, fsp, path)?;
+    let base = buf.base();
+    core::mem::forget(buf);
+    Some(e::slice_at(base, len))
 }

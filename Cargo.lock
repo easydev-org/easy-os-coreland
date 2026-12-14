@@ -191,7 +191,7 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=2bbf5fa005c786358fcc883c250120a77fd54f03#2bbf5fa005c786358fcc883c250120a77fd54f03"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=b6fd6f50736ec67df13f1a842e01b3f2637533cf#b6fd6f50736ec67df13f1a842e01b3f2637533cf"
 
 [[package]]
 name = "m2test_rs"
@@ -361,7 +361,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stdcompat"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-stdcompat.git?rev=f4f1ad0c0c0c174ab66637d2eecf90caa31b199c#f4f1ad0c0c0c174ab66637d2eecf90caa31b199c"
+source = "git+https://github.com/easydev-org/easy-os-stdcompat.git?rev=fdb34fa3ec3591cde3a40e2b4995200da8dfde9f#fdb34fa3ec3591cde3a40e2b4995200da8dfde9f"
 dependencies = [
  "libeasyrt",
 ]

@@ -118,38 +118,10 @@ fn server_main() -> ! {
 /// Load `path` from VFS into the fs page (ELF_BASE), fill the startup page with
 /// argv, spawn, and map the startup page into the child. Returns child tid.
 fn spawn_by_path(fp: &mut e::SharedPage, sp: &mut e::SharedPage, path: &[u8], _serial: u64) -> Option<usize> {
-    // 1) PATH_OPEN
-    e::wr_cstr(fp.as_mut_slice(), FS_P_PATH, path);
-    e::send(FS_REQ, 0u64.wrapping_sub(10));
-    let rep = e::recv(FS_REP);
-    let len = (rep >> 16) as usize;
-    let tok = rep & 0xffff;
-    if tok == 0 || len == 0 || len > (4096 - ELF_BASE) { return None; }
-
-    // 2) READ_CHUNK loop into ELF_BASE
-    let mut off = 0usize; let mut chunk = 0usize;
-    while off < len {
-        e::wr_u64(fp.as_mut_slice(), FS_P_TOKEN, tok);
-        e::wr_u64(fp.as_mut_slice(), FS_P_CHUNK, chunk as u64);
-        e::send(FS_REQ, 0u64.wrapping_sub(11));
-        let got = e::recv(FS_REP) as usize;
-        if got == 0 { break; }
-        let cnt = core::cmp::min(got, len - off);
-        // src page[P_DATA..] -> dst page[ELF_BASE..]; copy high->low (overlap-safe).
-        let mut k = cnt;
-        while k > 0 {
-            k -= 1;
-            let b = e::rd_u8(fp.as_slice(), FS_P_DATA + k);
-            e::wr_u8(fp.as_mut_slice(), ELF_BASE + off + k, b);
-        }
-        off += cnt; chunk += (cnt + 511) / 512;
-    }
-    if off != len { return None; }
-    // Snapshot the image before fill_startup mutates the (different) startup page.
-    let mut image = [0u8; 4096];
-    let plen = core::cmp::min(len, image.len());
-    image[..plen].copy_from_slice(&fp.as_slice()[ELF_BASE..ELF_BASE + plen]);
-    let elf = &image[..plen];
+    // Dataspace model: fs decodes the whole ELF straight into a shared buffer we
+    // pass it — one control IPC + one data IPC, no per-chunk loop, no size cap.
+    let (buf, len) = e::fs_read_all(FS_REQ, FS_REP, fp, path)?;
+    let elf = &buf.as_slice()[..len];
 
     // 3) Fill startup page with argv from the request page blob.
     let argc = e::rd_u64(fp.as_slice(), R_ARGC) as usize;

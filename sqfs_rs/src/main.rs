@@ -473,6 +473,44 @@ pub extern "C" fn _start() -> ! {
             e::send(REP_EP, 1);
             continue;
         }
+
+        // Dataspace read (mature model): the client passed a SharedBuffer cap with
+        // the destination size at P_BUFLEN, and the path at P_PATH. We decode the
+        // WHOLE file straight into that buffer — no per-chunk IPC. Reply = bytes.
+        if req == -20 {
+            let ctl = page();
+            let want = e::rd_u64(ctl, e::fs::P_BUFLEN) as usize;
+            if want == 0 { e::send(REP_EP, 0); continue; }
+            // Path was snapshotted into a local before we touch the page again.
+            let mut pbuf = [0u8; 256];
+            let pl = e::rd_cstr(ctl, e::fs::P_PATH).len().min(255);
+            pbuf[..pl].copy_from_slice(&e::rd_cstr(ctl, e::fs::P_PATH)[..pl]);
+            // Resolve + read the inode.
+            let inode_ok = match fs.lookup(&pbuf[..pl]) {
+                Some((iref, _t)) => {
+                    if fs.inode(iref, &mut ibuf[..]).is_some() {
+                        if rd16(&ibuf[..], 0) == 2 {
+                            Some(())
+                        } else { None }
+                    } else { None }
+                }
+                None => None,
+            };
+            if inode_ok.is_none() { e::send(REP_EP, 0); continue; }
+            let ino = ibuf.clone();
+            // Map the delivered destination buffer capability (its size = `want`).
+            let got = match e::recv_buffer(want) {
+                Some(mut buf) => {
+                    match fs.read_file(&ino[..], buf.as_mut_slice()) {
+                        Some(n) => n,
+                        None => { e::send(REP_EP, 0); continue; }
+                    }
+                }
+                None => { e::send(REP_EP, 0); continue; }
+            };
+            e::send(REP_EP, got as u64);
+            continue;
+        }
         if req == -10 {
             let path = read_path();
             let lk = fs.lookup(path);
@@ -498,14 +536,13 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         if req == -11 {
-            let chunk = rd64_at(P_CHUNK) as usize;
+            let off = rd64_at(P_CHUNK) as usize; // BYTE offset (protocol v2)
             // Serve from the cached file (PATH_OPEN decoded it). There is exactly one
             // fs client at a time, so the last PATH_OPEN is the file being read. We
             // must NOT read the path from the page here: bulk reads during decode
             // overwrite P_PATH with disk data.
             // SAFETY: single-task statics CUR_LEN/CUR_INODE read here.
             let n = unsafe { CUR_LEN };
-            let off = chunk * 512;
             if n == 0 || off >= n { e::send(REP_EP, 0); continue; }
             // Return up to the rest of the page data region per call (issue #5),
             // decoded on demand from the inode (issue #8: no whole-file buffer).
