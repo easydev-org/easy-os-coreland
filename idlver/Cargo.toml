@@ -1,0 +1,9 @@
+[package]
+name="idlver"
+version="0.1.0"
+edition="2021"
+[[bin]]
+name="idlver"
+path="src/main.rs"
+[dependencies]
+libeasyrt={workspace=true}

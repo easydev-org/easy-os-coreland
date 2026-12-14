@@ -472,7 +472,8 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     // SAFETY: single-task static, set once at startup.
     let slot = { let s = unsafe { FS_PAGE_SLOT }; if s < 0 { return None; } s as usize };
     let mut ctl = e::SharedPage::map(slot, 4096)?;
-    let (buf, len) = e::fs_read_all(fs_req(), fs_rep(), &mut ctl, path)?;
+    let r = e::fs_read_all(fs_req(), fs_rep(), &mut ctl, path);
+    let (buf, len) = r?;
     // Keep the buffer alive for the process lifetime (services are spawned from it,
     // and the returned slice aliases it). The buffer's frames stay mapped.
     let base = buf.base();

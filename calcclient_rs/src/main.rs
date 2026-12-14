@@ -13,14 +13,16 @@ mod calc_rpc {
 use calc_rpc::Client;
 e::impl_client_for_session!(calc_rpc::Client);
 
-const REQ_EP: u64 = 95;
-const REPLY_EP: u64 = 96;
+// Endpoints discovered by capability order (no numeric ids): EP#0 request SEND,
+// EP#1 reply RECV, granted by the launcher as Endpoint objects.
+#[inline] fn req_ep() -> u64 { e::find_endpoint_nth(0).unwrap_or(u64::MAX) }
+#[inline] fn rep_ep() -> u64 { e::find_endpoint_nth(1).unwrap_or(u64::MAX) }
 
 #[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn _start() -> ! {
-    let sess = e::Session::new(REQ_EP, REPLY_EP);
+    let sess = e::Session::new(req_ep(), rep_ep());
 
     // Typed RPC calls provided by the generated Client trait.
     let sum = sess.add(20, 22); // 42
@@ -33,7 +35,10 @@ pub extern "C" fn _start() -> ! {
     let norm = sess.norm(p); // 9 + 16 = 25
     let made = sess.make(7, 9); // Point{x:7,y:9}
     let nc = sess.next_color(calc_rpc::Color::Red); // -> Green
-    let blen = sess.count_bytes(b"hello buffer");   // variable-length buffer -> 12
+    // Variable-length `buffer` param now travels via a shared dataspace (zero-copy,
+    // no 56-byte inline limit). Use 300 bytes to prove it exceeds the old cap.
+    let big = [0xA5u8; 300];
+    let blen = sess.count_bytes(&big);              // shared-buffer datagram -> 300
     let seg = calc_rpc::Seg {
         a: calc_rpc::Point { x: 0, y: 0 },
         b: calc_rpc::Point { x: 3, y: 4 },
@@ -42,13 +47,13 @@ pub extern "C" fn _start() -> ! {
     // WIDE method: 2 structs (64 bits) via SYS_CALLV multi-word transport.
     let d2 = sess.dist2(calc_rpc::Point { x: 0, y: 0 }, calc_rpc::Point { x: 3, y: 4 }); // 25
 
-    if sum == 42 && prod == 42 && div_ok && div_err && norm == 25
-        && made == (calc_rpc::Point { x: 7, y: 9 }) && d2 == 25 && nc == calc_rpc::Color::Green && blen == 12 && segd == 25
-    {
-        e::log(0x9710); // CALC_OK
+    let ok = sum == 42 && prod == 42 && div_ok && div_err && norm == 25
+        && made == (calc_rpc::Point { x: 7, y: 9 }) && d2 == 25 && nc == calc_rpc::Color::Green && blen == 300 && segd == 25;
+    if ok {
+        e::log(0x6330); // CALC_OK
     } else {
-        e::log(0x97BAD);
+        e::log(0x63BA); // CALC_BAD
     }
     sess.stop();
-    e::exit(0)
+    e::exit(if ok { 0 } else { 1 })
 }

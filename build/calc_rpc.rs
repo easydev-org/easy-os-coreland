@@ -137,17 +137,6 @@ pub fn split_next_color(v: u32) -> (Color,) {
     (unpack_Color((v & 0xFFFFFFFF) as u32),)
 }
 
-pub fn enc_count_bytes(data: &[u8]) -> [u64; 8] {
-    let mut w = [0u64; 8];
-    let n = data.len().min(56);
-    w[0] = n as u64;
-    let mut i = 0usize; while i < n { w[0 + 1 + i/8] |= (data[i] as u64) << ((i % 8) * 8); i += 1; }
-    w
-}
-pub fn dec_count_bytes(w: &[u64]) -> u32 {
-    w[0] as u32
-}
-
 pub fn enc_seg_len2(s: Seg) -> [u64; 2] {
     let mut w = [0u64; 2];
     let t = pack_Seg_w(s);
@@ -177,6 +166,19 @@ pub trait Client {
     fn rpc(&self, op: u32, arg: u32) -> u64;
     fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize;
     fn rpc_v_caps(&self, op: u32, in_words: &[u64], in_caps: &[usize], out: &mut [u64], out_caps: &mut [usize]) -> usize;
+    /// Call a method passing a shared buffer BY CAPABILITY (zero-copy). The
+    /// buffer cap is attached as the input capability and its length appended
+    /// as the last word; the server maps the SAME pages. Default impl over
+    /// rpc_v_caps so it works with any Session-like transport.
+    fn call_buffer(&self, op: u32, words: &[u64], buf: &::libeasyrt::SharedBuffer) -> u64 {
+        let mut inw = [0u64; ::libeasyrt::MSG_WORDS - 1];
+        let mut n = 0usize;
+        for &w in words.iter().take(::libeasyrt::MSG_WORDS - 2) { inw[n] = w; n += 1; }
+        inw[n] = buf.len() as u64; n += 1;
+        let mut out = [0u64; 1];
+        let _ = self.rpc_v_caps(op, &inw[..n], &[buf.cap_slot()], &mut out, &mut []);
+        out[0]
+    }
     fn add(&self, a: u16, b: u16) -> u32 {
         let reply = self.rpc(Op::Add.code(), args_add(a, b));
         reply as u32
@@ -207,11 +209,12 @@ pub trait Client {
         unpack_Color(reply as u32)
     }
     fn count_bytes(&self, data: &[u8]) -> u32 {
-        let inw = enc_count_bytes(data);
-        let mut out = [0u64; ::libeasyrt::MSG_WORDS];
-        let n = self.rpc_v(Op::Count_bytes.code(), &inw, &mut out);
-        if n == 0 { return Default::default(); }
-        dec_count_bytes(&out[..n])
+        let mut words = [0u64; ::libeasyrt::MSG_WORDS - 2];
+        words[0] = data.len() as u64;
+        let mut __sb = match ::libeasyrt::SharedBuffer::create(if data.is_empty() { 1 } else { data.len() }) { Some(b) => b, None => return Default::default() };
+        __sb.as_mut_slice()[..data.len()].copy_from_slice(data);
+        let reply = self.call_buffer(Op::Count_bytes.code(), &words[..1], &__sb);
+        reply as u32
     }
     fn seg_len2(&self, s: Seg) -> u32 {
         let inw = enc_seg_len2(s);
@@ -237,7 +240,7 @@ pub trait Server {
     fn norm(&mut self, p: Point) -> u32;
     fn make(&mut self, x: u16, y: u16) -> Point;
     fn next_color(&mut self, c: Color) -> Color;
-    fn count_bytes(&mut self, data: ::libeasyrt::Buffer) -> u32;
+    fn count_bytes(&mut self, data: &[u8]) -> u32;
     fn seg_len2(&mut self, s: Seg) -> u32;
     fn dist2(&mut self, p: Point, q: Point) -> u32;
     fn stop(&mut self) {}
@@ -261,14 +264,6 @@ pub fn dispatch<S: Server>(srv: &mut S, op: u32, arg: u32) -> Option<u64> {
 /// returns Some(out_len) or None to stop. in_words excludes the opcode.
 pub fn dispatch_v<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
     match op {
-        7 => {
-            let n_data = inw[0] as usize;
-            let mut buf_data = [0u8; 56];
-            let mut i = 0usize; while i < n_data.min(56) { buf_data[i] = (inw[0 + 1 + i/8] >> ((i % 8) * 8)) as u8; i += 1; }
-            let data = ::libeasyrt::Buffer::from_bytes(&buf_data[..n_data.min(56)]);
-            let v = srv.count_bytes(data);
-            Some(write_val_u32(v, out))
-        }
         8 => {
             let s = unpack_Seg_w(&inw[0..2]);
             let v = srv.seg_len2(s);
@@ -281,6 +276,29 @@ pub fn dispatch_v<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64])
             Some(write_val_u32(v, out))
         }
         _ => Some(0),
+    }
+}
+
+/// Dispatch a request carrying a `region`/`buffer` shared-buffer capability.
+/// `inw` is the request words (opcode excluded), exactly as the client sent
+/// them. call_buffer always appends the SharedBuffer length as the LAST word,
+/// so the buffer is mapped to exactly that size (no over-read). For a
+/// `buffer` param the client also supplies its logical byte length in the
+/// word just before (so an empty buffer round-trips). `in_cap` is the
+/// delivered cap slot (-1 if none). Returns Some(reply_word) or None.
+pub fn dispatch_region<S: Server>(srv: &mut S, op: u32, inw: &[u64], in_cap: i64) -> Option<u64> {
+    let _ = in_cap;
+    if inw.is_empty() { return None; }
+    let __buflen = inw[inw.len() - 1] as usize;
+    let __sh = ::libeasyrt::recv_buffer(__buflen)?;
+    match op {
+        7 => {
+            let __base = 0usize;
+            let __n_data = inw[inw.len() - 2] as usize;
+            let data = &__sh.as_slice()[..__n_data.min(__sh.len())];
+            Some(srv.count_bytes(data) as u64)
+        }
+        _ => None,
     }
 }
 

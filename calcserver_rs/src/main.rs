@@ -13,8 +13,10 @@ mod calc_rpc {
     include!("../../build/calc_rpc.rs");
 }
 
-const REQ_EP: u64 = 95;
-const REPLY_EP: u64 = 96;
+// Endpoints are discovered by capability order (no numeric ids): the launcher
+// grants EP#0 (request, RECV) and EP#1 (reply, SEND) as Endpoint objects.
+#[inline] fn req_ep() -> u64 { e::find_endpoint_nth(0).unwrap_or(u64::MAX) }
+#[inline] fn rep_ep() -> u64 { e::find_endpoint_nth(1).unwrap_or(u64::MAX) }
 
 struct Calc;
 impl calc_rpc::Server for Calc {
@@ -42,7 +44,7 @@ impl calc_rpc::Server for Calc {
         let dy = s.b.y as i32 - s.a.y as i32;
         (dx * dx + dy * dy) as u32
     }
-    fn count_bytes(&mut self, data: ::libeasyrt::Buffer) -> u32 {
+    fn count_bytes(&mut self, data: &[u8]) -> u32 {
         data.len() as u32
     }
     fn next_color(&mut self, c: calc_rpc::Color) -> calc_rpc::Color {
@@ -64,7 +66,17 @@ impl calc_rpc::Server for Calc {
 pub extern "C" fn _start() -> ! {
     e::log(0x9700); // CALC_UP
     let svc = core::cell::RefCell::new(Calc);
-    e::serve_mixed(REQ_EP, REPLY_EP,
+    // Modern IDL transport: `buffer`/`region` params arrive as a shared-buffer
+    // capability (zero-copy), not inline words. serve_caps hands us the cap slot;
+    // we route a buffer-bearing op to dispatch_region, everything multi-word to
+    // dispatch_v, and single-word ops through the narrow `dispatch`.
+    e::serve_caps(req_ep(), rep_ep(),
         |op, arg| calc_rpc::dispatch(&mut *svc.borrow_mut(), op, arg),
-        |op, inw, out| calc_rpc::dispatch_v(&mut *svc.borrow_mut(), op, inw, out))
+        |op, inw, out, incap| {
+            if let Some(rep) = calc_rpc::dispatch_region(&mut *svc.borrow_mut(), op, inw, incap) {
+                out[0] = rep;
+                return Some((1usize, -1));
+            }
+            calc_rpc::dispatch_v(&mut *svc.borrow_mut(), op, inw, out).map(|n| (n, -1))
+        })
 }
