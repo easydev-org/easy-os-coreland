@@ -230,21 +230,27 @@ pub extern "C" fn _start() -> ! {
         if (w & 0xFF00_0000_0000_0000) == BULK_TAG {
             let nsec = (w & 0xFFFF) as u64;
             let slot = ((w >> 16) & 0xF) as u64;
-            let start = (w >> 24) & 0x00FF_FFFF_FFFF;
+            // start is 32 bits at bits 24..55; bits 56..63 are the 0xBB tag, so the
+            // mask must be 32-bit (a wider mask would fold the tag into the sector).
+            let start = (w >> 24) & 0xFFFF_FFFF;
             if nsec == 0 || slot + nsec > 8 {
                 e::send(REP_EP, u64::MAX);
                 continue;
             }
-            let mut rc: i32 = 0;
+            // Loop single-sector requests (each is proven-reliable) — still one
+            // cross-process round-trip for the whole run, which is where the IPC
+            // saving comes from. Each request() copies into the client page.
+            let mut got = 0u64;
             let mut i = 0u64;
+            let mut rc = 0i32;
             while i < nsec {
                 let off = ((slot + i) as usize) * 512;
                 rc = blk.request(start + i, false, dva + off, dphys + off as u64);
                 if rc != 0 { break; }
+                got += 1;
                 i += 1;
             }
-            let got = if rc == 0 { nsec } else { i };
-            e::send(REP_EP, (got << 32) | ((rc as u64) & 0x1));
+            e::send(REP_EP, (got << 32) | (if rc == 0 { 0 } else { 1 }));
             continue;
         }
         let (write, code) = if (w as i64) < 0 { (true, (-(w as i64) - 2) as u64) } else { (false, w) };

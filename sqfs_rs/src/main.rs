@@ -53,7 +53,7 @@ fn drv_read(sector: u64, slot: u64) -> u64 {
 /// Bulk read `nsec` sectors from `start` into the shared page at [slot*512..],
 /// in ONE IPC to the blk driver. Returns sectors read (0 on error).
 fn drv_bulk_read(start: u64, slot: u64, nsec: u64) -> u64 {
-    let w = 0xBB00_0000_0000_0000u64 | ((start & 0x00FF_FFFF_FFFF) << 24)
+    let w = 0xBB00_0000_0000_0000u64 | ((start & 0xFFFF_FFFF) << 24)
         | ((slot & 0xF) << 16) | (nsec & 0xFFFF);
     e::send(DRV_REQ, w);
     let rep = e::recv(DRV_REP);
@@ -76,14 +76,33 @@ fn rd64(b: &[u8], o: usize) -> u64 {
 /// Read `n` bytes at image offset `off` into `dst` via the blk driver (512B
 /// sectors into page slot 0).
 fn read_bytes(off: u64, dst: &mut [u8]) -> bool {
+    // Read [off, off+len) via bulk multi-sector reads: each step bulk-reads the
+    // aligned 512-byte sectors covering the remaining bytes (up to 8 = one 4 KiB
+    // page), then copies the needed sub-slice. Gets the multi-sector win even for
+    // unaligned reads (squashfs packs data blocks without alignment). One blk IPC
+    // round-trip per <=8-sector run instead of one per sector.
     let mut done = 0usize;
     while done < dst.len() {
         let abs = off + done as u64;
-        let sec = abs / 512;
+        let sec0 = abs / 512;
         let within = (abs % 512) as usize;
-        if drv_read(sec, 0) != 0 { return false; }
+        let remaining = dst.len() - done;
+        let need_bytes = within + remaining;
+        let nsec = core::cmp::min((need_bytes + 511) / 512, 8);
+        let got = drv_bulk_read(sec0, 0, nsec as u64) as usize;
+        if got == 0 {
+            // Defensive single-sector fallback.
+            if drv_read(sec0, 0) != 0 { return false; }
+            let base = pg();
+            let n = core::cmp::min(512 - within, remaining);
+            for k in 0..n { dst[done + k] = unsafe { *base.add(within + k) }; }
+            done += n;
+            continue;
+        }
         let base = pg();
-        let n = core::cmp::min(512 - within, dst.len() - done);
+        let avail = got * 512;
+        if within >= avail { return false; }
+        let n = core::cmp::min(avail - within, remaining);
         for k in 0..n { dst[done + k] = unsafe { *base.add(within + k) }; }
         done += n;
     }
@@ -300,8 +319,9 @@ pub extern "C" fn _start() -> ! {
     let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
     e::log(PARSED);
 
-    // Stateless: resolve the path for each request (the client writes it at
-    // P_PATH and leaves it; READ_CHUNK re-looks-up). This keeps the server small.
+    // PATH_OPEN resolves the path and decodes the whole file into the cache;
+    // READ_CHUNK serves slices of that cache. (The page's P_PATH is not trusted
+    // during READ_CHUNK: bulk reads overwrite it with disk data.)
     let whole = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
     let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
 
@@ -326,12 +346,16 @@ pub extern "C" fn _start() -> ! {
                     let isdir = itype == 1 || itype == 8;
                     if isdir { e::send(REP_EP, 1u64 << 63); continue; }
                     let fsz = fs.file_size(&ibuf[..]);
-                    // Cache: decode the whole file once for subsequent READ_CHUNKs.
+                    // IMPORTANT: snapshot the path into CACHE_PATH *before* decoding.
+                    // read_file() can bulk-read up to a full 4 KiB page into the shared
+                    // data page, which overwrites P_PATH (offset 1024). Copying first
+                    // keeps the cache valid; READ_CHUNK then relies on CACHE_LEN, never
+                    // on the (now-clobbered) path bytes in the page.
                     unsafe {
-                        CACHE_LEN = fs.read_file(&ibuf[..], &mut whole[..]).unwrap_or(0);
                         let pl = core::cmp::min(path.len(), 127);
                         CACHE_PATH[..pl].copy_from_slice(&path[..pl]);
                         CACHE_PLEN = pl;
+                        CACHE_LEN = fs.read_file(&ibuf[..], &mut whole[..]).unwrap_or(0);
                     }
                     e::send(REP_EP, (fsz << 16) | 1);
                 }
@@ -341,23 +365,16 @@ pub extern "C" fn _start() -> ! {
         }
         if req == -11 {
             let chunk = rd64(unsafe { core::slice::from_raw_parts(pg().add(P_CHUNK), 8) }, 0) as usize;
-            let path = read_path();
-            // Serve from the cache if it matches the last PATH_OPEN (the common case:
-            // a client opens then reads it sequentially). Else decode (rare).
-            let cached = unsafe {
-                CACHE_PLEN == path.len() && &CACHE_PATH[..CACHE_PLEN] == path
-            };
-            let n = if cached {
-                unsafe { CACHE_LEN }
-            } else {
-                let (iref, _t) = match fs.lookup(path) { Some(v) => v, None => { e::send(REP_EP, 0); continue; } };
-                if fs.inode(iref, &mut ibuf[..]).is_none() { e::send(REP_EP, 0); continue; }
-                fs.read_file(&ibuf[..], &mut whole[..]).unwrap_or(0)
-            };
+            // Serve from the cached file (PATH_OPEN decoded it). There is exactly one
+            // fs client at a time, so the last PATH_OPEN is the file being read. We
+            // must NOT read the path from the page here: bulk reads during decode
+            // overwrite P_PATH with disk data.
+            let n = unsafe { CACHE_LEN };
             let off = chunk * 512;
-            if off >= n { e::send(REP_EP, 0); continue; }
+            if n == 0 || off >= n { e::send(REP_EP, 0); continue; }
             let cnt = core::cmp::min(512, n - off);
             let base = pg();
+            let whole = unsafe { &*core::ptr::addr_of!(WHOLE) };
             for k in 0..cnt { unsafe { *base.add(P_DATA + k) = whole[off + k]; } }
             e::send(REP_EP, cnt as u64);
             continue;

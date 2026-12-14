@@ -1,2 +1,5 @@
 # generated RPC code (idlgen writes here at build time)
 /build/
+
+# cargo build output
+/target
