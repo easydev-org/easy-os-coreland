@@ -26,6 +26,10 @@
 //!   req == -14  MKDIR: path@1024; reply 1 ok / 0 fail
 //!   req == -15  READDIR: path@1024; reply = child count; page[0..] = child name[48] each
 //!   req == -16  UNLINK: path@1024; reply 1 ok / 0 fail
+//!   req == -17  STAT: path@1024; reply = (1<<63 | size) if found, 0 if missing;
+//!               page[0..8] = size, page[8] = flags (1=dir, 2=file).
+//!   OPEN flags: bit0=create, bit1=trunc, bit2=append (returns size; append by
+//!               writing from chunk=size/512).
 //!
 //! Cap discovery by kind+order: SharedPage#0 = fs data page.
 
@@ -61,6 +65,7 @@ const CHUNK: usize = 512;
 
 const FLAG_CREATE: u64 = 1 << 0;
 const FLAG_TRUNC: u64 = 1 << 1;
+const FLAG_APPEND: u64 = 1 << 2;
 
 const UP: u64 = 0x7001;
 const PARSED: u64 = 0x7002;
@@ -336,6 +341,26 @@ pub extern "C" fn _start() -> ! {
             while i + 1 < count { ents[i] = ents[i + 1]; i += 1; }
             count -= 1;
             e::send(REP_EP, if flush_table(pg, count, &ents) { 1 } else { 0 });
+            continue;
+        }
+        if req == -17 {
+            // STAT: reply = size (low bits) with a found marker; also write size+flags
+            // to page for callers that want detail. Missing => reply 0.
+            let path = read_path(pg);
+            let tok = lookup(count, &ents, path);
+            if tok == 0 {
+                e::send(REP_EP, 0);
+            } else {
+                let e = ents[tok - 1];
+                let sz = e.size();
+                let isdir = e.is_dir();
+                // detail in page[0..16]
+                for k in 0..8 { unsafe { *pg.add(k) = ((sz >> (8 * k)) & 0xff) as u8; } }
+                unsafe { *pg.add(8) = if isdir { 1 } else { 2 }; }
+                // reply: bit63 set = found, bits 0..47 = size (bounded)
+                let rz = (sz & 0x7fff_ffff_ffff) | (1u64 << 63);
+                e::send(REP_EP, rz);
+            }
             continue;
         }
         if req == -13 {

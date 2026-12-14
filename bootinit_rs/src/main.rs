@@ -171,6 +171,10 @@ pub extern "C" fn _start() -> ! {
                         grant_ep(ft, 61, e::CAP_RECV);
                         fs_dpage = Some(d);
                         e::log(DONE); // bootstrap fs up
+                        // NOTE: fstest is spawned by init (the sole owner of the fs
+                        // channel) AFTER it has loaded services — never concurrently,
+                        // because ep50/51 + the shared data page allow only one client
+                        // at a time.
                     }
                 }
             }
@@ -194,9 +198,12 @@ pub extern "C" fn _start() -> ! {
                     unsafe { core::ptr::copy_nonoverlapping(manifest.as_ptr(), mva as *mut u8, mlen); }
                     if let Some(it) = e::spawn(init_img) {
                         let _ = e::cap_copy(mr, it, e::CAP_READ | e::CAP_WRITE);
-                        if let Some(dp) = fs_dpage { let _ = e::cap_copy(dp, it, e::CAP_READ | e::CAP_WRITE); }
-                        grant_ep(it, 50, e::CAP_SEND);
-                        grant_ep(it, 51, e::CAP_RECV);
+                        // init is the SOLE owner of the fs channel and may forward
+                        // the data page + endpoints to a serialized self-test client,
+                        // so it needs GRANT on them (seL4 delegation rule).
+                        if let Some(dp) = fs_dpage { let _ = e::cap_copy(dp, it, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
+                        grant_ep(it, 50, e::CAP_SEND | e::CAP_GRANT);
+                        grant_ep(it, 51, e::CAP_RECV | e::CAP_GRANT);
                         grant_ep(it, 95, e::CAP_RECV); // init listens here for RECONCILE (switch)
                         e::log(0xB0D2);
                         switch_handle = Some((mva, mr, it));

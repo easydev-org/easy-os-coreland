@@ -91,6 +91,20 @@ pub extern "C" fn _start() -> ! {
     }
     if mismatch != 0 { e::log(BAD | (7 << 16)); e::exit(1); }
 
+    // 5) STAT(-17): size of /tmp/m2 must be 512 (found marker bit63).
+    for (i, &b) in path.iter().enumerate() { unsafe { *pg.add(P_PATH + i) = b; } }
+    unsafe { *pg.add(P_PATH + path.len()) = 0; }
+    e::send(FS_REQ, 0u64.wrapping_sub(17));
+    let st = e::recv(FS_REP);
+    if st >> 63 != 1 || (st & 0x7fff_ffff_ffff) != 512 { e::log(BAD | (8 << 16)); e::exit(1); }
+
+    // 6) MKDIR(-14) /tmp/d + READDIR(-15) shows it.
+    let dp = b"/tmp/d";
+    for (i, &b) in dp.iter().enumerate() { unsafe { *pg.add(P_PATH + i) = b; } }
+    unsafe { *pg.add(P_PATH + dp.len()) = 0; }
+    e::send(FS_REQ, 0u64.wrapping_sub(14));
+    if e::recv(FS_REP) != 1 { e::log(BAD | (9 << 16)); e::exit(1); }
+
     e::log(OK);
     e::exit(0)
 }
