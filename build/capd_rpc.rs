@@ -47,6 +47,19 @@ pub trait Client {
     fn rpc(&self, op: u32, arg: u32) -> u64;
     fn rpc_v(&self, op: u32, in_words: &[u64], out: &mut [u64]) -> usize;
     fn rpc_v_caps(&self, op: u32, in_words: &[u64], in_caps: &[usize], out: &mut [u64], out_caps: &mut [usize]) -> usize;
+    /// Call a method passing a shared buffer BY CAPABILITY (zero-copy). The
+    /// buffer cap is attached as the input capability and its length appended
+    /// as the last word; the server maps the SAME pages. Default impl over
+    /// rpc_v_caps so it works with any Session-like transport.
+    fn call_buffer(&self, op: u32, words: &[u64], buf: &::libeasyrt::SharedBuffer) -> u64 {
+        let mut inw = [0u64; ::libeasyrt::MSG_WORDS - 1];
+        let mut n = 0usize;
+        for &w in words.iter().take(::libeasyrt::MSG_WORDS - 2) { inw[n] = w; n += 1; }
+        inw[n] = buf.len() as u64; n += 1;
+        let mut out = [0u64; 1];
+        let _ = self.rpc_v_caps(op, &inw[..n], &[buf.cap_slot()], &mut out, &mut []);
+        out[0]
+    }
     fn ping(&self, x: u16) -> u32 {
         let reply = self.rpc(Op::Ping.code(), args_ping(x));
         reply as u32

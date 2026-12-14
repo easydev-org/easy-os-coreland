@@ -680,7 +680,7 @@ fn read_path() -> &'static [u8] {
 /// legacy plain-send client. Concurrent Callers are thus demultiplexed correctly.
 #[inline]
 fn rep(word: u64) {
-    e::send(rep_ep(), word);
+    if !e::reply(word) { e::send(rep_ep(), word); }
 }
 
 #[no_mangle]

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# fs_conc_regress.sh — CONCURRENT multi-client fs regression. Boots the sqfs
+# dataspace server + fsconcver as init. fsconcver records each file's canonical
+# (len,fnv), then spawns TWO threads that hammer the SAME shared fs req/rep
+# endpoints concurrently, re-reading every file 25x and requiring byte-identical
+# results each pass. A crossed reply between the two clients fails the check.
+# Success = FSCONC_OK (0x635A).
+set -eu
+S=/root/easy-os-userland/build/deps/easy-os-servers
+U=/root/easy-os-userland/build
+TGT=$S/target/x86_64-unknown-none/release
+K=/root/easy-os-kernel
+W=/tmp/fsconc
+for b in bootinit_rs sqfs_rs virtio_blk_rs switchctl_rs fsconcver; do
+  [ -x "$TGT/$b" ] && cp -f "$TGT/$b" "$U/$b.elf"
+done
+rm -rf "$W"; mkdir -p "$W/root"
+cd "$W/root"
+printf "hello\n" > small.txt
+python3 - <<PY
+open("frag.txt","wb").write(bytes((i*5+1)&0xff for i in range(3000)))
+open("direct7k.bin","wb").write(bytes((i*7+3)&0xff for i in range(7168)))
+open("multi.bin","wb").write(bytes((i*11+7)&0xff for i in range(65536)))
+open("big1m.bin","wb").write(bytes((i*3+9)&0xff for i in range(1048576)))
+open("huge.bin","wb").write(bytes((i*13+2)&0xff for i in range(4000000)))
+PY
+mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
+for s in bootinit_rs sqfs_rs virtio_blk_rs switchctl_rs; do strip -s -o "/tmp/fc_$s.elf" "$U/$s.elf"; done
+strip -s -o /tmp/fc_fsconcver.elf "$U/fsconcver.elf"
+python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0,role=0" >/dev/null 2>&1 || true
+python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
+  /tmp/fc_bootinit_rs.elf:/init /tmp/fc_virtio_blk_rs.elf:/bin/blk /tmp/fc_sqfs_rs.elf:/bin/sqfs \
+  /tmp/fc_fsconcver.elf:/bin/init /tmp/fc_switchctl_rs.elf:/bin/switchctl "$W/manifest.bin:/etc/manifest" \
+  DIR:/bin DIR:/etc >/dev/null 2>&1
+cp "$W/disk.img" "$K/build/disk.img"
+pkill -9 qemu-system 2>/dev/null || true; sleep 1
+timeout 150 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
+  -nographic -no-reboot -global virtio-mmio.force-legacy=false \
+  -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
+  -device virtio-gpu-device -device virtio-keyboard-device \
+  -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf" > "$W/serial.log" 2>&1 || true
+python3 - "$W/serial.log" <<'PY'
+import re,sys
+d=open(sys.argv[1],"rb").read().decode("latin1")
+vals=[int(m.group(1)) for m in re.finditer(r"rdi=(\d+)",d)]
+def first(t): 
+  xs=[v for v in vals if (v&0xffff)==t]; return xs[0] if xs else None
+up = first(0x6351) is not None
+canon = first(0x6356) is not None
+ok = first(0x635A) is not None
+bad = first(0x635B) is not None
+passc = first(0x6358); badc = first(0x6359)
+print(f"FSCONC: up={up} canonical={canon} pass={((passc>>16)&0xffff) if passc else 0} bad={((badc>>16)&0xffff) if badc else 0} ok={ok} fbad={bad}")
+good = up and canon and ok and not bad
+print("SEQ: FS_CONC_PASS" if good else "SEQ: FAIL")
+sys.exit(0 if good else 1)
+PY
