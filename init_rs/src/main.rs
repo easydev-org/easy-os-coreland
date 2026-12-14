@@ -37,8 +37,9 @@ const SLOT_DISPLAY_NOTIF: usize = 4;
 const SLOT_INPUT_NOTIF: usize = 5;
 const SLOT_DEV_GPU: usize = 6;
 const SLOT_DEV_INPUT: usize = 7;
+const SLOT_DEV_NET: usize = 8;
 // Discovered capsule slots (filled in _start, read by grant()).
-static mut CAP: [usize; 7] = [0, 2, 3, 4, 5, 6, 7]; // clock, fb, ring, disp, inpnotif, gpu, input
+static mut CAP: [usize; 8] = [0, 2, 3, 4, 5, 6, 7, 8]; // clock, fb, ring, disp, inpnotif, gpu, input, net
 
 const MAX_SVC: usize = manifest::MAX_SERVICES;
 
@@ -73,6 +74,7 @@ pub extern "C" fn _start() -> ! {
     // mints a device cap into OUR table with GRANT, so grant() can pass it on.
     let mut dev_gpu_slot = SLOT_DEV_GPU;
     let mut dev_input_slot = SLOT_DEV_INPUT;
+    let mut dev_net_slot = SLOT_DEV_NET;
     {
         let mut i = 0u64;
         while i < 32 {
@@ -83,6 +85,7 @@ pub extern "C" fn _start() -> ! {
                         let id = unsafe { core::ptr::read_volatile((v + 8) as *const u32) };
                         if id == 16 && dev_gpu_slot == SLOT_DEV_GPU { dev_gpu_slot = dev; }
                         else if id == 18 && dev_input_slot == SLOT_DEV_INPUT { dev_input_slot = dev; }
+                        else if id == 1 && dev_net_slot == SLOT_DEV_NET { dev_net_slot = dev; }
                     }
                 }
             }
@@ -92,6 +95,7 @@ pub extern "C" fn _start() -> ! {
     unsafe {
         CAP[1] = fb_slot; CAP[2] = input_ring_slot; CAP[3] = disp_notif_slot;
         CAP[4] = input_notif_slot; CAP[5] = dev_gpu_slot; CAP[6] = dev_input_slot;
+        CAP[7] = dev_net_slot;
     }
 
     let base = match e::region_map(manifest_slot) {
@@ -397,6 +401,14 @@ fn grant_role(role: u32, target: usize) {
             let ep = unsafe { CLIENT_EP };
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
         }
+        role::NET => {
+            let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE);
+            for _ in 0..4 {
+                if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                    let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -545,6 +557,17 @@ fn grant(svc: Service, target: usize) {
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
             return;
         }
+        role::NET => {
+            // device (net), then 4 DMA shared pages minted here so the driver sees
+            // SharedPage#0=rxq, #1=txq, #2=rxbuf, #3=data (by kind+order).
+            let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE);
+            for _ in 0..4 {
+                if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                    let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
+                }
+            }
+            return;
+        }
         _ => {}
     }
     // Generic (role-less) needs.
@@ -562,4 +585,5 @@ fn grant(svc: Service, target: usize) {
     if n.has(CapNeed::INPUT_NOTIF) { let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV); }
     if n.has(CapNeed::DEVICE_GPU) { let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE); }
     if n.has(CapNeed::DEVICE_INPUT) { let _ = e::cap_copy(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE); }
+    if n.has(CapNeed::DEVICE_NET) { let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE); }
 }

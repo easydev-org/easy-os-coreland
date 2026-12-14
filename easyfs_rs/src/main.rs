@@ -278,7 +278,9 @@ pub extern "C" fn _start() -> ! {
             if tok == 0 { e::send(REP_EP, 0); }
             else {
                 let e = ents[tok - 1];
-                let sz = e.size() & 0x7fff;
+                // Full size in bits 16..62 (files < 2^47). Do NOT mask to 15 bits:
+                // that silently truncated any file > 32 KiB at the VFS layer.
+                let sz = e.size();
                 let dirmark = if e.is_dir() { DIR_BIT } else { 0 };
                 e::send(REP_EP, (sz << 16) | (tok as u64 & 0xffff) | dirmark);
             }
