@@ -33,6 +33,7 @@ pub extern "C" fn _start() -> ! {
         e::exit(1)
     }
     // Write distinct patterns and read them back (proves real, separate memory).
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     let map_ok = unsafe {
         *(va0 as *mut u64) = 0xAAAA_0000_0000_AAAA;
         *(va1 as *mut u64) = 0xBBBB_1111_1111_BBBB;
@@ -57,6 +58,7 @@ pub extern "C" fn _start() -> ! {
         Some(v) => v,
         None => { e::log(0xEAB8); e::exit(1) }
     };
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     let content_ok = unsafe {
         *(rva as *mut u64) = 0xC0DE_1234_5678_9ABC;
         *(rva as *const u64) == 0xC0DE_1234_5678_9ABC

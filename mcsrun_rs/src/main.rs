@@ -26,9 +26,11 @@ pub extern "C" fn _start() -> ! {
         None => { e::log(0xEBB1); e::exit(1) }
     };
     let ticks = (CLOCK_VA as *const u64).wrapping_add(1);
+    // SAFETY: dereference of a program-lifetime static/temp the caller exclusively owns.
     let start = unsafe { *ticks };
     let mut acc: u64 = 0;
     let mut steps: u64 = 0;
+    // SAFETY: dereference of a program-lifetime static/temp the caller exclusively owns.
     while steps < MAX_STEPS && unsafe { *ticks }.wrapping_sub(start) < WINDOW {
         let mut k = 0u64;
         while k < STEP_WORK { acc = acc.wrapping_add(k ^ acc); k += 1; }

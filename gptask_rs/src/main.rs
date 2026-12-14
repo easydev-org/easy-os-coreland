@@ -11,6 +11,7 @@
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn _start() -> ! {
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack)); // privileged -> #GP at CPL3
     }

@@ -27,7 +27,9 @@ pub extern "C" fn _start() -> ! {
         Some(va) => va,
         None => { e::log(0xEBB1); e::exit(1) }
     };
+    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
     let reply_ep = unsafe { *(cfg as *const u64) };
+    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
     let my_badge = unsafe { *((cfg as *const u64).add(1)) };
     let req = 0x100;
     e::send(SRV_EP, req);

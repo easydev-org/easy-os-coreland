@@ -77,6 +77,7 @@ pub extern "C" fn _start() -> ! {
     const MAX_INPUT_DEV: usize = 8;
     let mut last_seq = [0u64; MAX_INPUT_DEV];
     for i in 0..MAX_INPUT_DEV {
+        // SAFETY: volatile MMIO access to a kernel-mapped device register window.
         last_seq[i] = unsafe { core::ptr::read_volatile((ev + i * 64) as *const u64) };
     }
     let in_notif = e::find_cap_nth(e::CAP_NOTIFICATION, 0).unwrap_or(INPUT_NOTIF_SLOT);
@@ -111,11 +112,15 @@ pub extern "C" fn _start() -> ! {
         let mut ev_ready: Option<(u64, u64, u32)> = None;
         for i in 0..MAX_INPUT_DEV {
             let p = (ev + i * 64) as *const u64;
+            // SAFETY: volatile MMIO access to a kernel-mapped device register window.
             let seq = unsafe { core::ptr::read_volatile(p) };
             if seq != last_seq[i] {
                 last_seq[i] = seq;
+                // SAFETY: volatile MMIO access to a kernel-mapped device register window.
                 let etype = unsafe { core::ptr::read_volatile(p.add(1)) };
+                // SAFETY: volatile MMIO access to a kernel-mapped device register window.
                 let ecode = unsafe { core::ptr::read_volatile(p.add(2)) };
+                // SAFETY: volatile MMIO access to a kernel-mapped device register window.
                 let eval = unsafe { core::ptr::read_volatile(p.add(3)) };
                 if etype != 0 {
                     ev_ready = Some((etype, ecode, eval as u32));

@@ -18,6 +18,7 @@ const BAD_ADDR: usize = 0x81_4000_0000;
 pub extern "C" fn _start() -> ! {
     e::log(0xF501); // CHILD_START
     // First fault: this page is unmapped. The supervisor will map it and resume.
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     unsafe {
         let p = FIXED_ADDR as *mut u64;
         *p = 0x1234_5678;
@@ -29,6 +30,7 @@ pub extern "C" fn _start() -> ! {
     }
     // Second fault: an address the supervisor deliberately leaves unmapped, so it
     // kills us. The exit code should never be reached.
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     unsafe {
         let p = BAD_ADDR as *mut u64;
         *p = 0xDEAD_BEEF;

@@ -45,18 +45,6 @@ const DEV_INPUT: u32 = 18;
 
 const UP: u64 = 0xA001;
 
-#[inline]
-fn wr64(p: *mut u8, off: usize, v: u64) {
-    let mut x = v;
-    for i in 0..8usize { unsafe { *p.add(off + i) = (x & 0xff) as u8; } x >>= 8; }
-}
-#[inline]
-fn rd64(p: *const u8, off: usize) -> u64 {
-    let mut v = 0u64; let mut i = 7i32;
-    while i >= 0 { v = (v << 8) | unsafe { *p.add(off + i as usize) } as u64; i -= 1; }
-    v
-}
-
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
@@ -64,10 +52,9 @@ pub extern "C" fn _start() -> ! {
     let fs_slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
         Some(s) => s, None => { e::log(0xA0FF); e::exit(1) }
     };
-    let fs_page = match e::map_shared(fs_slot) {
-        Some(v) => v, None => { e::log(0xA0FF); e::exit(1) }
+    let mut fsp = match e::SharedPage::map(fs_slot, 4096) {
+        Some(p) => p, None => { e::log(0xA0FF); e::exit(1) }
     };
-    let fpg = fs_page as *mut u8;
 
     // 1) Discover: scan virtio-mmio slots 0..32, mint+map each, read DEVICE_ID.
     let mut gpu_slot: Option<u64> = None;
@@ -77,8 +64,11 @@ pub extern "C" fn _start() -> ! {
     while i < 32 {
         if let Some(dev) = e::platform_device(i) {
             if let Some(va) = e::device_map(dev) {
-                let magic = unsafe { core::ptr::read_volatile(va as *const u32) } ;
+                // SAFETY: `va` is a mapped virtio-mmio device window; reading its
+                // MagicValue register is a volatile MMIO load (side-effecting I/O).
+                let magic = unsafe { core::ptr::read_volatile(va as *const u32) };
                 if magic == VIRTIO_MAGIC {
+                    // SAFETY: same mapped device window; DeviceID is a volatile MMIO read.
                     let id = unsafe { core::ptr::read_volatile((va + R_DEVID) as *const u32) };
                     if id == DEV_GPU && gpu_slot.is_none() { gpu_slot = Some(i); }
                     else if id == DEV_INPUT && n_input < 8 { input_slots[n_input] = i; n_input += 1; }
@@ -93,9 +83,9 @@ pub extern "C" fn _start() -> ! {
     }
 
     // 2) Load the service ELFs from the VFS.
-    let gpu = match load(fpg, b"/bin/gpu") { Some(x) => x, None => { e::log(0xA0E1); e::exit(1) } };
-    let comp = match load(fpg, b"/bin/compositor") { Some(x) => x, None => { e::log(0xA0E2); e::exit(1) } };
-    let client = match load(fpg, b"/bin/client") { Some(x) => x, None => { e::log(0xA0E3); e::exit(1) } };
+    let gpu = match load(&mut fsp, b"/bin/gpu") { Some(x) => x, None => { e::log(0xA0E1); e::exit(1) } };
+    let comp = match load(&mut fsp, b"/bin/compositor") { Some(x) => x, None => { e::log(0xA0E2); e::exit(1) } };
+    let client = match load(&mut fsp, b"/bin/client") { Some(x) => x, None => { e::log(0xA0E3); e::exit(1) } };
 
     // 3) Mint shared resources: fb region (1920x1080x4), display notif, input ring,
     //    input notif. create_shared_page / create_notification return cap slots.
@@ -118,7 +108,7 @@ pub extern "C" fn _start() -> ! {
     // 5) Input drivers (persistent, one per input device).
     let mut nth = 0usize;
     while nth < n_input {
-        let input = match load(fpg, b"/bin/input") { Some(x) => x, None => break };
+        let input = match load(&mut fsp, b"/bin/input") { Some(x) => x, None => break };
         let it = match e::spawn(input) { Some(t) => t, None => break };
         let q = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
         let ev = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
@@ -126,7 +116,7 @@ pub extern "C" fn _start() -> ! {
         let irq_notif = e::create_notification(0x0f);
         if let (Some(q), Some(ev), Some(cfg), Some(irq_notif)) = (q, ev, cfg, irq_notif) {
             // cfg[16] = this device's slot index in the shared input ring.
-            if let Some(cfgva) = e::map_shared(cfg) { wr64(cfgva as *mut u8, 16, nth as u64); }
+            if let Some(mut cfgp) = e::SharedPage::map(cfg, 4096) { e::wr_u64(cfgp.as_mut_slice(), 16, nth as u64); }
             let isl = input_slots[nth];
             if let Some(idev) = e::platform_device(isl) {
                 let _ = e::cap_copy(idev, it, e::CAP_READ | e::CAP_WRITE);
@@ -166,9 +156,8 @@ pub extern "C" fn _start() -> ! {
 }
 
 /// Load an ELF from the VFS into the fs page at ELF_BASE; returns a slice.
-fn load(fpg: *mut u8, path: &[u8]) -> Option<&'static [u8]> {
-    for i in 0..path.len() { unsafe { *fpg.add(FS_P_PATH + i) = path[i]; } }
-    unsafe { *fpg.add(FS_P_PATH + path.len()) = 0; }
+fn load(fsp: &mut e::SharedPage, path: &[u8]) -> Option<&'static [u8]> {
+    e::wr_cstr(fsp.as_mut_slice(), FS_P_PATH, path);
     e::send(FS_REQ, 0u64.wrapping_sub(10));
     let rep = e::recv(FS_REP);
     let len = (rep >> 16) as usize;
@@ -176,15 +165,20 @@ fn load(fpg: *mut u8, path: &[u8]) -> Option<&'static [u8]> {
     if tok == 0 || len == 0 || len > (4096 - ELF_BASE) { return None; }
     let mut off = 0usize; let mut chunk = 0usize;
     while off < len {
-        wr64(fpg, FS_P_TOKEN, tok);
-        wr64(fpg, FS_P_CHUNK, chunk as u64);
+        e::wr_u64(fsp.as_mut_slice(), FS_P_TOKEN, tok);
+        e::wr_u64(fsp.as_mut_slice(), FS_P_CHUNK, chunk as u64);
         e::send(FS_REQ, 0u64.wrapping_sub(11));
         let got = e::recv(FS_REP) as usize;
         if got == 0 { break; }
         let cnt = core::cmp::min(got, len - off);
-        for k in 0..cnt { let b = unsafe { *fpg.add(FS_P_DATA + k) }; unsafe { *fpg.add(ELF_BASE + off + k) = b; } }
+        for k in 0..cnt {
+            let b = e::rd_u8(fsp.as_slice(), FS_P_DATA + k);
+            e::wr_u8(fsp.as_mut_slice(), ELF_BASE + off + k, b);
+        }
         off += cnt; chunk += (cnt + 511) / 512;
     }
     if off != len { return None; }
-    Some(unsafe { core::slice::from_raw_parts(fpg.add(ELF_BASE), len) })
+    // SAFETY: the entire image was just assembled at ELF_BASE within the mapped
+    // shared page; the returned slice aliases that stable, process-lifetime page.
+    Some(unsafe { core::slice::from_raw_parts(fsp.as_slice().as_ptr().add(ELF_BASE), len) })
 }

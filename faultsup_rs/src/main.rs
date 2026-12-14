@@ -27,7 +27,9 @@ pub extern "C" fn _start() -> ! {
         Some(va) => va,
         None => { e::log(0xF6B0); e::exit(1) }
     };
+    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
     let len = unsafe { *(base as *const u64) } as usize;
+    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
     let img = unsafe { core::slice::from_raw_parts((base + 8) as *const u8, len) };
 
     // Create the fault Notification and spawn the child.
