@@ -62,6 +62,7 @@ const LOAD_ARENA_PAGES: u64 = 512;    // 2 MiB: comfortably fits a generation's 
 
 /// Lazily map the reusable load arena (one region for all image loads).
 fn ensure_load_arena() -> bool {
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     unsafe {
         if LOAD_ARENA != 0 { return true; }
         let pages = LOAD_ARENA_PAGES;
@@ -112,8 +113,10 @@ pub extern "C" fn _start() -> ! {
         while i < 32 {
             if let Some(dev) = e::platform_device(i) {
                 if let Some(v) = e::device_map(dev) {
+                    // SAFETY: volatile MMIO access to a kernel-mapped device register window.
                     let magic = unsafe { core::ptr::read_volatile(v as *const u32) };
                     if magic == 0x7472_6976 {
+                        // SAFETY: volatile MMIO access to a kernel-mapped device register window.
                         let id = unsafe { core::ptr::read_volatile((v + 8) as *const u32) };
                         if id == 16 && dev_gpu_slot == SLOT_DEV_GPU { dev_gpu_slot = dev; }
                         else if id == 18 && dev_input_slot == SLOT_DEV_INPUT { dev_input_slot = dev; }
@@ -124,6 +127,7 @@ pub extern "C" fn _start() -> ! {
             i += 1;
         }
     }
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     unsafe {
         CAP[1] = fb_slot; CAP[2] = input_ring_slot; CAP[3] = disp_notif_slot;
         CAP[4] = input_notif_slot; CAP[5] = dev_gpu_slot; CAP[6] = dev_input_slot;
@@ -137,7 +141,8 @@ pub extern "C" fn _start() -> ! {
     // Manifest length: first word is magic; the region is zero-padded, so read the
     // declared service count from the manifest header and walk it. We pass the
     // whole mapped region (page-rounded) to the parser; it bounds by counts.
-    let buf = unsafe { core::slice::from_raw_parts(base as *const u8, 65536) };
+    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
+    let buf = e::slice_at(base, 65536);
 
     // Fault supervision: one notification for all services.
     let notif = match e::create_notification(0x08) {
@@ -155,6 +160,7 @@ pub extern "C" fn _start() -> ! {
     // there is no such page (no path services), the loader is simply unused.
     if let Some(slot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
         if let Some(va) = e::map_shared(slot) {
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             unsafe { VFS_PAGE = va; }
         }
     }
@@ -162,6 +168,7 @@ pub extern "C" fn _start() -> ! {
     // Shared client<->compositor endpoint: create ONE and pass RECV to the
     // compositor, SEND to the client (capability-native, no global id).
     if let Some(ep) = e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_SEND | e::CAP_RECV) {
+        // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         unsafe { CLIENT_EP = ep as isize; }
     }
 
@@ -266,7 +273,8 @@ pub extern "C" fn _start() -> ! {
     if mbase0 != 0 {
         let l = manifest_len_at(mbase0);
         gen1_len = core::cmp::min(l, GENMAX);
-        unsafe { core::ptr::copy_nonoverlapping(mbase0 as *const u8, gen1.as_mut_ptr(), gen1_len) };
+        // SAFETY: access into a kernel-provided shared page the caller owns/maps.
+        gen1[..gen1_len].copy_from_slice(&e::slice_at(mbase0, gen1_len));
     }
     let ctl_page = e::find_cap_nth(e::CAP_SHAREDPAGE, 1).and_then(|s| e::map_shared(s)); // staged manifest
 
@@ -275,7 +283,8 @@ pub extern "C" fn _start() -> ! {
         match sig {
             RECONCILE => {
                 if let Some(mb) = e::region_map(manifest_slot) {
-                    nalive = reconcile(unsafe { core::slice::from_raw_parts(mb as *const u8, 65536) }, &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
+                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
                     e::log(0xEF04 | ((nalive as u64) << 16));
                 }
             }
@@ -284,15 +293,19 @@ pub extern "C" fn _start() -> ! {
                 // manifest region, then converge.
                 if let (Some(mb), Some(cp)) = (e::region_map(manifest_slot), ctl_page) {
                     let l = manifest_len_at(cp);
-                    unsafe { core::ptr::copy_nonoverlapping(cp as *const u8, mb as *mut u8, l) };
-                    nalive = reconcile(unsafe { core::slice::from_raw_parts(mb as *const u8, 65536) }, &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
+                    e::slice_at_mut(mb, l).copy_from_slice(&e::slice_at(cp, l));
+                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
+                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
                     e::log(0xEF05 | ((nalive as u64) << 16)); // switched
                 }
             }
             ROLLBACK => {
                 if let Some(mb) = e::region_map(manifest_slot) {
-                    unsafe { core::ptr::copy_nonoverlapping(gen1.as_ptr(), mb as *mut u8, gen1_len); }
-                    nalive = reconcile(unsafe { core::slice::from_raw_parts(mb as *const u8, 65536) }, &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
+                    e::slice_at_mut(mb, gen1_len).copy_from_slice(&gen1[..gen1_len]);
+                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
+                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
                     e::log(0xEF06 | ((nalive as u64) << 16)); // rolled back
                 }
             }
@@ -304,16 +317,20 @@ pub extern "C" fn _start() -> ! {
 /// Byte length of a manifest buffer at `base` (walks the records).
 fn manifest_len_at(base: usize) -> usize {
     let p = base as *const u8;
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     let cnt = unsafe { r64m(p, 16) } as usize;
     let mut off = 24usize;
     for _ in 0..cnt {
+        // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let nl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (nl + 7) & !7;
         // v2: path_len + path follow the name. (v1 lacked this; a v1-layout walk
         // misreads every record after the first and returns a bogus huge length.)
+        // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let pl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (pl + 7) & !7;
         off += 16; // need + flags
+        // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let el = unsafe { r64m(p, off) }; off += 8;
         if el != u64::MAX { off += ((el as usize) + 7) & !7; }
     }
@@ -321,9 +338,8 @@ fn manifest_len_at(base: usize) -> usize {
 }
 #[inline]
 fn r64m(p: *const u8, off: usize) -> u64 {
-    let mut v = 0u64; let mut i = 7i32;
-    while i >= 0 { v = (v << 8) | unsafe { *p.add(off + i as usize) } as u64; i -= 1; }
-    v
+    // Caller passes a mapped manifest page; read 8 LE bytes.
+    e::rd_u64(e::slice_at(p as usize, off + 8), off)
 }
 
 
@@ -418,26 +434,36 @@ fn grant_role(role: u32, target: usize) {
     use manifest::role;
     match role {
         role::GPU => {
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE);
             if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
                 let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
             }
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE);
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_RECV);
         }
         role::COMPOSITOR => {
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE);
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE);
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV);
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND);
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let ep = unsafe { CLIENT_EP };
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_RECV); }
         }
         role::CLIENT => {
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let ep = unsafe { CLIENT_EP };
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
         }
         role::NET => {
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE);
             for _ in 0..4 {
                 if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
@@ -457,19 +483,18 @@ fn grant_role(role: u32, target: usize) {
 /// Protocol (see easyfs_rs): PATH_OPEN(-10) path at page[0] -> reply (len<<16|tok);
 /// READ_CHUNK(-11) tok@page[256], chunk@page[264] -> reply n, data at page[2048].
 fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
+    // SAFETY: VFS_PAGE is set once at startup; read of a single-task static.
     let base = unsafe { VFS_PAGE };
     if base == 0 {
         return None;
     }
-    let pg = base as *mut u8;
-    // Write path (NUL-terminated) at page[1024]; the fs/blk only touch [0..512]
-    // (superblock temp) and [2048..] (chunk data), so this region is stable.
     const P_PATH: usize = 1024;
-    let n = core::cmp::min(path.len(), 255);
-    for i in 0..n {
-        unsafe { *pg.add(P_PATH + i) = path[i]; }
-    }
-    unsafe { *pg.add(P_PATH + n) = 0; }
+    // The fs data page as a byte slice (4 KiB frame mapped at VFS_PAGE).
+    // SAFETY: VFS_PAGE is the fs shared frame; this task is its sole client now.
+    let mut fs_page = e::SharedPage::map(
+        e::find_cap_nth(e::CAP_SHAREDPAGE, 0)?, 4096)?;
+    let _ = base;
+    e::wr_cstr(fs_page.as_mut_slice(), P_PATH, path);
     // PATH_OPEN (-10): reply = (len<<16) | token.
     e::send(FS_REQ, 0u64.wrapping_sub(10));
     let rep = e::recv(FS_REP);
@@ -481,22 +506,20 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     if len == 0 || len > 1024 * 1024 {
         return None;
     }
-    // Destination for the assembled image. Small files fit after the protocol
-    // region of the shared page; larger ones get their own sized region (services
-    // like the compositor are tens of KB and must be loadable in full).
-    const ELF_BASE: usize = 1536; // within the fs page, disjoint from protocol areas
+    const ELF_BASE: usize = 1536;
     let dest_base: usize = if len <= 4096 - ELF_BASE {
         (base + ELF_BASE) as usize
     } else {
-        // Large image: bump-allocate out of the reusable arena (page-aligned so
-        // each image keeps its own pages). One arena mapping serves every service;
-        // only if the arena is unavailable or full do we mint a fresh region.
         let mut placed: Option<usize> = None;
         if ensure_load_arena() {
-            let aligned = unsafe { (LOAD_CUR + 4095) & !4095 };
+            // SAFETY: single-task LOAD_* statics, updated only here.
+            let cur = unsafe { LOAD_CUR };
+            let aligned = (cur + 4095) & !4095;
             let need_end = aligned + ((len + 4095) & !4095);
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             if need_end <= unsafe { LOAD_END } {
                 placed = Some(aligned);
+                // SAFETY: single-threaded no_std static or kernel-mapped memory access.
                 unsafe { LOAD_CUR = need_end; }
             }
         }
@@ -511,38 +534,36 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
             }
         }
     };
-    // READ_CHUNK (-11): fs stages each 512B chunk at pg[512..]; copy into dest.
+    // READ_CHUNK (-11): fs stages up to several sectors at pg[1536..]; copy to dest.
     let mut off = 0usize;
     let mut chunk = 0usize;
+    let dest = e::slice_at_mut(dest_base, len);
     while off < len {
-        wr64p(pg, 1280, tok);
-        wr64p(pg, 1288, chunk as u64);
+        e::wr_u64(fs_page.as_mut_slice(), 1280, tok);
+        e::wr_u64(fs_page.as_mut_slice(), 1288, chunk as u64);
         e::send(FS_REQ, 0u64.wrapping_sub(11));
         let got = e::recv(FS_REP) as usize;
         if got == 0 {
             break;
         }
         let cnt = core::cmp::min(got, len - off);
+        let src = fs_page.as_slice();
         for k in 0..cnt {
-            let src = unsafe { *pg.add(512 + k) };
-            unsafe { *(dest_base as *mut u8).add(off + k) = src; }
+            dest[off + k] = e::rd_u8(src, 512 + k);
         }
         off += cnt;
-        chunk += (cnt + 511) / 512; // server may return several sectors/call
+        chunk += (cnt + 511) / 512;
     }
     if off != len {
         return None;
     }
-    Some(unsafe { core::slice::from_raw_parts(dest_base as *const u8, len) })
+    Some(e::slice_at(dest_base, len))
 }
 
 #[inline]
 fn wr64p(p: *mut u8, off: usize, v: u64) {
-    let mut x = v;
-    for i in 0..8usize {
-        unsafe { *p.add(off + i) = (x & 0xff) as u8; }
-        x >>= 8;
-    }
+    // Caller passes a mapped page; write 8 LE bytes.
+    e::wr_u64(e::slice_at_mut(p as usize, off + 8), off, v);
 }
 
 /// Grant a service the capabilities its `need` mask requests, using the capsule
@@ -557,17 +578,21 @@ fn grant(svc: Service, target: usize) {
     match svc.role {
         role::GPU => {
             // device, queue page (sp#0), fb (region#0), display notif (notif#0 RECV).
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE); // device
             if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
                 let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
             }
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE); // fb
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_RECV);                // disp notif
             return;
         }
         role::INPUT => {
             // device, qpage/evpage/cfg (sp#0,1,2), ring (sp#3), irq notif (notif#0 RECV),
             // input notif (notif#1 SEND).
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE); // device
             // qpage, evpage: full RW; cfg: set persistent=1 (offset 8) and this
             // device's input-ring slot index (offset 16) so the driver runs resident.
@@ -579,33 +604,41 @@ fn grant(svc: Service, target: usize) {
             }
             if let Some(cfg) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
                 if let Some(cv) = e::map_shared(cfg) {
-                    let f = cv as *mut u8;
+                    let f = e::slice_at_mut(cv, 32);
                     // cfg[8] = 1 (persistent), cfg[16] = slot index (keyboard => 0).
-                    for k in 0..8 { unsafe { *f.add(8 + k) = 0; } }
-                    unsafe { *f.add(8) = 1; }
-                    for k in 0..8 { unsafe { *f.add(16 + k) = 0; } }
+                    for k in 0..8 { f[8 + k] = 0; }
+                    f[8] = 1;
+                    for k in 0..8 { f[16 + k] = 0; }
                 }
                 let _ = e::cap_copy(cfg, target, e::CAP_READ); // sp#2 cfg
             }
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE); // ring
             if let Some(irq) = e::create_notification(0x0f | e::CAP_GRANT) {
                 let _ = e::cap_copy(irq, target, e::CAP_RECV);
             }
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_SEND);                // input notif
             return;
         }
         role::COMPOSITOR => {
             // fb (region#0), ring (sp#0), input notif (notif#0 RECV),
             // display notif (notif#1 SEND), client endpoint (RECV).
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE); // fb
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE); // ring
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV);                // input notif
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND);                // disp notif
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let ep = unsafe { CLIENT_EP };
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_RECV); }
             return;
         }
         role::CLIENT => {
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let ep = unsafe { CLIENT_EP };
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
             return;
@@ -613,6 +646,7 @@ fn grant(svc: Service, target: usize) {
         role::NET => {
             // device (net), then 4 DMA shared pages minted here so the driver sees
             // SharedPage#0=rxq, #1=txq, #2=rxbuf, #3=data (by kind+order).
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE);
             for _ in 0..4 {
                 if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
@@ -632,11 +666,18 @@ fn grant(svc: Service, target: usize) {
     if n.has(CapNeed::CLOCK) {
         let _ = e::cap_copy(SLOT_CLOCK, target, e::CAP_READ);
     }
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     if n.has(CapNeed::FRAMEBUFFER) { let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE); }
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     if n.has(CapNeed::INPUT_EVENT) { let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE); }
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     if n.has(CapNeed::DISPLAY_NOTIF) { let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND); }
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     if n.has(CapNeed::INPUT_NOTIF) { let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV); }
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     if n.has(CapNeed::DEVICE_GPU) { let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE); }
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     if n.has(CapNeed::DEVICE_INPUT) { let _ = e::cap_copy(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE); }
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     if n.has(CapNeed::DEVICE_NET) { let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE); }
 }

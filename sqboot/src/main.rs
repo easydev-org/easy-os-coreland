@@ -18,11 +18,14 @@ static mut ARCH_BASE: usize = 0;
 static mut ARCH_LEN: usize = 0;
 
 fn rd64(p: *const u8, off: usize) -> u64 {
-    let mut v = 0u64; let mut i = 7i32;
-    while i >= 0 { v = (v << 8) | unsafe { *p.add(off + i as usize) } as u64; i -= 1; }
-    v
+    // Caller passes a mapped archive page; read 8 LE bytes.
+    e::rd_u64(e::slice_at(p as usize, off + 8), off)
 }
-fn arch() -> &'static [u8] { unsafe { core::slice::from_raw_parts(ARCH_BASE as *const u8, ARCH_LEN) } }
+fn arch() -> &'static [u8] {
+    // SAFETY: single-task boot statics, written once at startup before use.
+    let (b, l) = unsafe { (ARCH_BASE, ARCH_LEN) };
+    e::slice_at(b, l)
+}
 fn fs_find(want: &[u8]) -> Option<(*const u8, usize)> {
     let d = arch();
     if d.len() < 512 || &d[0..8] != b"EASYFS03" { return None; }
@@ -40,6 +43,7 @@ fn fs_find(want: &[u8]) -> Option<(*const u8, usize)> {
             let dlen = flen as usize;
             let doff = (dsec as usize) * 512;
             if doff + dlen > d.len() { return None; }
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             return Some((unsafe { d.as_ptr().add(doff) }, dlen));
         }
         i += 1;
@@ -48,14 +52,14 @@ fn fs_find(want: &[u8]) -> Option<(*const u8, usize)> {
 }
 fn load(n: &[u8]) -> Option<&'static [u8]> {
     // try as given, then with a leading '/'
-    if let Some((p, l)) = fs_find(n) { return Some(unsafe { core::slice::from_raw_parts(p, l) }); }
+    if let Some((p, l)) = fs_find(n) { return Some(e::slice_at(p as usize, l)); }
     let mut buf = [0u8; 64];
     buf[0] = b'/';
     let m = core::cmp::min(n.len(), 63);
     buf[1..1 + m].copy_from_slice(&n[..m]);
     let sl = &buf[..1 + m];
     // 'sl' is a slice of a local; fs_find borrows it only during the call.
-    if let Some((p, l)) = fs_find(sl) { return Some(unsafe { core::slice::from_raw_parts(p, l) }); }
+    if let Some((p, l)) = fs_find(sl) { return Some(e::slice_at(p as usize, l)); }
     None
 }
 fn find_dev(want: u32) -> Option<u64> {
@@ -63,9 +67,9 @@ fn find_dev(want: u32) -> Option<u64> {
     while i < 32 {
         if let Some(dev) = e::platform_device(i) {
             if let Some(v) = e::device_map(dev) {
-                let magic = unsafe { core::ptr::read_volatile(v as *const u32) };
+                let magic = e::volatile_read_u32(v, 0);
                 if magic == 0x7472_6976 {
-                    let id = unsafe { core::ptr::read_volatile((v + 8) as *const u32) };
+                    let id = e::volatile_read_u32(v, 8);
                     if id == want { return Some(i); }
                 }
             }
@@ -84,11 +88,12 @@ pub extern "C" fn _start() -> ! {
     let rslot = match e::find_region() { Some(s) => s, None => { e::log(0x5B02); e::exit(1); } };
     let va = match e::region_map(rslot) { Some(v) => v, None => { e::log(0x5B03); e::exit(1); } };
     // archive length: scan table
+    // SAFETY: single-task boot statics written once at startup.
     unsafe { ARCH_BASE = va; ARCH_LEN = 0; }
     {
         // compute arch len like bootinit does (scan table)
         let p = va as *const u8;
-        if unsafe { core::slice::from_raw_parts(p, 8) } == b"EASYFS03" {
+        if e::slice_at(p as usize, 8) == b"EASYFS03" {
             let n = (rd64(p, 8) as usize).min(64);
             let mut mx = FS_TABLE + n * FS_ENTRY;
             for i in 0..n {
@@ -100,6 +105,7 @@ pub extern "C" fn _start() -> ! {
                     if end > mx { mx = end; }
                 }
             }
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             unsafe { ARCH_LEN = (mx + 511) & !511; }
         }
     }

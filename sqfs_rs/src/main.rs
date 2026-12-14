@@ -61,8 +61,19 @@ fn drv_bulk_read(start: u64, slot: u64, nsec: u64) -> u64 {
 }
 
 static mut PG: usize = 0;
+
+/// The shared data page as a byte slice (4 KiB frame mapped at PG).
 #[inline]
-fn pg() -> *mut u8 { unsafe { PG as *mut u8 } }
+fn page() -> &'static mut [u8] {
+    // SAFETY: PG is the 4 KiB shared frame mapped once at startup; this server is
+    // single-threaded and its sole user, so access is exclusive.
+    unsafe { core::slice::from_raw_parts_mut(PG as *mut u8, 4096) }
+}
+#[inline]
+fn rd64_at(off: usize) -> u64 {
+    let p = page();
+    e::rd_u64(p, off)
+}
 
 #[inline]
 fn rd16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
@@ -93,17 +104,17 @@ fn read_bytes(off: u64, dst: &mut [u8]) -> bool {
         if got == 0 {
             // Defensive single-sector fallback.
             if drv_read(sec0, 0) != 0 { return false; }
-            let base = pg();
             let n = core::cmp::min(512 - within, remaining);
-            for k in 0..n { dst[done + k] = unsafe { *base.add(within + k) }; }
+            let p = page();
+            for k in 0..n { dst[done + k] = p[within + k]; }
             done += n;
             continue;
         }
-        let base = pg();
         let avail = got * 512;
         if within >= avail { return false; }
         let n = core::cmp::min(avail - within, remaining);
-        for k in 0..n { dst[done + k] = unsafe { *base.add(within + k) }; }
+        let p = page();
+        for k in 0..n { dst[done + k] = p[within + k]; }
         done += n;
     }
     true
@@ -141,6 +152,7 @@ impl Fs {
         let size = hv & 0x7FFF;
         let unc = hv & 0x8000 != 0;
         if size > META_BS { return None; }
+        // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
         let raw = unsafe { &mut *core::ptr::addr_of_mut!(MB0) };
         if !read_bytes(pos + 2, &mut raw[..size]) { return None; }
         if unc { out[..size].copy_from_slice(&raw[..size]); Some((size, pos + 2 + size as u64)) }
@@ -149,6 +161,7 @@ impl Fs {
     }
 
     fn meta_at(&self, tbl: u64, blk: u64, off: usize, need: usize, out: &mut [u8]) -> Option<usize> {
+        // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
         let first = unsafe { &mut *core::ptr::addr_of_mut!(MB1) };
         let (n0, mut nxt) = self.meta_block(tbl + blk, first)?;
         if off >= n0 { return None; }
@@ -156,6 +169,7 @@ impl Fs {
         out[..take].copy_from_slice(&first[off..off + take]);
         let mut copied = take;
         while copied < need && n0 == META_BS {
+            // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
             let nb = unsafe { &mut *core::ptr::addr_of_mut!(MB1) };
             let (nn, np) = self.meta_block(nxt, nb)?;
             let t = core::cmp::min(nn, need - copied);
@@ -191,6 +205,7 @@ impl Fs {
         if file_size > out.len() { return None; }
         let mut loc = blocks_start;
         let mut produced = 0usize;
+        // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
         let cb = unsafe { &mut *core::ptr::addr_of_mut!(CBUF) };
         for i in 0..nblk {
             let bsz = rd32(inode, sizes_at + i * 4);
@@ -235,6 +250,7 @@ impl Fs {
                 if func {
                     for k in 0..tail { out[produced + k] = cb[block_off + k]; }
                 } else {
+                    // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
                     let frag = unsafe { &mut *core::ptr::addr_of_mut!(FBUF) };
                     let dn = inflate(&cb[..fsz2], frag)?;
                     for k in 0..tail { if block_off + k < dn { out[produced + k] = frag[block_off + k]; } }
@@ -260,6 +276,7 @@ impl Fs {
             let block_off = rd16(&ibuf, 26) as usize;
             if file_size < 4 { return None; }
             let total = file_size - 3;
+            // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
             let dbuf = unsafe { &mut *core::ptr::addr_of_mut!(DBUF) };
             let got = self.meta_at(self.sb.dir_tbl, block_idx, block_off, total, &mut dbuf[..])?;
             let mut p = 0usize;
@@ -303,18 +320,21 @@ impl<'a> Iterator for SplitPath<'a> {
 }
 
 fn read_path() -> &'static [u8] {
-    let base = pg();
+    let p = page();
+    // Return a slice of the page starting at P_PATH up to the first NUL. Borrowing
+    // from page()'s 'static slice is fine (the page lives for the process).
     let mut n = 0usize;
-    while n < 255 && unsafe { *base.add(P_PATH + n) } != 0 { n += 1; }
-    unsafe { core::slice::from_raw_parts(base.add(P_PATH), n) }
+    while n < 255 && p[P_PATH + n] != 0 { n += 1; }
+    e::slice_at(p.as_ptr() as usize + P_PATH, n)
 }
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
-    let page = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
-    unsafe { PG = page; }
+    let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
+    // SAFETY: single-task static, written once at startup.
+    unsafe { PG = page_va; }
 
     let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
     e::log(PARSED);
@@ -322,7 +342,9 @@ pub extern "C" fn _start() -> ! {
     // PATH_OPEN resolves the path and decodes the whole file into the cache;
     // READ_CHUNK serves slices of that cache. (The page's P_PATH is not trusted
     // during READ_CHUNK: bulk reads overwrite it with disk data.)
+    // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
     let whole = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
+    // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
     let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
 
     loop {
@@ -330,9 +352,9 @@ pub extern "C" fn _start() -> ! {
         if req == -1 { break; }
         if req == -3 {
             let nm = b"squashfs";
-            let base = pg();
-            for (i, &b) in nm.iter().enumerate() { unsafe { *base.add(i) = b; } }
-            unsafe { *base.add(nm.len()) = 0; }
+            let p = page();
+            for (i, &b) in nm.iter().enumerate() { p[i] = b; }
+            p[nm.len()] = 0;
             e::send(REP_EP, 1);
             continue;
         }
@@ -351,6 +373,7 @@ pub extern "C" fn _start() -> ! {
                     // data page, which overwrites P_PATH (offset 1024). Copying first
                     // keeps the cache valid; READ_CHUNK then relies on CACHE_LEN, never
                     // on the (now-clobbered) path bytes in the page.
+                    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
                     unsafe {
                         let pl = core::cmp::min(path.len(), 127);
                         CACHE_PATH[..pl].copy_from_slice(&path[..pl]);
@@ -364,18 +387,20 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         if req == -11 {
-            let chunk = rd64(unsafe { core::slice::from_raw_parts(pg().add(P_CHUNK), 8) }, 0) as usize;
+            let chunk = rd64_at(P_CHUNK) as usize;
             // Serve from the cached file (PATH_OPEN decoded it). There is exactly one
             // fs client at a time, so the last PATH_OPEN is the file being read. We
             // must NOT read the path from the page here: bulk reads during decode
             // overwrite P_PATH with disk data.
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let n = unsafe { CACHE_LEN };
             let off = chunk * 512;
             if n == 0 || off >= n { e::send(REP_EP, 0); continue; }
             let cnt = core::cmp::min(512, n - off);
-            let base = pg();
+            // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
             let whole = unsafe { &*core::ptr::addr_of!(WHOLE) };
-            for k in 0..cnt { unsafe { *base.add(P_DATA + k) = whole[off + k]; } }
+            let pgp = page();
+            for k in 0..cnt { pgp[P_DATA + k] = whole[off + k]; }
             e::send(REP_EP, cnt as u64);
             continue;
         }
@@ -388,9 +413,9 @@ pub extern "C" fn _start() -> ! {
                     let itype = rd16(&ibuf[..], 0);
                     let isdir = itype == 1 || itype == 8;
                     let sz = fs.file_size(&ibuf[..]);
-                    let base = pg();
-                    for k in 0..8 { unsafe { *base.add(k) = ((sz >> (8*k)) & 0xff) as u8; } }
-                    unsafe { *base.add(8) = if isdir { 1 } else { 2 }; }
+                    let p = page();
+                    for k in 0..8 { p[k] = ((sz >> (8*k)) & 0xff) as u8; }
+                    p[8] = if isdir { 1 } else { 2 };
                     e::send(REP_EP, (1u64 << 63) | (sz & 0x7fff_ffff_ffff));
                 }
                 None => e::send(REP_EP, 0),

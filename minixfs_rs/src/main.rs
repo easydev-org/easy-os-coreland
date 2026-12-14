@@ -50,7 +50,13 @@ fn drv_write(sector: u64, slot: u64) -> u64 {
 }
 
 static mut PG: usize = 0;
-#[inline] fn pg() -> *mut u8 { unsafe { PG as *mut u8 } }
+/// The shared data page as a byte slice (4 KiB frame mapped at PG).
+#[inline]
+fn page() -> &'static mut [u8] {
+    // SAFETY: PG is the 4 KiB shared frame mapped once at startup; this server is
+    // single-threaded and its sole user, so access is exclusive.
+    unsafe { core::slice::from_raw_parts_mut(PG as *mut u8, 4096) }
+}
 #[inline] fn rd16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o+1]]) }
 #[inline] fn rd32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes([b[o],b[o+1],b[o+2],b[o+3]]) }
 #[inline] fn wr16(b: &mut [u8], o: usize, v: u16) { b[o..o+2].copy_from_slice(&v.to_le_bytes()); }
@@ -65,9 +71,9 @@ fn read_bytes(off: u64, dst: &mut [u8]) -> bool {
         let sec = abs / 512;
         let within = (abs % 512) as usize;
         if drv_read(sec, 0) != 0 { return false; }
-        let base = pg();
+        let p = page();
         let n = core::cmp::min(512 - within, dst.len() - done);
-        for k in 0..n { dst[done + k] = unsafe { *base.add(within + k) }; }
+        for k in 0..n { dst[done + k] = p[within + k]; }
         done += n;
     }
     true
@@ -80,9 +86,11 @@ fn write_bytes_at(off: u64, src: &[u8]) -> bool {
         let within = (abs % 512) as usize;
         // read-modify-write the sector
         if drv_read(sec, 0) != 0 { return false; }
-        let base = pg();
         let n = core::cmp::min(512 - within, src.len() - done);
-        for k in 0..n { unsafe { *base.add(within + k) = src[done + k]; } }
+        {
+            let p = page();
+            for k in 0..n { p[within + k] = src[done + k]; }
+        }
         if drv_write(sec, 0) != 0 { return false; }
         done += n;
     }
@@ -366,23 +374,23 @@ impl<'a> Iterator for SplitPath<'a> {
 }
 
 fn read_path() -> &'static [u8] {
-    let base = pg();
+    let p = page();
     let mut n = 0usize;
-    while n < 255 && unsafe { *base.add(P_PATH + n) } != 0 { n += 1; }
-    unsafe { core::slice::from_raw_parts(base.add(P_PATH), n) }
+    while n < 255 && p[P_PATH + n] != 0 { n += 1; }
+    e::slice_at(p.as_ptr() as usize + P_PATH, n)
 }
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
-    let page = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
-    unsafe { PG = page; }
+    let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
+    // SAFETY: single-task static written once at startup.
+    unsafe { PG = page_va; }
     let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
 
     let mut whole = [0u8; 65536];
     let mut ibuf = [0u8; INO_SIZE];
-    let pgp = pg();
 
     loop {
         let req = e::recv(REQ_EP) as i64;
@@ -390,8 +398,8 @@ pub extern "C" fn _start() -> ! {
         match req {
             -3 => { // mount
                 let nm = b"minix";
-                for (i, &b) in nm.iter().enumerate() { unsafe { *pgp.add(i) = b; } }
-                unsafe { *pgp.add(nm.len()) = 0; }
+                for (i, &b) in nm.iter().enumerate() { { let __p = page(); __p[i] = b; } }
+                { let __p = page(); let __l = nm.len(); __p[__l] = 0; }
                 e::send(REP_EP, 1);
             }
             -10 => { // PATH_OPEN
@@ -405,6 +413,7 @@ pub extern "C" fn _start() -> ! {
                             let sz = fs.ino_size(&ibuf) as u64;
                             let cap = whole.len();
                             let n = fs.read_file(&ibuf, &mut whole, cap);
+                            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
                             unsafe { CACHE_LEN = n; CACHE_VALID = 1; }
                             let _ = sz;
                             e::send(REP_EP, (n as u64) << 16 | 1);
@@ -414,12 +423,13 @@ pub extern "C" fn _start() -> ! {
                 }
             }
             -11 => { // READ_CHUNK
-                let chunk = rd32(unsafe { core::slice::from_raw_parts(pgp.add(P_CHUNK), 4) }, 0) as usize;
+                let chunk = e::rd_u32(page(), P_CHUNK) as usize;
+                // SAFETY: single-threaded no_std static or kernel-mapped memory access.
                 let n = unsafe { if CACHE_VALID != 0 { CACHE_LEN } else { 0 } };
                 let off = chunk * 512;
                 if off >= n { e::send(REP_EP, 0); continue; }
                 let cnt = core::cmp::min(512, n - off);
-                for k in 0..cnt { unsafe { *pgp.add(P_DATA + k) = whole[off + k]; } }
+                for k in 0..cnt { { let __p = page(); __p[P_DATA + k] = whole[off + k]; } }
                 e::send(REP_EP, cnt as u64);
             }
             -17 => { // STAT
@@ -429,8 +439,8 @@ pub extern "C" fn _start() -> ! {
                         if !fs.read_inode(ino, &mut ibuf) { e::send(REP_EP, 0); continue; }
                         let isdir = fs.ino_is_dir(&ibuf);
                         let sz = fs.ino_size(&ibuf) as u64;
-                        for k in 0..8 { unsafe { *pgp.add(k) = ((sz >> (8*k)) & 0xff) as u8; } }
-                        unsafe { *pgp.add(8) = if isdir {1} else {2}; }
+                        for k in 0..8 { { let __p = page(); __p[k] = ((sz >> (8*k)) & 0xff) as u8; } }
+                        { let __p = page(); __p[8] = if isdir {1} else {2}; }
                         e::send(REP_EP, (1u64 << 63) | (sz & 0x7fff_ffff_ffff));
                     }
                     None => e::send(REP_EP, 0),
@@ -438,7 +448,7 @@ pub extern "C" fn _start() -> ! {
             }
             -12 => { // OPEN (create if flags bit0, trunc bit1) -> (len<<16)|tok(ino)
                 let path = read_path();
-                let flags = rd32(unsafe { core::slice::from_raw_parts(pgp.add(P_FLAGS), 4) }, 0) as u64;
+                let flags = e::rd_u32(page(), P_FLAGS) as u64;
                 let ino = match fs.lookup(path) {
                     Some(ino) => {
                         if flags & 2 != 0 { let _ = fs.write_file(ino, &[]); }
@@ -465,8 +475,8 @@ pub extern "C" fn _start() -> ! {
                 e::send(REP_EP, (sz << 16) | (ino as u64 & 0xffff));
             }
             -13 => { // WRITE_CHUNK: tok@1280(ino), chunk@1288, data@1536, 512B
-                let ino = rd32(unsafe { core::slice::from_raw_parts(pgp.add(P_TOKEN), 4) }, 0) as usize;
-                let chunk = rd32(unsafe { core::slice::from_raw_parts(pgp.add(P_CHUNK), 4) }, 0) as usize;
+                let ino = e::rd_u32(page(), P_TOKEN) as usize;
+                let chunk = e::rd_u32(page(), P_CHUNK) as usize;
                 if ino == 0 { e::send(REP_EP, 0); continue; }
                 // load existing file, splice chunk, rewrite (simple whole-file model)
                 let mut cur = [0u8; 65536];
@@ -475,7 +485,7 @@ pub extern "C" fn _start() -> ! {
                 let curlen = fs.read_file(&ib, &mut cur, ccap);
                 let off = chunk * 512;
                 if off + 512 > cur.len() { e::send(REP_EP, 0); continue; }
-                for k in 0..512 { cur[off+k] = unsafe { *pgp.add(P_WDATA + k) }; }
+                for k in 0..512 { cur[off+k] = page()[P_WDATA + k]; }
                 let newlen = core::cmp::max(curlen, off + 512);
                 let w = fs.write_file(ino, &cur[..newlen]);
                 e::send(REP_EP, if w >= newlen { 512 } else { 0 });

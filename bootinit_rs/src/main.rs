@@ -26,6 +26,7 @@ const UP: u64 = 0xB001;
 const DONE: u64 = 0xB0D0;
 
 #[inline]
+// SAFETY: access into a kernel-provided shared page the caller owns/maps.
 fn arch() -> &'static [u8] { unsafe { core::slice::from_raw_parts(ARCH_BASE as *const u8, ARCH_LEN) } }
 
 fn hex8(d: &[u8], o: usize) -> Option<usize> {
@@ -49,27 +50,24 @@ fn align4b(n: usize) -> usize { (n + 3) & !3 }
 fn fs_find(want: &[u8]) -> Option<(*const u8, usize)> {
     let d = arch();
     if d.len() < 110 || &d[0..6] != MAGIC_NEWC { return None; }
-    let p = d.as_ptr();
     let mut off = 0usize;
     loop {
         if off + 110 > d.len() { return None; }
-        let h = unsafe { core::slice::from_raw_parts(p.add(off), 6) };
-        if h != MAGIC_NEWC { return None; }
+        if &d[off..off + 6] != MAGIC_NEWC { return None; }
         let filesize = hex8(d, off + 54)?;
         let namesize = hex8(d, off + 94)?;
         let name_off = off + 110;
         if name_off + namesize > d.len() { return None; }
-        let raw = unsafe { core::slice::from_raw_parts(p.add(name_off), namesize) };
+        let raw = &d[name_off..name_off + namesize];
         let mut nl = raw.len();
         while nl > 0 && raw[nl - 1] == 0 { nl -= 1; }
         let name = &raw[..nl];
         let data_off = align4b(name_off + namesize);
-        // Match exactly, or ignoring one leading '/' on either side (so "init"
-        // matches "/init" — /init entries are stored with a leading slash).
         let eq = name == want || strip_slash(name) == strip_slash(want);
         if eq {
             if data_off + filesize > d.len() { return None; }
-            return Some((unsafe { p.add(data_off) }, filesize));
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
+            return Some((unsafe { d.as_ptr().add(data_off) }, filesize));
         }
         if name == b"TRAILER!!!" { return None; }
         off = align4b(data_off + filesize);
@@ -78,14 +76,13 @@ fn fs_find(want: &[u8]) -> Option<(*const u8, usize)> {
 
 #[inline]
 fn r64(p: *const u8, off: usize) -> u64 {
-    let mut v = 0u64; let mut i = 7i32;
-    while i >= 0 { v = (v << 8) | unsafe { *p.add(off + i as usize) } as u64; i -= 1; }
-    v
+    // SAFETY: caller passes a pointer into a mapped archive/region; read 8 LE bytes.
+    e::rd_u64(e::slice_at(p as usize, off + 8), off)
 }
 
 fn load(name: &[u8]) -> Option<&'static [u8]> {
     let (p, n) = fs_find(name)?;
-    Some(unsafe { core::slice::from_raw_parts(p, n) })
+    Some(e::slice_at(p as usize, n))
 }
 
 /// Grant child `t` the endpoint cap for numeric `ep` with `rights`.
@@ -101,8 +98,10 @@ fn find_dev(want: u32) -> Option<u64> {
     while i < 32 {
         if let Some(dev) = e::platform_device(i) {
             if let Some(v) = e::device_map(dev) {
+                // SAFETY: volatile MMIO access to a kernel-mapped device register window.
                 let magic = unsafe { core::ptr::read_volatile(v as *const u32) };
                 if magic == 0x7472_6976 {
+                    // SAFETY: volatile MMIO access to a kernel-mapped device register window.
                     let id = unsafe { core::ptr::read_volatile((v + 8) as *const u32) };
                     if id == want { return Some(i); }
                 }
@@ -119,15 +118,14 @@ fn w64(buf: &mut [u8], off: usize, v: u64) {
     for i in 0..8usize { buf[off + i] = (x & 0xff) as u8; x >>= 8; }
 }
 #[inline]
-fn w64_unsafe(p: *mut u8, off: usize, v: u64) {
-    let mut x = v;
-    for i in 0..8usize { unsafe { *p.add(off + i) = (x & 0xff) as u8; } x >>= 8; }
+fn w64_pg(p: *mut u8, off: usize, v: u64) {
+    // Caller passes a writable mapped page; write 8 LE bytes at off.
+    e::wr_u64(e::slice_at_mut(p as usize, off + 8), off, v);
 }
 #[inline]
 fn rd64(p: *const u8, off: usize) -> u64 {
-    let mut v = 0u64; let mut i = 7i32;
-    while i >= 0 { v = (v << 8) | unsafe { *p.add(off + i as usize) } as u64; i -= 1; }
-    v
+    // Caller passes a mapped page; read 8 LE bytes at off.
+    e::rd_u64(e::slice_at(p as usize, off + 8), off)
 }
 /// Walk a manifest buffer at `base`, returning its byte length (end offset).
 /// (The boot path uses the manifest's own byte length directly; this corrected
@@ -135,17 +133,21 @@ fn rd64(p: *const u8, off: usize) -> u64 {
 #[allow(dead_code)]
 fn manifest_scan_len(base: usize) -> usize {
     let p = base as *const u8;
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     let n = unsafe { rd64(p, 16) } as usize;
     let mut off = 24usize;
     for _ in 0..n {
+        // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let nl = unsafe { rd64(p, off) } as usize; off += 8;
         off += (nl + 7) & !7;
         // v2: a separate path_len + path field follows the name (v1 lacked it; the
         // old v1-layout walk misread every record after the first, produced a huge
         // length and made callers read past the region -> user #PF).
+        // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let pl = unsafe { rd64(p, off) } as usize; off += 8;
         off += (pl + 7) & !7;
         off += 8 + 8; // need + flags
+        // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let el = unsafe { rd64(p, off) }; off += 8;
         if el != u64::MAX { off += ((el as usize) + 7) & !7; }
     }
@@ -162,6 +164,7 @@ pub extern "C" fn _start() -> ! {
     let va = match e::region_map(rslot) { Some(v) => v, None => { e::log(0xB0E2); e::exit(1) } };
     // Kernel lays the region out as [u64 module_size][archive bytes].
     let size = r64(va as *const u8, 0) as usize;
+    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     unsafe { ARCH_BASE = va + 8; ARCH_LEN = size; }
 
     // 2) Bootstrap: block driver + filesystem server (needed before any VFS).
@@ -209,6 +212,7 @@ pub extern "C" fn _start() -> ! {
         if let Some(mu) = e::untyped_create(mpages as u64) {
             if let Some(mr) = e::region_create_from_untyped(mu, 0, mpages as u64) {
                 if let Some(mva) = e::region_map(mr) {
+                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
                     unsafe { core::ptr::copy_nonoverlapping(manifest.as_ptr(), mva as *mut u8, mlen); }
                     if let Some(it) = e::spawn(init_img) {
                         let _ = e::cap_copy(mr, it, e::CAP_READ | e::CAP_WRITE);
@@ -240,6 +244,7 @@ pub extern "C" fn _start() -> ! {
         if let Some(ctl) = ctl {
             if let Some(cva) = e::map_shared(ctl) {
                 // Copy gen1 into the control page, then append the /bin/hello service.
+                // SAFETY: access into a kernel-provided shared page the caller owns/maps.
                 unsafe { core::ptr::copy_nonoverlapping(mva as *const u8, cva as *mut u8, gen1_len); }
                 let newname = b"/bin/hello";
                 let npad = (newname.len() + 7) & !7usize;
@@ -252,10 +257,12 @@ pub extern "C" fn _start() -> ! {
                 w64(&mut rec, rl, 0); rl += 8;
                 w64(&mut rec, rl, u64::MAX); rl += 8;
                 let cp = cva as *mut u8;
+                // SAFETY: single-threaded no_std static or kernel-mapped memory access.
                 unsafe {
                     core::ptr::copy_nonoverlapping(rec.as_ptr(), cp.add(gen1_len), rl);
                     let cnt = rd64(cp, 16) + 1;
-                    w64_unsafe(cp, 16, cnt);
+                    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
+                    w64_pg(cp, 16, cnt);
                 }
             }
             // Give init the control page as its SP#1 (so it can stage on SWITCH).
