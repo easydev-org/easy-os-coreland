@@ -2,7 +2,7 @@
 //!
 //! On-disk layout (see `tools/mkfs.py`):
 //!   sectors 0..T: superblock + file table, possibly spanning MULTIPLE sectors
-//!     [0:8]   magic "EASYFS03" (v1="EASYFS01", v2="EASYFS02")
+//!     [0:8]   magic "EASYFS03" (the one and only on-disk format)
 //!     [8:16]  entry count (u64 LE)
 //!     [16:]   entries, 64 bytes each: name[48], data_sector(u64)@48, length(u64)@56
 //!             length bit63 = directory flag (a dir has len 0 and this bit set)
@@ -239,30 +239,15 @@ pub extern "C" fn _start() -> ! {
 
     if drv_read(0, 0) != 0 { e::log(BAD); e::exit(1); }
     let magic = unsafe { core::slice::from_raw_parts(pg, 8) };
-    let v3 = magic == b"EASYFS03";
-    let v2 = magic == b"EASYFS02";
-    let v1 = magic == b"EASYFS01";
-    if !v3 && !v2 && !v1 { e::log(BAD); e::exit(1); }
+    // easyfs is v3 ONLY. There is exactly one on-disk format, so an image with any
+    // other magic is a hard error (no legacy fallback).
+    if magic != b"EASYFS03" { e::log(BAD); e::exit(1); }
     let mut count = rd64(unsafe { pg.add(8) }) as usize;
     if count > MAX_FILES { count = MAX_FILES; }
 
     let mut ents = [Entry { data_sector: 0, length: 0, name: [0u8; NAME_FIELD] }; MAX_FILES];
-
-    if v3 || v2 {
-        if drv_read(0, 0) != 0 { e::log(BAD); e::exit(1); }
-        // v2 entries used length without the dir bit; read as-is.
-        for i in 0..count {
-            if !read_entry(pg, i, &mut ents) { e::log(0x7B00 | i as u64); e::exit(1); }
-        }
-    } else {
-        // v1 geometry.
-        if drv_read(0, 0) != 0 { e::log(BAD); e::exit(1); }
-        for i in 0..count {
-            let ep = unsafe { pg.add(16 + i * 64) };
-            let mut name = [0u8; NAME_FIELD];
-            for k in 0..32 { name[k] = unsafe { *ep.add(k) }; }
-            ents[i] = Entry { data_sector: rd64(unsafe { ep.add(32) }), length: rd64(unsafe { ep.add(40) }), name };
-        }
+    for i in 0..count {
+        if !read_entry(pg, i, &mut ents) { e::log(0x7B00 | i as u64); e::exit(1); }
     }
     e::log(PARSED);
     e::log(0x7100 + count as u64);
