@@ -126,6 +126,9 @@ fn rd64(p: *const u8, off: usize) -> u64 {
     v
 }
 /// Walk a manifest buffer at `base`, returning its byte length (end offset).
+/// (The boot path uses the manifest's own byte length directly; this corrected
+/// v2 walker is kept as a reference/utility and defensive cross-check.)
+#[allow(dead_code)]
 fn manifest_scan_len(base: usize) -> usize {
     let p = base as *const u8;
     let n = unsafe { rd64(p, 16) } as usize;
@@ -133,6 +136,11 @@ fn manifest_scan_len(base: usize) -> usize {
     for _ in 0..n {
         let nl = unsafe { rd64(p, off) } as usize; off += 8;
         off += (nl + 7) & !7;
+        // v2: a separate path_len + path field follows the name (v1 lacked it; the
+        // old v1-layout walk misread every record after the first, produced a huge
+        // length and made callers read past the region -> user #PF).
+        let pl = unsafe { rd64(p, off) } as usize; off += 8;
+        off += (pl + 7) & !7;
         off += 8 + 8; // need + flags
         let el = unsafe { rd64(p, off) }; off += 8;
         if el != u64::MAX { off += ((el as usize) + 7) & !7; }
@@ -185,7 +193,7 @@ pub extern "C" fn _start() -> ! {
     // hand it the manifest region + the fs data page + fs endpoints. init reads the
     // manifest and spawns the services FROM THE ROOTFS via the VFS. init then stays
     // resident as a reconcile supervisor.
-    let mut switch_handle: Option<(usize, usize, usize)> = None; // (mva, mr, init_tid)
+    let mut switch_handle: Option<(usize, usize, usize, usize)> = None; // (mva, mr, init_tid, mlen)
     if let (Some(init_img), Some(manifest)) = (
         load(b"bin/init").or_else(|| load(b"/bin/init")),
         load(b"etc/manifest").or_else(|| load(b"/etc/manifest")),
@@ -206,7 +214,7 @@ pub extern "C" fn _start() -> ! {
                         grant_ep(it, 51, e::CAP_RECV | e::CAP_GRANT);
                         grant_ep(it, 95, e::CAP_RECV); // init listens here for RECONCILE (switch)
                         e::log(0xB0D2);
-                        switch_handle = Some((mva, mr, it));
+                        switch_handle = Some((mva, mr, it, mlen));
                     }
                 }
             }
@@ -218,8 +226,9 @@ pub extern "C" fn _start() -> ! {
     // resident init via the control protocol (SWITCH then ROLLBACK on ep95). init
     // owns the generation store and applies/rolls back hot — no reboot. This is the
     // NixOS `nixos-rebuild switch` / `--rollback` flow as an external tool.
-    if let Some((mva, _mr, it)) = switch_handle {
-        let gen1_len = manifest_scan_len(mva);
+    if let Some((mva, _mr, it, gen1_len)) = switch_handle {
+        // gen1_len is the EXACT byte length the manifest was published with (mlen),
+        // not a re-derived walk — avoids any over-read past the region.
         // Control page carrying the staged gen-2 manifest.
         let ctl = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
         if let Some(ctl) = ctl {

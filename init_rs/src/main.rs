@@ -46,6 +46,38 @@ const MAX_SVC: usize = manifest::MAX_SERVICES;
 /// VFS loader state: a shared page used as the fs protocol buffer + the loaded
 /// image; and the fs endpoints init must borrow. Set in `_start` before parsing.
 static mut VFS_PAGE: usize = 0;
+/// Reusable LOAD ARENA: one large region that all service images are bump-loaded
+/// into, instead of minting a fresh region per large service. Minting one region
+/// per service both grows the object table and walks region VAs forward on every
+/// load (several large services -> many mappings -> possible VA/object pressure).
+/// One pooled arena keeps loading to a SINGLE mapping regardless of service count.
+/// Bump allocation is fine: each image is read once and handed straight to
+/// spawn(), which copies it into its own task frames, so the arena slot is never
+/// overwritten by a later load (the bump pointer only advances). Falls back to a
+/// fresh per-image region if the arena is unavailable or an image would not fit.
+static mut LOAD_ARENA: usize = 0;     // base VA (0 = not mapped yet)
+static mut LOAD_CUR: usize = 0;       // next free offset
+static mut LOAD_END: usize = 0;       // end VA
+const LOAD_ARENA_PAGES: u64 = 512;    // 2 MiB: comfortably fits a generation's images
+
+/// Lazily map the reusable load arena (one region for all image loads).
+fn ensure_load_arena() -> bool {
+    unsafe {
+        if LOAD_ARENA != 0 { return true; }
+        let pages = LOAD_ARENA_PAGES;
+        let va = match e::untyped_create(pages)
+            .and_then(|u| e::region_create_from_untyped(u, 0, pages))
+            .and_then(|r| e::region_map(r))
+        {
+            Some(v) => v as usize,
+            None => return false,
+        };
+        LOAD_ARENA = va;
+        LOAD_CUR = va;
+        LOAD_END = va + (pages as usize) * 4096;
+        true
+    }
+}
 /// Cap slot of the shared client<->compositor endpoint (created once, passed to both).
 static mut CLIENT_EP: isize = -1; // -1 = not created (slot 0 is valid!)
 const FS_REQ: u64 = 50;
@@ -277,6 +309,10 @@ fn manifest_len_at(base: usize) -> usize {
     for _ in 0..cnt {
         let nl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (nl + 7) & !7;
+        // v2: path_len + path follow the name. (v1 lacked this; a v1-layout walk
+        // misreads every record after the first and returns a bogus huge length.)
+        let pl = unsafe { r64m(p, off) } as usize; off += 8;
+        off += (pl + 7) & !7;
         off += 16; // need + flags
         let el = unsafe { r64m(p, off) }; off += 8;
         if el != u64::MAX { off += ((el as usize) + 7) & !7; }
@@ -452,10 +488,27 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     let dest_base: usize = if len <= 4096 - ELF_BASE {
         (base + ELF_BASE) as usize
     } else {
-        let pages = ((len + 4095) / 4096) as u64;
-        match e::untyped_create(pages).and_then(|u| e::region_create_from_untyped(u, 0, pages)).and_then(|r| e::region_map(r)) {
-            Some(v) => v as usize,
-            None => return None,
+        // Large image: bump-allocate out of the reusable arena (page-aligned so
+        // each image keeps its own pages). One arena mapping serves every service;
+        // only if the arena is unavailable or full do we mint a fresh region.
+        let mut placed: Option<usize> = None;
+        if ensure_load_arena() {
+            let aligned = unsafe { (LOAD_CUR + 4095) & !4095 };
+            let need_end = aligned + ((len + 4095) & !4095);
+            if need_end <= unsafe { LOAD_END } {
+                placed = Some(aligned);
+                unsafe { LOAD_CUR = need_end; }
+            }
+        }
+        match placed {
+            Some(v) => v,
+            None => {
+                let pages = ((len + 4095) / 4096) as u64;
+                match e::untyped_create(pages).and_then(|u| e::region_create_from_untyped(u, 0, pages)).and_then(|r| e::region_map(r)) {
+                    Some(v) => v as usize,
+                    None => return None,
+                }
+            }
         }
     };
     // READ_CHUNK (-11): fs stages each 512B chunk at pg[512..]; copy into dest.
