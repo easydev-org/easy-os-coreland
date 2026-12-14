@@ -12,7 +12,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "asyncdemo"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
  "stdcompat",
 ]
 
@@ -20,14 +20,14 @@ dependencies = [
 name = "badgecli_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "badgedsrv_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
@@ -40,7 +40,7 @@ checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 name = "bootinit_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
@@ -53,42 +53,42 @@ checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 name = "calcclient_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "calcserver_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "capclient_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "capidl_cli"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "capidl_srv"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "capserver_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
@@ -101,35 +101,35 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "consoleserver_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "desklaunch_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "epobjcli_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "epobjsrv_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "execconcdemo"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
  "stdcompat",
 ]
 
@@ -137,21 +137,21 @@ dependencies = [
 name = "faultchild_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "faultsup_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "gptask_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
@@ -177,14 +177,14 @@ dependencies = [
 name = "hello_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "init_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
  "manifest",
 ]
 
@@ -194,22 +194,17 @@ version = "0.1.0"
 source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90#0b4254287a865ca9c0ddf0689c7a7bf69c012a90"
 
 [[package]]
-name = "libeasyrt"
-version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=b6fd6f50736ec67df13f1a842e01b3f2637533cf#b6fd6f50736ec67df13f1a842e01b3f2637533cf"
-
-[[package]]
 name = "m2test_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "m3argv_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
@@ -227,14 +222,14 @@ source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=fe11ce8f60
 name = "mcsrun_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "minixfs_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
@@ -249,7 +244,7 @@ dependencies = [
 name = "netstack_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
  "smoltcp",
 ]
 
@@ -257,77 +252,70 @@ dependencies = [
 name = "notifrecv_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "notifsig_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "parkdemo"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "priolog_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "replycapcli_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "replycapsrv_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
-]
-
-[[package]]
-name = "scattertest"
-version = "0.1.0"
-dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "servman_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "servman_test_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "shmcli_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "shmsvc_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
@@ -346,14 +334,14 @@ dependencies = [
 name = "sqboot"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "sqfs_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
  "miniz_oxide",
 ]
 
@@ -361,7 +349,7 @@ dependencies = [
 name = "sqtest_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
@@ -373,100 +361,100 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stdcompat"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-stdcompat.git?rev=fdb34fa3ec3591cde3a40e2b4995200da8dfde9f#fdb34fa3ec3591cde3a40e2b4995200da8dfde9f"
+source = "git+https://github.com/easydev-org/easy-os-stdcompat.git?rev=d064ab6486ad9e1311b8b6a51e91d156b2bf97dc#d064ab6486ad9e1311b8b6a51e91d156b2bf97dc"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=b6fd6f50736ec67df13f1a842e01b3f2637533cf)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "switchctl_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "tcbtest_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "threaddemo"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "timerserver_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "untypedtest_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "vecclient_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "vecserver_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "virtio_blk_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "virtio_gpu_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "virtio_input_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "virtio_net_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "vmm_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
 name = "vspacetest_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
 ]
 
 [[package]]
@@ -478,7 +466,7 @@ source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=fe11ce8f60
 name = "wayland_client_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
  "wayland",
 ]
 
@@ -486,6 +474,6 @@ dependencies = [
 name = "wayland_compositor_rs"
 version = "0.1.0"
 dependencies = [
- "libeasyrt 0.1.0 (git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90)",
+ "libeasyrt",
  "wayland",
 ]

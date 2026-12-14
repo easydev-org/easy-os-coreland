@@ -46,6 +46,7 @@ const MAX_SVC: usize = manifest::MAX_SERVICES;
 /// VFS loader state: a shared page used as the fs protocol buffer + the loaded
 /// image; and the fs endpoints init must borrow. Set in `_start` before parsing.
 static mut VFS_PAGE: usize = 0;
+static mut FS_PAGE_SLOT: i64 = -1; // fs control page cap slot, captured before any self-minted SharedPage
 /// Reusable LOAD ARENA: one large region that all service images are bump-loaded
 /// into, instead of minting a fresh region per large service. Minting one region
 /// per service both grows the object table and walks region VAs forward on every
@@ -88,6 +89,18 @@ const FS_REP: u64 = 51;
 #[allow(unsafe_code)]
 pub extern "C" fn _start() -> ! {
     e::log(0xEF01); // INIT_RS_UP
+
+    // Capture the fs control page (bootinit granted it as SharedPage#0) BEFORE we
+    // mint any SharedPage of our own — otherwise find_cap_nth(SHAREDPAGE,0) would
+    // later return one of init's own pages and the fs loader would map the wrong
+    // frame (issue #8 follow-up: load_from_fs got None because of this race).
+    // SAFETY: single-task static, written once at startup.
+    unsafe {
+        if let Some(slot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
+            FS_PAGE_SLOT = slot as i64;
+            if let Some(va) = e::map_shared(slot) { VFS_PAGE = va; }
+        }
+    }
 
     // init is the root task's delegate and RESOURCE MANAGER: it mints the desktop
     // capsule objects itself (framebuffer region, input ring, notifications, and
@@ -153,17 +166,6 @@ pub extern "C" fn _start() -> ! {
     let mut tids = [0usize; MAX_SVC];
     let mut persist = [false; MAX_SVC];
     let mut idx = 0usize;
-
-    // VFS loader buffer: init must share the SAME data page as the fs server (the
-    // fs writes chunk data into its page; init reads it back from the same page).
-    // The kernel grants init that SharedPage when a path-based boot is used. If
-    // there is no such page (no path services), the loader is simply unused.
-    if let Some(slot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
-        if let Some(va) = e::map_shared(slot) {
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            unsafe { VFS_PAGE = va; }
-        }
-    }
 
     // Shared client<->compositor endpoint: create ONE and pass RECV to the
     // compositor, SEND to the client (capability-native, no global id).
@@ -486,7 +488,11 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     // Dataspace model (seL4/Genode): one control IPC to get the size, then the fs
     // server decodes the WHOLE file straight into a shared buffer we pass it — no
     // per-chunk READ_CHUNK loop, no 1 MiB cap, no offset constants to drift.
-    let mut ctl = e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0)?, 4096)?;
+    // Use the fs control page captured at startup (NOT find_cap_nth here — init's
+    // own SharedPages would shadow SharedPage#0).
+    // SAFETY: single-task static, set once at startup.
+    let slot = { let s = unsafe { FS_PAGE_SLOT }; if s < 0 { return None; } s as usize };
+    let mut ctl = e::SharedPage::map(slot, 4096)?;
     let (buf, len) = e::fs_read_all(FS_REQ, FS_REP, &mut ctl, path)?;
     // Keep the buffer alive for the process lifetime (services are spawned from it,
     // and the returned slice aliases it). The buffer's frames stay mapped.

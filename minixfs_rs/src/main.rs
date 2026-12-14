@@ -115,7 +115,79 @@ impl Fs {
         let zmap = rd16(&sb, 6) as usize;
         let firstdata = rd16(&sb, 8) as usize;
         let inode_tbl_blk = 2 + imap + zmap;
-        Some(Fs { sb: Sb { ninodes, nzones, imap_blk: imap, zmap_blk: zmap, firstdata, inode_tbl_blk } })
+        let fs = Fs { sb: Sb { ninodes, nzones, imap_blk: imap, zmap_blk: zmap, firstdata, inode_tbl_blk } };
+        fs.rebuild_inode_bitmap();
+        fs.rebuild_zone_bitmap();
+        Some(fs)
+    }
+
+    /// Re-derive the inode bitmap from the inode table (bit set iff inode mode
+    /// field != 0). mkfs.minix can pre-set bits for reserved-but-empty inodes;
+    /// once real files exist fsck flags those, so we normalize from the modes.
+    fn rebuild_inode_bitmap(&self) {
+        let mut bm = [0u8; BS];
+        for n in 1..=self.sb.ninodes {
+            let mut ib = [0u8; INO_SIZE];
+            if self.read_inode(n, &mut ib) && rd16(&ib, 0) != 0 {
+                let bit = n - 1;
+                bm[bit/8] |= 1 << (bit%8);
+            }
+        }
+        let _ = write_bytes_at(self.inode_bitmap_block() * BS as u64, &bm);
+    }
+
+    /// Re-derive the zone-usage bitmap from the inode table and write it back.
+    /// mkfs.minix v1 does not reliably mark some referenced data zones (e.g. the
+    /// root directory's zone) as used in the zmap, so a fresh alloc would reuse a
+    /// live zone and corrupt the fs. This scan (like fsck) marks every zone that
+    /// any inode references — direct, single- and double-indirect blocks — as used.
+    fn rebuild_zone_bitmap(&self) {
+        let mut bm = [0u8; BS];
+        if !read_bytes(self.zone_bitmap_block() * BS as u64, &mut bm) { return; }
+        // Clear all data-zone bits first (we recompute them).
+        for z in self.sb.firstdata..self.sb.nzones {
+            bm[z/8] &= !(1 << (z%8));
+        }
+        let nzones = self.sb.nzones;
+        let mut mark = |bm: &mut [u8], z: usize| {
+            if z >= self.sb.firstdata && z < nzones { bm[z/8] |= 1 << (z%8); }
+        };
+        for ino in 1..=self.sb.ninodes {
+            let mut ib = [0u8; INO_SIZE];
+            if !self.read_inode(ino, &mut ib) { continue; }
+            if rd16(&ib, 0) == 0 { continue; } // unused inode
+            for i in 0..7 {
+                let z = self.ino_zone(&ib, i) as usize;
+                mark(&mut bm, z);
+            }
+            let iz = self.ino_zone(&ib, 7) as usize;
+            if iz != 0 {
+                mark(&mut bm, iz);
+                let mut ind = [0u8; BS];
+                if read_bytes(iz as u64 * BS as u64, &mut ind) {
+                    for k in 0..(BS/2) { mark(&mut bm, rd16(&ind, k*2) as usize); }
+                }
+            }
+            let dz = self.ino_zone(&ib, 8) as usize;
+            if dz != 0 {
+                mark(&mut bm, dz);
+                // double indirect: one level of indirect blocks
+                let mut ind = [0u8; BS];
+                if read_bytes(dz as u64 * BS as u64, &mut ind) {
+                    for k in 0..(BS/2) {
+                        let z = rd16(&ind, k*2) as usize;
+                        if z != 0 {
+                            mark(&mut bm, z);
+                            let mut ind2 = [0u8; BS];
+                            if read_bytes(z as u64 * BS as u64, &mut ind2) {
+                                for j in 0..(BS/2) { mark(&mut bm, rd16(&ind2, j*2) as usize); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = write_bytes_at(self.zone_bitmap_block() * BS as u64, &bm);
     }
 
     fn inode_off(&self, ino: usize) -> u64 { (self.sb.inode_tbl_blk * BS + (ino - 1) * INO_SIZE) as u64 }
@@ -190,12 +262,12 @@ impl Fs {
     fn alloc_zone(&self) -> u16 {
         let mut bm = [0u8; BS];
         if !read_bytes(self.zone_bitmap_block() * BS as u64, &mut bm) { return 0; }
-        // zone bits: bit set = free; skip zones below firstdata
         let total = self.sb.nzones;
+        // Bitmap convention (minix v1 / Linux): bit=1 means USED, bit=0 means FREE.
         for z in self.sb.firstdata..total {
-            let bit = z; // bit index == zone number (mkfs convention)
-            if bm[bit/8] & (1 << (bit%8)) != 0 {
-                bm[bit/8] &= !(1 << (bit%8)); // clear = mark used
+            let bit = z; // bit index == zone number
+            if bm[bit/8] & (1 << (bit%8)) == 0 {
+                bm[bit/8] |= 1 << (bit%8); // set = mark used
                 if write_bytes_at(self.zone_bitmap_block() * BS as u64, &bm) { return z as u16; }
                 return 0;
             }
@@ -203,48 +275,107 @@ impl Fs {
         0
     }
 
+    /// Free data zone `z` (set its bit = free).
+    fn free_zone(&self, z: u16) {
+        if z < self.sb.firstdata as u16 { return; }
+        let mut bm = [0u8; BS];
+        if !read_bytes(self.zone_bitmap_block() * BS as u64, &mut bm) { return; }
+        let b = z as usize;
+        bm[b/8] &= !(1 << (b%8)); // clear = free
+        let _ = write_bytes_at(self.zone_bitmap_block() * BS as u64, &bm);
+    }
+
     /// Allocate a free inode (mark used in imap). Returns inode number or 0.
     fn alloc_inode(&self) -> usize {
         let mut bm = [0u8; BS];
         if !read_bytes(self.inode_bitmap_block() * BS as u64, &mut bm) { return 0; }
-        for i in 0..self.sb.ninodes {
-            let bit = i; // inode n is bit (n-1)? mkfs sets bit (ino-1). Use i as bit index for ino i+1.
-            if bm[bit/8] & (1 << (bit%8)) != 0 {
-                bm[bit/8] &= !(1 << (bit%8));
-                if write_bytes_at(self.inode_bitmap_block() * BS as u64, &bm) { return i + 1; }
+        // Inode `n` (1-based) is bitmap bit `n-1`; skip ino 0. Root is ino 1.
+        for n in 1..=self.sb.ninodes {
+            let bit = n - 1;
+            if bm[bit/8] & (1 << (bit%8)) == 0 {
+                bm[bit/8] |= 1 << (bit%8); // set = used
+                if write_bytes_at(self.inode_bitmap_block() * BS as u64, &bm) { return n; }
                 return 0;
             }
         }
         0
     }
 
-    /// Write `data` as a file body into inode `ino`'s zones (allocating as needed),
-    /// updating size + zones. Returns bytes written.
+    /// Free inode `n`'s bitmap bit.
+    fn free_inode(&self, n: usize) {
+        if n == 0 || n > self.sb.ninodes { return; }
+        let mut bm = [0u8; BS];
+        if !read_bytes(self.inode_bitmap_block() * BS as u64, &mut bm) { return; }
+        let bit = n - 1;
+        bm[bit/8] &= !(1 << (bit%8)); // clear = free
+        let _ = write_bytes_at(self.inode_bitmap_block() * BS as u64, &bm);
+    }
+
+    /// Free every data zone referenced by an inode (direct + single indirect),
+    /// and the indirect block itself. Clears the inode's zone pointers.
+    fn free_file_zones(&self, ib: &mut [u8; INO_SIZE]) {
+        for i in 0..7 {
+            let z = self.ino_zone(ib, i);
+            if z != 0 { self.free_zone(z); }
+            wr16(ib, 14 + i*2, 0);
+        }
+        let iz = self.ino_zone(ib, 7);
+        if iz != 0 {
+            let mut ind = [0u8; BS];
+            if read_bytes(iz as u64 * BS as u64, &mut ind) {
+                for k in 0..(BS/2) {
+                    let z = rd16(&ind, k*2);
+                    if z != 0 { self.free_zone(z); }
+                }
+            }
+            self.free_zone(iz);
+            wr16(ib, 14 + 7*2, 0);
+        }
+        let dz = self.ino_zone(ib, 8);
+        if dz != 0 { self.free_zone(dz); wr16(ib, 14 + 8*2, 0); }
+    }
+
+    /// Rewrite file `ino`'s body to exactly `data` (0..=size). Frees old zones
+    /// first (no leak), supports up to 7 direct + 256 single-indirect blocks.
+    /// Returns bytes written, or 0 on error.
     fn write_file(&self, ino: usize, data: &[u8]) -> usize {
         let mut ib = [0u8; INO_SIZE];
         if !self.read_inode(ino, &mut ib) { return 0; }
-        // zero existing inode body (we rewrite fully each write; simple model)
+        self.free_file_zones(&mut ib);
+
         let nblocks = (data.len() + BS - 1) / BS;
-        let mut zi = 0usize;
-        let mut blocks = [0u16; 7];
-        // direct
-        for i in 0..core::cmp::min(nblocks, 7) {
-            let z = self.alloc_zone(); if z == 0 { return i*BS; }
-            let chunk = &data[i*BS..core::cmp::min((i+1)*BS, data.len())];
-            // zero pad the sector remainder
+        let capacity = 7 + BS / 2; // direct + single-indirect slots
+        if nblocks > capacity { return 0; } // caller must keep files within this model
+
+        let mut ind = [0u8; BS];
+        let mut ind_zone: u16 = 0;
+        let mut ok = true;
+        for i in 0..nblocks {
+            let z = self.alloc_zone();
+            if z == 0 { ok = false; break; }
             let mut buf = [0u8; BS];
-            buf[..chunk.len()].copy_from_slice(chunk);
-            if !write_bytes_at(z as u64 * BS as u64, &buf) { return i*BS; }
-            blocks[zi] = z; zi += 1;
+            let lo = i * BS;
+            let hi = core::cmp::min(lo + BS, data.len());
+            buf[..hi-lo].copy_from_slice(&data[lo..hi]);
+            if !write_bytes_at(z as u64 * BS as u64, &buf) { ok = false; break; }
+            if i < 7 {
+                wr16(&mut ib, 14 + i*2, z);
+            } else {
+                if ind_zone == 0 {
+                    ind_zone = self.alloc_zone();
+                    if ind_zone == 0 { ok = false; break; }
+                    wr16(&mut ib, 14 + 7*2, ind_zone);
+                }
+                wr16(&mut ind, (i - 7) * 2, z);
+            }
         }
-        for k in 0..7 { wr16(&mut ib, 14 + k*2, if k < zi { blocks[k] } else { 0 }); }
-        // clear indirects for this simple model
-        wr16(&mut ib, 14+7*2, 0);
-        wr16(&mut ib, 14+8*2, 0);
-        // NOTE: files > 7 KiB not yet supported on write (read supports via indirect).
+        if ind_zone != 0 {
+            let _ = write_bytes_at(ind_zone as u64 * BS as u64, &ind);
+        }
+        if !ok { return 0; }
         wr32(&mut ib, 4, data.len() as u32);
         self.write_inode(ino, &ib);
-        core::cmp::min(nblocks, 7) * BS
+        data.len()
     }
 
     /// Insert a directory entry (name -> child ino) into dir inode.
