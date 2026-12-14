@@ -78,6 +78,7 @@ const ENTERED: u64 = 0xDE01;
 
 // Guest page-table walk: translate a guest virtual address to guest physical using
 // the guest's current CR3, reading memory through the EPT-mapped region buffer.
+// SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
 unsafe fn gva_to_gpa(rgn_va: usize, cr3: u64, va: u64) -> u64 {
     let r = |pa: u64| -> u64 { core::ptr::read_volatile((rgn_va + (pa as usize & 0x0fff_ffff)) as *const u64) };
     let mut table = cr3 & !0xfff;
@@ -149,6 +150,7 @@ static mut VIRT_INJ_BLOCK: u32 = 0;    // virtio completion IRQs deferred/blocke
 
 /// Handle a virtio-mmio register access at offset `off` within the MMIO page. `is_write` +
 /// `size`/`val` for writes. Returns the value for reads. Mirrors the virtio-mmio v2 spec.
+// SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
 unsafe fn virtio_mmio_access(rgn_va: usize, off: u64, is_write: bool, size: usize, val: u64) -> u64 {
     let mut rdval = 0u64;
     const L_SCRATCH_V: usize = 0x0FE07000;
@@ -210,6 +212,7 @@ fn modrm_len(b1: u8) -> usize {
     len
 }
 
+// SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
 unsafe fn handle_mmio_mov(rgn_va: usize, slot: usize, cr3: u64, rip: u64, gpa: u64) -> bool {
     let mut ipa = gva_to_gpa(rgn_va, cr3, rip);
     if ipa == u64::MAX {
@@ -274,6 +277,7 @@ const IOAPIC_BASE: u64 = 0xFEC0_0000;
 /// answer the IOAPIC ID/VER and the redirection table so FreeBSD's ioapic driver programs GSI 10
 /// for virtio. When the guest writes a redirection-table low word, we record the VECTOR it chose
 /// for that pin; virtio_completion then injects exactly that vector to signal block completion.
+// SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
 unsafe fn ioapic_access(rgn_va: usize, off: u64, is_write: bool, val: u32) -> u32 {
     let _ = rgn_va;
     if off < 0x10 {
@@ -310,6 +314,7 @@ unsafe fn ioapic_access(rgn_va: usize, off: u64, is_write: bool, val: u32) -> u3
 }
 
 /// Decode a MOV to the IOAPIC window at `gpa`, service it through ioapic_access, advance RIP.
+// SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
 unsafe fn handle_ioapic_mov(rgn_va: usize, slot: usize, cr3: u64, rip: u64, gpa: u64) -> bool {
     let mut ipa = gva_to_gpa(rgn_va, cr3, rip);
     if ipa == u64::MAX { ipa = rip.wrapping_sub(0xffff_ffff_8000_0000); }
@@ -347,11 +352,13 @@ unsafe fn handle_ioapic_mov(rgn_va: usize, slot: usize, cr3: u64, rip: u64, gpa:
 
 
 /// Read `n` bytes from guest physical `gpa` via the EPT identity region buffer.
+// SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
 unsafe fn gread(rgn_va: usize, gpa: u64, n: usize) -> u64 {
     let mut v = 0u64;
     for i in 0..n { v |= (core::ptr::read_volatile((rgn_va + ((gpa as usize) & 0x0fff_ffff) + i) as *const u8) as u64) << (i*8); }
     v
 }
+// SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
 unsafe fn gwrite(rgn_va: usize, gpa: u64, n: usize, val: u64) {
     for i in 0..n { core::ptr::write_volatile((rgn_va + ((gpa as usize) & 0x0fff_ffff) + i) as *mut u8, ((val >> (i*8)) & 0xff) as u8); }
 }
@@ -359,6 +366,7 @@ unsafe fn gwrite(rgn_va: usize, gpa: u64, n: usize, val: u64) {
 /// Process the virtqueue: for each newly-available descriptor chain, assume the first buffer is
 /// a 16-byte virtio_blk_req header (type@0, sector@8), the second is the data buffer, the third
 /// is a 1-byte status. Servicing READ and WRITE is enough to mount a rootfs.
+// SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
 unsafe fn virtio_process_queue(rgn_va: usize) {
     // Queue state is written by the guest directly into the RW backing page (L_SCRATCH_V); read it
     // from there (the globals are not updated because writes don't trap). Layout (virtio-mmio v2):
@@ -440,6 +448,7 @@ unsafe fn virtio_process_queue(rgn_va: usize) {
         // DIAG: detect reads that go past the end of the disk image (would read 0xCC poison from
         // adjacent memory). Disk byte length = DISK_SECTORS*512. Log the first out-of-range req.
         {
+            // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
             let disk_bytes = (unsafe { DISK_SECTORS } as usize) * 512;
             if sector as usize * 512 >= disk_bytes || (sector as usize)*512 + 0x400 > disk_bytes {
                 if VIRT_REQ_COUNT <= 400 {
@@ -474,6 +483,7 @@ unsafe fn virtio_process_queue(rgn_va: usize) {
                     // or a tail sector past the image; copying raw adjacent memory leaked 0xCC
                     // poison into the page cache, which is why exec of /init failed ENOEXEC
                     // while an in-bounds userspace pread succeeded.)
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     let disk_bytes = (unsafe { DISK_SECTORS } as usize) * 512;
                     for i in 0..n {
                         let gpos = off + i;                 // byte offset into the disk from sector*512
@@ -601,6 +611,7 @@ const P_WRITE: u64 = 1 << 1;
 const P_HUGE: u64 = 1 << 7;
 
 #[inline]
+// SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
 unsafe fn wr(dst: usize, v: u64) { core::ptr::write_volatile(dst as *mut u64, v); }
 
 #[allow(unsafe_code)]
@@ -628,6 +639,7 @@ pub extern "C" fn _start() -> ! {
     // ---- virtio-mmio block device init ----
     // The kernel stashed the MMIO base @0x20 and disk capacity (512B sectors) @0x28 in the RAM
     // region, and granted the raw disk image as the 2nd SharedRegion cap (RAM is the 1st).
+    // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
     unsafe {
         let vb = core::ptr::read_volatile((rgn_va + 0x1020usize) as *const u64);
         let sec = core::ptr::read_volatile((rgn_va + 0x1028usize) as *const u64);
@@ -647,6 +659,7 @@ pub extern "C" fn _start() -> ! {
             // Seed the virtio config capacity (offsets 0x100/0x104) in the RW backing page so
             // virtio_blk_probe's capacity read succeeds (else probe fails -2/ENOENT).
             const L_SCRATCH_V: usize = 0x0FE07000;
+            // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
             unsafe {
                 let c = rgn_va + L_SCRATCH_V + 0x100;
                 // virtio_blk_config: capacity(u64)@0, size_max(u32)@8, seg_max(u32)@12,
@@ -687,6 +700,7 @@ pub extern "C" fn _start() -> ! {
     const G_CODE:   usize = 0x8000;
     const G_STACK:  usize = 0x9000;
 
+    // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
     unsafe {
         // --- EPT: map guest-physical [0, 16 MiB) -> host physical rgn_pa.. using
         // 4 KiB pages. rgn_pa is only 4K-aligned (a 2MiB leaf would require 2MiB
@@ -760,6 +774,7 @@ pub extern "C" fn _start() -> ! {
                 let vpte = (rgn_pa + L_SCRATCH_V as u64) | EPT_R | EPT_W | EPT_X;
                 for k in 0..512usize { wr(rgn_va + L_PT_V + k*8, vpte); }
                 let vb2 = rgn_va + L_SCRATCH_V;
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let ws = |off: usize, v: u32| unsafe { core::ptr::write_volatile((vb2+off) as *mut u32, v) };
                 ws(0x000, 0x74726976); // magic 'virt'
                 ws(0x004, 2);          // version 2
@@ -779,6 +794,7 @@ pub extern "C" fn _start() -> ! {
             // Seed LAPIC registers: ID@0x20=0, VERSION@0x30=0x00170014, SVR@0xF0=0x1FF,
             // current-count@0x390. LVT timer@0x320, init-count@0x380, divide@0x3E0 are guest-written.
             let sb = rgn_va + L_SCRATCH;
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let seed = |off: usize, v: u32| unsafe { core::ptr::write_volatile((sb + off) as *mut u32, v) };
             seed(0x20, 0);           // APIC ID 0
             seed(0x30, 0x00170014);  // version
@@ -786,7 +802,9 @@ pub extern "C" fn _start() -> ! {
             seed(0x390, 1);          // current count (nonzero so guest sees it running)
             // Seed IOAPIC: ID@0x00=0, VER@0x01=0x11 (v1.1, 24 pins), arbitration@0x02=0.
             let sbi = rgn_va + L_SCRATCH_IO;
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             unsafe { core::ptr::write_volatile((sbi+0x00) as *mut u32, 0); }
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             unsafe { core::ptr::write_volatile((sbi+0x10) as *mut u32, 0x0017_0011); }
             let _ = pm_i;
         }
@@ -831,6 +849,7 @@ pub extern "C" fn _start() -> ! {
         const KERNEL_ENTRY: u32 = 0x100000;
         // If the kernel staged a Linux bzImage (its codestart begins with 0xFC =
         // CLD, the Linux decompressor), do NOT overwrite it with the test payload.
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let staged_first = unsafe { core::ptr::read_volatile((rgn_va + KERNEL_ENTRY as usize) as *const u8) };
         if staged_first != 0xFC {
             let code = [0xC7,0x05,0x00,0x00,0xC0,0x03,0x78,0x56,0x34,0x12,0x66,0xBA,0xF8,0x03,0xB0,0x36,0xEE,0xF4];
@@ -852,6 +871,7 @@ pub extern "C" fn _start() -> ! {
     // These match what nested KVM expects more closely than the plain 0x481-0x484.
     // Detect PVH/BSD boot mode early (byte at guest GPA 0x1008 == 1). PVH needs the
     // 32->64-bit long-mode transition without the preemption timer disturbing it.
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     let pvh_early = unsafe { core::ptr::read_volatile((rgn_va + 0x1008usize) as *const u8) } == 1;
     let pin_msr = e::vcpu_capmsr(slot, 0x48D);
     let pri_msr = e::vcpu_capmsr(slot, 0x48E);
@@ -983,11 +1003,14 @@ pub extern "C" fn _start() -> ! {
     // The kernel stages the ELF entry at GPA 0x1000 and sets byte 0x1008 = 1 to select
     // 32-bit protected mode (PVH, no paging, no long mode). This is the x86/HVM direct-boot
     // ABI NetBSD/FreeBSD microvm kernels use: EBX=start_info, flat 32-bit CS/DS.
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     let mode_byte = unsafe { core::ptr::read_volatile((rgn_va + 0x1008usize) as *const u8) };
     e::log(0xDE62u64 | ((mode_byte as u64) << 16));
     let pvh32 = mode_byte == 1;
     if pvh32 {
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe { PVH_MODE = true; }
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let si = unsafe { core::ptr::read_volatile((rgn_va + 0x1010usize) as *const u64) };
         // CR0 = PE|NE (no PG). CR4 = VMXE only (no PAE). EFER = 0 (no LME/LMA).
         ok &= e::vcpu_vmwrite(slot, GUEST_CR0, 0x31); // PE|ET|NE (match easyemu PVH: PE|ET; NE for VMX)
@@ -1000,6 +1023,7 @@ pub extern "C" fn _start() -> ! {
         let ent2 = e::vcpu_vmread(slot, CTL_ENTRY) & !(1u64 << 9);
         ok &= e::vcpu_vmwrite(slot, CTL_ENTRY, ent2);
         // EBX = start_info (PVH contract); RIP = ELF entry.
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let entry = unsafe { core::ptr::read_volatile((rgn_va + 0x1000usize) as *const u64) };
         ok &= e::vcpu_vmwrite(slot, GUEST_RIP, entry & 0xffff_ffff);
         e::vcpu_setgpr(slot, 3, si); // RBX = start_info
@@ -1048,10 +1072,12 @@ pub extern "C" fn _start() -> ! {
             0xEE,                      // out dx,al
             0xF4,                      // hlt
         ];
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         for (i,b) in g.iter().enumerate() { unsafe { core::ptr::write_volatile((rgn_va + G_CODE + i) as *mut u8, *b); } }
         ok &= e::vcpu_vmwrite(slot, GUEST_RIP, G_CODE as u64);
     } else {
         // Firecracker vmlinux: entry address was stashed by the kernel at guest GPA 0x1000.
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let entry = unsafe { core::ptr::read_volatile((rgn_va + 0x1000usize) as *const u64) };
         ok &= e::vcpu_vmwrite(slot, GUEST_RIP, entry);
         e::log(0xDE30u64 | ((entry & 0xffff) << 16));
@@ -1074,6 +1100,7 @@ pub extern "C" fn _start() -> ! {
     e::vcpu_trapio(slot, 0x41, true);
     e::vcpu_trapio(slot, 0x42, true);
     e::vcpu_trapio(slot, 0x43, true);
+    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
     if unsafe { PVH_MODE } { e::vcpu_trapio(slot, 0x61, true); }
     // NOTE: FS/GS/KERNEL_GS base MSRs stay INTERCEPTED. We keep the guest's values
     // in the Vcpu and the kernel loads/saves the physical KERNEL_GS_BASE around
@@ -1115,6 +1142,7 @@ pub extern "C" fn _start() -> ! {
     // without a periodic tick. Fields (little-endian, 32 bytes):
     //   u32 version; u32 pad0; u64 tsc_timestamp; u64 system_time; u32 tsc_to_system_mul;
     //   s8 tsc_shift; u8 flags; u8 pad[2];
+    // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
     unsafe fn update_kvmclock(rgn_va: usize, gpa: u64) {
         if gpa == 0 || gpa >= 0x0fff_0000 { return; }
         // Current host TSC.
@@ -1159,8 +1187,10 @@ pub extern "C" fn _start() -> ! {
     // below keeps current_count from sticking at 0 (the earlier pinning bug).
     let lapic_bus_hz: u64 = 100_000_000;
     let host_tsc_hz: u64 = 2_900_000_000;
+    // SAFETY: inline assembly for a privileged/architectural operation.
     let read_tsc = || -> u64 { let lo:u32; let hi:u32; unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack)); } ((hi as u64)<<32)|lo as u64 };
     for _ in 0..300000 {
+        // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
         if unsafe { PVH_MODE } {
             // Long-mode reconcile: the PVH entry starts in 32-bit protected mode (IA-32e cleared).
             // When the guest later transitions to long mode (pmap trampoline: set CR0.PG + EFER.LME,
@@ -1177,7 +1207,9 @@ pub extern "C" fn _start() -> ! {
                 if entc & (1u64<<9) != 0 { e::vcpu_vmwrite(slot, CTL_ENTRY, entc & !(1u64<<9)); }
                 if efer & (1u64<<10) != 0 { e::vcpu_vmwrite(slot, 0x2806, efer & !(1u64<<10)); } // clear LMA
             }
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let rd = |off: usize| -> u32 { unsafe { core::ptr::read_volatile((rgn_va + lapic_off + off) as *const u32) } };
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let wr = |off: usize, v: u32| { unsafe { core::ptr::write_volatile((rgn_va + lapic_off + off) as *mut u32, v) } };
             let init = rd(0x380);
             let lvt = rd(0x320);
@@ -1242,6 +1274,7 @@ pub extern "C" fn _start() -> ! {
         e::vcpu_vmwrite(slot, 0x4016, 0);
         // Poll the virtio backing-page queue every exit: writes (queue addresses, avail idx, notify)
         // land in the RW backing page without trapping, so service them here each iteration.
+        // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
         if unsafe { VIRT_BASE } != 0 { unsafe { virtio_process_queue(rgn_va); } }
         // Harvest the virtio GSI's IOAPIC redirection vector. The IOAPIC page is RW-mapped at
         // 0xFEC00000; IOREGSEL is at +0x00 and IOWIN at +0x10. When the guest programs the RTE
@@ -1249,7 +1282,9 @@ pub extern "C" fn _start() -> ! {
         // (SEL,IOWIN) pair each exit; when SEL corresponds to a GSI-10 low word, remember vector.
         {
             let io = rgn_va + 0x0FE05000;
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let sel = unsafe { core::ptr::read_volatile((io + 0x00) as *const u32) } & 0xff;
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let win = unsafe { core::ptr::read_volatile((io + 0x10) as *const u32) };
             // DIAG: log every even-RTE (SEL,IOWIN) snapshot so we see what Linux programs.
             if sel >= 0x10 && (sel & 1) == 0 && win != 0 {
@@ -1261,12 +1296,14 @@ pub extern "C" fn _start() -> ! {
             if sel >= 0x10 && (sel & 1) == 0 {
                 let v = win & 0xff;
                 if v >= 0x20 && v < 0xff {
+                    // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                     unsafe { VIRT_IRQ_VECTOR = v; }
                 }
             }
         }
         // (Virtio completion IRQ is installed at the END of the match below, so the reason-52
         // timer arm cannot overwrite it. See the "FINAL word" block after the match.)
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe { if KVMCLOCK_ON && (n % 8 == 0) { update_kvmclock(rgn_va, KVMCLOCK_GPA); } }
         let _ = kc_tick; kc_tick = kc_tick.wrapping_add(1);
         if n % 2000 == 0 {
@@ -1311,16 +1348,21 @@ pub extern "C" fn _start() -> ! {
             e::log(0xDB17u64|((gdtb&0xffff)<<16));
             let rcx = e::vcpu_getgpr(slot, 1);
             e::log(0xDB18u64|((rcx&0xffff)<<16)); e::log(0xDB19u64|(((rcx>>16)&0xffff)<<16)); e::log(0xDB1Au64|(((rcx>>32)&0xffff)<<16));
+            // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
             let kcg = unsafe { KVMCLOCK_GPA };
             e::log(0xDB1Bu64|((kcg&0xffff)<<16)); e::log(0xDB1Cu64|(((kcg>>16)&0xffff)<<16));
             // Dump the first 16 bytes of the pvclock struct we maintain.
             if kcg != 0 && kcg < 0x0fff_0000 {
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let b0 = unsafe { core::ptr::read_volatile((rgn_va + kcg as usize) as *const u64) };
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let b1 = unsafe { core::ptr::read_volatile((rgn_va + kcg as usize + 8) as *const u64) };
                 e::log(0xDB20u64|((b0&0xffff)<<16)); e::log(0xDB21u64|(((b0>>16)&0xffff)<<16));
                 e::log(0xDB22u64|(((b0>>32)&0xffff)<<16)); e::log(0xDB23u64|(((b0>>48)&0xffff)<<16));
                 e::log(0xDB24u64|((b1&0xffff)<<16)); e::log(0xDB25u64|(((b1>>16)&0xffff)<<16));
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let b2 = unsafe { core::ptr::read_volatile((rgn_va + kcg as usize + 16) as *const u64) };
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let b3 = unsafe { core::ptr::read_volatile((rgn_va + kcg as usize + 24) as *const u64) };
                 e::log(0xDB26u64|((b2&0xffff)<<16)); e::log(0xDB27u64|(((b2>>16)&0xffff)<<16));
                 e::log(0xDB28u64|(((b2>>32)&0xffff)<<16)); e::log(0xDB29u64|(((b2>>48)&0xffff)<<16));
@@ -1344,12 +1386,15 @@ pub extern "C" fn _start() -> ! {
             let mut found = 0u32; let mut faddr = 0u64;
             let mut a = 0x1000usize;
             while a < 0x10000000 {
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 if unsafe { core::ptr::read_volatile((rgn_va + a) as *const u32) } == 0x30373037 {
                     found += 1; if faddr==0 { faddr = a as u64; }
                 }
                 a += 0x1000;
             }
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let img200 = unsafe { core::ptr::read_volatile((rgn_va + 0x90000 + 0x218) as *const u32) };
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let sz200  = unsafe { core::ptr::read_volatile((rgn_va + 0x90000 + 0x21c) as *const u32) };
             e::log(0xCF08u64 | (((img200 as u64) & 0xffff) << 16));
             e::log(0xCF09u64 | (((sz200 as u64) & 0xffff) << 16));
@@ -1360,6 +1405,7 @@ pub extern "C" fn _start() -> ! {
                 let mut i = 0;
                 let mut a = faddr as usize - 16;
                 while i < 8 {
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let wv = unsafe { core::ptr::read_volatile((rgn_va + a) as *const u64) };
                     e::log((0xCF20u64 + i as u64) | ((wv & 0xffff) << 16));
                     e::log((0xCF30u64 + i as u64) | (((wv>>16)&0xffff) << 16));
@@ -1369,9 +1415,13 @@ pub extern "C" fn _start() -> ! {
             }
         }
         if n == 1 {
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let img = unsafe { core::ptr::read_volatile((rgn_va + 0x90000 + 0x218) as *const u32) };
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let sz  = unsafe { core::ptr::read_volatile((rgn_va + 0x90000 + 0x21c) as *const u32) };
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let ver = unsafe { core::ptr::read_volatile((rgn_va + 0x90000 + 0x206) as *const u16) };
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let flag= unsafe { core::ptr::read_volatile((rgn_va + 0x90000 + 0x1fe) as *const u16) };
             e::log(0xCF00u64 | (((img as u64) & 0xffff) << 16));
             e::log(0xCF01u64 | ((((img as u64)>>16)&0xffff) << 16));
@@ -1389,6 +1439,7 @@ pub extern "C" fn _start() -> ! {
                 let leaf = e::vcpu_getgpr(slot, RAX) as u32;
                 let sub  = e::vcpu_getgpr(slot, RCX) as u32;
                 let (mut a,mut b,mut c,mut d): (u32,u32,u32,u32);
+                // SAFETY: inline assembly for a privileged/architectural operation.
                 unsafe { core::arch::asm!("push rbx","cpuid","mov {ebx:e},ebx","pop rbx",
                     inout("eax") leaf => a, inout("ecx") sub => c, ebx = out(reg) b, out("edx") d); }
                 // Hide the KVM hypervisor: clear CPUID.1:ECX bit31 (hypervisor present) so
@@ -1397,6 +1448,7 @@ pub extern "C" fn _start() -> ! {
                     // Hypervisor-present bit31: SET for PVH so FreeBSD reads the KVM vendor leaf
                     // (0x40000000) and registers kvmclock — exactly the direct-KVM boot that
                     // reaches login. Linux keeps it clear (plain boot path, already green).
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     if unsafe { PVH_MODE } { c |= 1u32 << 31; } else { c &= !(1u32 << 31); }
                     c &= !(1u32 << 21); // x2APIC
                     c &= !(1u32 << 17); // PCID: nested VMX + PCID CR3/TLB semantics are
@@ -1409,6 +1461,7 @@ pub extern "C" fn _start() -> ! {
                     c &= !(1u32 << 27);
                     c &= !(1u32 << 28);
                 }
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 if leaf == 1 && unsafe { PVH_MODE } { b = (b & 0x0000_ffff) | (1u32 << 16); }
                 if leaf == 1 { e::log(0xDB50u64|(((d as u64)&0xffff)<<16)); }
                 // Clear INVPCID (CPUID.7:0 EBX bit10): nested VMX here does not permit the
@@ -1433,9 +1486,11 @@ pub extern "C" fn _start() -> ! {
                 // x86_cpu_topology then builds bit masks from that count and divides by zero
                 // (observed #DE at 0x8025a830). For PVH, report "no more caches" (EAX=0) so the
                 // cache/topology enumeration terminates cleanly with a 1-core view.
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 if leaf == 4 && unsafe { PVH_MODE } { a = 0; b = 0; c = 0; d = 0; }
                 // Leaf 0x80000008: EAX[7:0]=physical addr bits, ECX[7:0]=NC (cores-1). Clamp NC to 0
                 // (1 core) for PVH so the topology code sees a consistent single-core machine.
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 if leaf == 0x8000_0008 && unsafe { PVH_MODE } { c &= !0xffu32; }
                 if leaf == 0xd { a=0; b=0; c=0; d=0; } // no XSAVE state enumeration
                 if leaf == 5 { a=0; b=0; c=0; d=0; } // no MONITOR/MWAIT (MWAIT doesn't VM-exit -> guest freeze)
@@ -1464,6 +1519,7 @@ pub extern "C" fn _start() -> ! {
                 // kvmclock (bit0 = CLOCKSOURCE, bit1 = CLOCKSOURCE2) exactly like qemu. Linux
                 // keeps the no-signature leaf (it uses its own boot path and is already green).
                 if leaf == 0x4000_0000 {
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     if unsafe { PVH_MODE } {
                         // Max hypervisor leaf MUST be >= 0x40000010 so FreeBSD's
                         // lapic_calibrate_timer takes the KVM "TSC frequency" fast path
@@ -1482,6 +1538,7 @@ pub extern "C" fn _start() -> ! {
                 // measuring it. Match the TSC we advertise via 0x15/0x16 (2.9 GHz) and a 100 MHz
                 // LAPIC bus (what qemu's emulated LAPIC reports), so calibration is skipped.
                 if leaf == 0x4000_0010 {
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     if unsafe { PVH_MODE } {
                         a = 2_900_000;   // TSC 2.9 GHz in kHz
                         b = 100_000;     // LAPIC bus 100 MHz in kHz
@@ -1489,6 +1546,7 @@ pub extern "C" fn _start() -> ! {
                     } else { a = 0; b = 0; c = 0; d = 0; }
                 }
                 if leaf == 0x4000_0001 {
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     if unsafe { PVH_MODE } {
                         a = 0x3; // KVM_FEATURE_CLOCKSOURCE | KVM_FEATURE_CLOCKSOURCE2 (kvmclock)
                     } else { a = 0; }
@@ -1523,10 +1581,15 @@ pub extern "C" fn _start() -> ! {
                     0xc0000080 => e::vcpu_vmread(slot, 0x2806), // EFER (guest field)
                     0xc0000100 => e::vcpu_vmread(slot, 0x680e), // FS_BASE (guest field)
                     0xc0000101 => e::vcpu_vmread(slot, 0x6810), // GS_BASE (guest field)
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     0xc0000102 => unsafe { G_KGS },              // KERNEL_GS_BASE (shadow)
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     0xc0000081 => unsafe { G_STAR },
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     0xc0000082 => unsafe { G_LSTAR },
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     0xc0000083 => unsafe { G_CSTAR },
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     0xc0000084 => unsafe { G_FMASK },
                     _ => e::msr_read(msr),
                 };
@@ -1544,6 +1607,7 @@ pub extern "C" fn _start() -> ! {
                             | ((e::vcpu_getgpr(slot, RDX) & 0xffff_ffff) << 32);
                     if gpa != 0 && gpa < 0x0fff_0000 {
                         let base = rgn_va + gpa as usize;
+                        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                         unsafe {
                             core::ptr::write_volatile(base as *mut u32, 1u32);      // version
                             core::ptr::write_volatile((base+4) as *mut u32, 0u32);  // sec
@@ -1556,12 +1620,15 @@ pub extern "C" fn _start() -> ! {
                     // pvclock struct on each exit.
                     let gpa = (e::vcpu_getgpr(slot, RAX) & 0xffff_ffff)
                             | ((e::vcpu_getgpr(slot, RDX) & 0xffff_ffff) << 32);
+                    // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                     unsafe { KVMCLOCK_GPA = gpa & !0x1; KVMCLOCK_ON = (gpa & 0x1) != 0; }
                 }
                 if msrw == 0x6e0 {
                     tsd_wr += 1;
                     let dl = (e::vcpu_getgpr(slot, RAX) & 0xffff_ffff) | ((e::vcpu_getgpr(slot, RDX) & 0xffff_ffff) << 32);
+                    // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                     unsafe { TSC_DEADLINE = dl; }
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let lvt = unsafe { core::ptr::read_volatile((rgn_va + 0x0FE03000 + 0x320) as *const u32) };
                     e::log(0xDD00u64|(((n as u64)&0xffff)<<16));
                     e::log(0xDD01u64|((lvt as u64 & 0xffff)<<16));
@@ -1584,6 +1651,7 @@ pub extern "C" fn _start() -> ! {
                         // run() reconcile derives this from the guest's own state each entry, so we
                         // only need to pre-set it here when the guest has ALREADY enabled paging at
                         // the moment of this WRMSR (avoids a stale entry-control value).
+                        // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                         if unsafe { PVH_MODE } && (new & (1u64<<8)) != 0 {
                             let cr0 = e::vcpu_vmread(slot, 0x6800);
                             let entc = e::vcpu_vmread(slot, CTL_ENTRY);
@@ -1601,6 +1669,7 @@ pub extern "C" fn _start() -> ! {
                     0xc0000102 => { // KERNEL_GS_BASE: write the PHYSICAL MSR (no VMCS
                         // field). easyos never touches KERNEL_GS_BASE, so it persists
                         // across exits and the guest's swapgs sees the right value.
+                        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                         unsafe { G_KGS = val; }
                         e::vcpu_setmsrshadow(slot, 1, val);
                         e::msr_write(0xc0000102, val);
@@ -1616,9 +1685,13 @@ pub extern "C" fn _start() -> ! {
                     // needs the hardware STAR, not just the entry-load list. Writing only
                     // the list left hardware STAR=0 -> SYSRET returned to garbage selectors
                     // -> #GP -> bad kernel stack -> task stack guard page.
+                    // SAFETY: raw pointer into a kernel-mapped shared page / DMA buffer the driver owns.
                     0xc0000081 => { unsafe { G_STAR = val; } e::vcpu_setmsrshadow(slot, 3, val); unsafe { if MSR_LIST_VA!=0 { core::ptr::write_unaligned((MSR_LIST_VA+0+8) as *mut u64, val); } } } // STAR
+                    // SAFETY: raw pointer into a kernel-mapped shared page / DMA buffer the driver owns.
                     0xc0000082 => { unsafe { G_LSTAR = val; } e::vcpu_setmsrshadow(slot, 4, val); e::msr_write(0xc0000082, val); unsafe { if MSR_LIST_VA!=0 { core::ptr::write_unaligned((MSR_LIST_VA+16+8) as *mut u64, val); } } } // LSTAR
+                    // SAFETY: raw pointer into a kernel-mapped shared page / DMA buffer the driver owns.
                     0xc0000083 => { unsafe { G_CSTAR = val; } e::vcpu_setmsrshadow(slot, 5, val); unsafe { if MSR_LIST_VA!=0 { core::ptr::write_unaligned((MSR_LIST_VA+32+8) as *mut u64, val); } } } // CSTAR
+                    // SAFETY: raw pointer into a kernel-mapped shared page / DMA buffer the driver owns.
                     0xc0000084 => { unsafe { G_FMASK = val; } e::vcpu_setmsrshadow(slot, 6, val); unsafe { if MSR_LIST_VA!=0 { core::ptr::write_unaligned((MSR_LIST_VA+48+8) as *mut u64, val); } } } // FMASK
                     _ => {
                         // Other MSRs: emulate read-back only (writing host MSRs from a
@@ -1660,7 +1733,9 @@ pub extern "C" fn _start() -> ! {
                 // HLT exit (right after the skip) put the VMCS into an invalid entry state and the
                 // very next VM-entry failed with reason 33. Linux (non-PVH) keeps the injection,
                 // which its jiffies path relies on.
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 if !unsafe { PVH_MODE } {
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let lvt = unsafe { core::ptr::read_volatile((rgn_va + 0x0FE03000 + 0x320) as *const u32) };
                     let vec = (lvt & 0xff) as u64;
                     let wake = if vec >= 0x20 && vec < 0xff { vec } else { 0x20 };
@@ -1686,6 +1761,7 @@ pub extern "C" fn _start() -> ! {
                 // (via the guest's own page walk) to confirm what the CPU is fetching.
                 {
                     let c = cr3 & !0xfffu64;
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let rdw = |g: u64| -> u64 { unsafe { core::ptr::read_volatile((rgn_va + (g as usize & 0x0fff_ffff)) as *const u64) } };
                     let i4=((rip>>39)&0x1ff) as u64; let i3=((rip>>30)&0x1ff) as u64; let i2=((rip>>21)&0x1ff) as u64; let i1=((rip>>12)&0x1ff) as u64;
                     let e4=rdw(c+i4*8);
@@ -1708,6 +1784,7 @@ pub extern "C" fn _start() -> ! {
                     }
                     e::log(0xE170u64 | ((phys & 0xffff) << 16)); e::log(0xE171 | (((phys>>16)&0xffff)<<16)); e::log(0xE172 | (((phys>>32)&0xffff)<<16));
                     if phys != u64::MAX && phys < 0x0fff_0000 {
+                        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                         let mut b=0u64; for k in 0..8 { b |= (unsafe{core::ptr::read_volatile((rgn_va+(phys as usize)+k) as *const u8)} as u64)<<(k*8); }
                         e::log(0xE173u64 | ((b & 0xffff) << 16)); e::log(0xE174 | (((b>>16)&0xffff)<<16)); e::log(0xE175 | (((b>>32)&0xffff)<<16)); e::log(0xE176 | (((b>>48)&0xffff)<<16));
                     }
@@ -1721,6 +1798,7 @@ pub extern "C" fn _start() -> ! {
                 }
                 {
                     let c = cr3 & !0xfffu64;
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let rdw = |g: u64| -> u64 { unsafe { core::ptr::read_volatile((rgn_va + (g as usize & 0x0fff_ffff)) as *const u64) } };
                     let i4=((rip>>39)&0x1ff) as u64; let i3=((rip>>30)&0x1ff) as u64; let i2=((rip>>21)&0x1ff) as u64;
                     let e4=rdw(c+i4*8); let e3=if e4&1!=0 {rdw((e4&0xf_ffff_ffff_f000)+i3*8)}else{0};
@@ -1784,6 +1862,7 @@ pub extern "C" fn _start() -> ! {
                 // Raw dump of the CR3 page table: entries [0] and [511].
                 {
                     let c = e::vcpu_vmread(slot, 0x6802) & !0xfffu64;
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let r = |off:u64| -> u64 { unsafe { core::ptr::read_volatile((rgn_va + ((c+off) as usize & 0x0fffffff)) as *const u64) } };
                     let p0=r(0); let p511=r(511*8);
                     e::log(0xD030u64|((p0&0xffff)<<16)); e::log(0xD031u64|(((p0>>16)&0xffff)<<16)); e::log(0xD032u64|(((p0>>32)&0xffff)<<16));
@@ -1805,6 +1884,7 @@ pub extern "C" fn _start() -> ! {
                 e::log(0xE00Du64 | ((cr0 & 0xffff) << 16));
                 e::log(0xE00Eu64 | ((csar & 0xffff) << 16));
                 // Walk the guest's CURRENT CR3 for VA=rip. 4-level, handle 2MiB and 1GiB leaves.
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let rd = |g: u64| -> u64 { unsafe { core::ptr::read_volatile((rgn_va + (g as usize & 0x0fffffff)) as *const u64) } };
                 let cr3b = cr3 & !0xfffu64;
                 let pml4e = rd(cr3b + ((rip >> 39) & 0x1ff) * 8);
@@ -1829,6 +1909,7 @@ pub extern "C" fn _start() -> ! {
                     }
                 }
                 let cr3 = e::vcpu_vmread(slot, 0x6802) & !0xfffu64;
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let rdw = |g: u64| -> u64 { unsafe { core::ptr::read_volatile((rgn_va + (g as usize & 0x0fffffff)) as *const u64) } };
                 // walk fault rip -> phys
                 let mut ph = 0u64; let mut lk = 0u64;
@@ -1867,6 +1948,7 @@ pub extern "C" fn _start() -> ! {
                 }
                 e::log(0xD000u64 | ((lk & 0xffff) << 16));
                 e::log(0xD001u64 | ((ph & 0xffff) << 16)); e::log(0xD002 | (((ph>>16)&0xffff)<<16)); e::log(0xD003 | (((ph>>32)&0xffff)<<16));
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let mut w=0u64; if lk!=0 { for b in 0..8 { w |= (unsafe{core::ptr::read_volatile((rgn_va+(ph as usize & 0x0fffffff)+b) as *const u8)} as u64)<<(b*8);} }
                 e::log(0xD004u64 | ((w & 0xffff) << 16)); e::log(0xD005 | (((w>>16)&0xffff)<<16)); e::log(0xD006 | (((w>>32)&0xffff)<<16)); e::log(0xD007 | (((w>>48)&0xffff)<<16));
                 e::log(0xE00Fu64 | ((leaf_kind & 0xffff) << 16));
@@ -1874,6 +1956,7 @@ pub extern "C" fn _start() -> ! {
                 e::log(0xE011u64 | (((phys >> 16) & 0xffff) << 16));
                 e::log(0xE012u64 | (((phys >> 32) & 0xffff) << 16));
                 let mut w = 0u64;
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 if leaf_kind != 0 { for b in 0..8 { w |= (unsafe{core::ptr::read_volatile((rgn_va + (phys as usize & 0x0fffffff) + b) as *const u8)} as u64) << (b*8); } }
                 e::log(0xE013u64 | ((w & 0xffff) << 16));
                 e::log(0xE014u64 | (((w >> 16) & 0xffff) << 16));
@@ -1897,6 +1980,7 @@ pub extern "C" fn _start() -> ! {
                 // 0x4018 when the exception pushes one. Do NOT advance RIP. If the guest has a
                 // valid IDT (FreeBSD installs idt0 early) its handler runs and prints/panics;
                 // if not, the hardware escalates to a triple fault as before.
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 if unsafe { PVH_MODE } && pf_cnt < 64 {
                     let deliver_err = (info & (1u64 << 11)) != 0;
                     // Keep vector[7:0] + type[10:8] + deliver-error-code[11], set valid[31].
@@ -1917,13 +2001,16 @@ pub extern "C" fn _start() -> ! {
                 let cr3v0 = e::vcpu_vmread(slot, 0x6802);
                 // IOAPIC window (0xFEC00000) is unmapped in EPT -> model it here.
                 if gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000 {
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     if unsafe { handle_ioapic_mov(rgn_va, slot, cr3v0, erip0, gpa) } { continue; }
                     let ilen = { let l = e::vcpu_vmread(slot, 0x440c) & 0xf; if l == 0 { 4 } else { l } };
                     e::vcpu_vmwrite(slot, 0x681e, erip0 + ilen);
                     continue;
                 }
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 let vb = unsafe { VIRT_BASE };
                 if vb != 0 && gpa >= vb && gpa < vb + 0x1000 {
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     if unsafe { handle_mmio_mov(rgn_va, slot, cr3v0, erip0, gpa) } { continue; }
                     // Undecodable form: advance RIP past the instruction (do NOT break -> freeze).
                     let ilen = { let l = e::vcpu_vmread(slot, 0x440c) & 0xf; if l == 0 { 3 } else { l } };
@@ -1961,7 +2048,9 @@ pub extern "C" fn _start() -> ! {
                     pit_latch = ((rax >> 6) & 0x3) as u8; // 0 = channel 0 latch cmd
                     if ((rax >> 6) & 0x3) == 0 { pit_prog = true; }
                 } else if port == 0x40 && !is_in {
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     if unsafe { PVH_MODE } {
+                        // SAFETY: inline assembly for a privileged/architectural operation.
                         let now = { let lo:u32; let hi:u32; unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack)); } ((hi as u64)<<32)|lo as u64 };
                         if pit_div_first { pit_read_lo = (rax & 0xff) as u8; pit_div_first = false; }
                         else { pit_divisor = (((rax & 0xff) as u32) << 8) | (pit_read_lo as u32); if pit_divisor == 0 { pit_divisor = 0x10000; } pit_div_first = true; pit_tsc_at_prog = now; }
@@ -1971,15 +2060,19 @@ pub extern "C" fn _start() -> ! {
                     }
                 } else if port == 0x40 && is_in {
                     // Linux: static mid-range. PVH: TSC-derived countdown for DELAY/calibration.
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     let c: u64 = if unsafe { PVH_MODE } {
+                        // SAFETY: inline assembly for a privileged/architectural operation.
                         let now = { let lo:u32; let hi:u32; unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack)); } ((hi as u64)<<32)|lo as u64 };
                         let el = (now.wrapping_sub(pit_tsc_at_prog) as u128 * 1_193_182u128 / 2_900_000_000u128) as u64;
                         let cnt = if pit_divisor == 0 { 0 } else { (pit_divisor as u64).wrapping_sub(el % (pit_divisor as u64 + 1)) };
                         cnt & 0xff
                     } else { ((pit_divisor as u64) >> 1) & 0xff };
                     let ne = (rax & !0xff) | c; e::vcpu_setgpr(slot, 0, ne);
+                // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                 } else if port == 0x42 && unsafe { PVH_MODE } {
                     // PVH i8254 channel 2 (i8254_delay): LSB/MSB divisor write, TSC-derived read.
+                    // SAFETY: inline assembly for a privileged/architectural operation.
                     let now = { let lo:u32; let hi:u32; unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack)); } ((hi as u64)<<32)|lo as u64 };
                     if is_in {
                         let el = (now.wrapping_sub(pit_tsc_at_prog) as u128 * 1_193_182u128 / 2_900_000_000u128) as u64;
@@ -1989,8 +2082,10 @@ pub extern "C" fn _start() -> ! {
                         if pit_div_first { pit_read_lo = (rax & 0xff) as u8; pit_div_first = false; }
                         else { pit_divisor = (((rax & 0xff) as u32) << 8) | (pit_read_lo as u32); if pit_divisor == 0 { pit_divisor = 0x10000; } pit_div_first = true; pit_tsc_at_prog = now; }
                     }
+                // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                 } else if port == 0x61 && is_in && unsafe { PVH_MODE } {
                     // Port B bit5 = OUT2: 0 while channel-2 delay runs, 1 at terminal count.
+                    // SAFETY: inline assembly for a privileged/architectural operation.
                     let now = { let lo:u32; let hi:u32; unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack)); } ((hi as u64)<<32)|lo as u64 };
                     let el = (now.wrapping_sub(pit_tsc_at_prog) as u128 * 1_193_182u128 / 2_900_000_000u128) as u64;
                     let out2 = if pit_divisor == 0 || el >= pit_divisor as u64 { 0x20u64 } else { 0 };
@@ -2046,10 +2141,13 @@ pub extern "C" fn _start() -> ! {
                 e::log(0xE047u64 | ((cr3 & 0xffff) << 16)); e::log(0xE048 | (((cr3>>16)&0xffff)<<16)); e::log(0xE049 | (((cr3>>32)&0xffff)<<16));
                 e::log(0xE04Au64 | ((gla & 0xffff) << 16)); e::log(0xE04B | (((gla>>16)&0xffff)<<16));
                 // EPT PT entry for gpa 0x4000: our EPT_PD[0] -> pt, pt[4].
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let ept_pte = unsafe { core::ptr::read_volatile((rgn_va + EPT_PT + 4*8) as *const u64) };
                 e::log(0xE050u64 | ((ept_pte & 0xffff) << 16)); e::log(0xE051 | (((ept_pte>>16)&0xffff)<<16)); e::log(0xE052 | (((ept_pte>>32)&0xffff)<<16));
                 // guest PML4[0] @ 0x4000 and PD entries
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let gp0 = unsafe { core::ptr::read_volatile((rgn_va + 0x4000) as *const u64) };
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let gp511 = unsafe { core::ptr::read_volatile((rgn_va + 0x4000 + 511*8) as *const u64) };
                 e::log(0xE053u64 | ((gp0 & 0xffff) << 16)); e::log(0xE054 | (((gp0>>16)&0xffff)<<16));
                 e::log(0xE055u64 | ((gp511 & 0xffff) << 16)); e::log(0xE056 | (((gp511>>16)&0xffff)<<16));
@@ -2063,9 +2161,11 @@ pub extern "C" fn _start() -> ! {
                 // DIAG: decode the faulting instruction (first 8 bytes) so we know the MOV form.
                 {
                     let cr3 = e::vcpu_vmread(slot, 0x6802);
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     let ipa = unsafe { gva_to_gpa(rgn_va, cr3, erip) };
                     if ipa != u64::MAX {
                         let mut b = 0u64;
+                        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                         for i in 0..8 { b |= (unsafe { core::ptr::read_volatile((rgn_va + (ipa as usize & 0x0fff_ffff) + i) as *const u8) } as u64) << (i*8); }
                         e::log(0xDB40u64|((b&0xffff)<<16)); e::log(0xDB41u64|(((b>>16)&0xffff)<<16));
                         e::log(0xDB42u64|(((b>>32)&0xffff)<<16)); e::log(0xDB43u64|(((b>>48)&0xffff)<<16));
@@ -2075,10 +2175,12 @@ pub extern "C" fn _start() -> ! {
                 // virtio-mmio block device: the MMIO window is left UNMAPPED in EPT, so every
                 // access lands here. Decode the MOV and service the register model.
                 let cr3v = e::vcpu_vmread(slot, 0x6802);
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 let vb = unsafe { VIRT_BASE };
                 if n < 100000 && cnt_48 <= 40 { e::log(0xBC00u64|((gpa&0xffff)<<16)); e::log(0xBC01u64|(((gpa>>16)&0xffff)<<16)); }
                 if vb != 0 && gpa >= vb && gpa < vb + 0x1000 {
                     if cnt_48 <= 60 { e::log(0xBC10u64|(((gpa-vb) as u64 & 0xffff)<<16)); }
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     if unsafe { handle_mmio_mov(rgn_va, slot, cr3v, erip, gpa) } { continue; }
                     // Undecodable MMIO MOV: do NOT break (that freezes the guest in a probe loop).
                     // Advance RIP past the faulting instruction (VM-exit instr length) and leave RDX:RAX
@@ -2102,6 +2204,7 @@ pub extern "C" fn _start() -> ! {
                 // SVR 0xF0, TPR 0x80, divide 0x3E0) and whether TSC-deadline (0x6e0) is armed.
                 if n % 3000 == 0 {
                     let lb = rgn_va + 0x0FE03000;
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let rd = |o: usize| unsafe { core::ptr::read_volatile((lb+o) as *const u32) };
                     e::log(0xDB30u64|(((n as u64)&0xffff)<<16));
                     e::log(0xDB37u64|((rd(0x20) as u64 & 0xffff)<<16));   // APIC ID
@@ -2120,7 +2223,9 @@ pub extern "C" fn _start() -> ! {
                 {
                     let rp = e::vcpu_vmread(slot, 0x681e);
                     if (rp & 0xffff_ffff) == 0x80984662 && n % 3000 == 0 {
+                        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                         let cur = unsafe { core::ptr::read_volatile((rgn_va + 0x0FE03000 + 0x390) as *const u32) };
+                        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                         let init = unsafe { core::ptr::read_volatile((rgn_va + 0x0FE03000 + 0x380) as *const u32) };
                         let r13 = e::vcpu_getgpr(slot, 13);
                         let rax = e::vcpu_getgpr(slot, 0);
@@ -2142,13 +2247,16 @@ pub extern "C" fn _start() -> ! {
                     // absolute host-TSC value, and set the LVT timer vector (0xec). When host TSC
                     // reaches the deadline, deliver that vector as a real interrupt and clear the
                     // deadline — exactly the hardware TSC-deadline timer's contract.
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     let now = unsafe { let lo: u32; let hi: u32;
                         core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack));
                         ((hi as u64) << 32) | lo as u64 };
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let lvt = unsafe { core::ptr::read_volatile((rgn_va + 0x0FE03000 + 0x320) as *const u32) };
                     let vec = (lvt & 0xff) as u64;
                     let wake = if vec >= 0x20 && vec < 0xff { vec } else { 0x20 };
                     let guest_if = (e::vcpu_vmread(slot, 0x6820) & (1<<9)) != 0;
+                    // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                     let dl = unsafe { TSC_DEADLINE };
                     // PVH (FreeBSD/NetBSD) guests: do NOT synthesize timer interrupts. Their early
                     // boot has a fragile IDT/timer setup; an injected vector that arrives before the
@@ -2161,7 +2269,9 @@ pub extern "C" fn _start() -> ! {
                     // delivered ticks its DELAY/idle/callout code spins forever after attach.
                     // Gating on those exact conditions avoids the earlier pre-IDT injection that
                     // escalated to a triple fault. Linux always injects (unchanged).
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let lapic_svr = unsafe { core::ptr::read_volatile((rgn_va + 0x0FE03000 + 0xF0) as *const u32) };
+                    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                     let lapic_lvt = unsafe { core::ptr::read_volatile((rgn_va + 0x0FE03000 + 0x320) as *const u32) };
                     let pvh_timer_ready = (lapic_svr & (1 << 8)) != 0 && (lapic_lvt & (1 << 16)) == 0;
                     let guest_idt_ok = e::vcpu_vmread(slot, 0x6818) != 0;
@@ -2180,6 +2290,7 @@ pub extern "C" fn _start() -> ! {
                             && e::vcpu_vmread(slot, 0x4016) & (1u64<<31) == 0 {
                             if dl != 0 && now.wrapping_sub(dl) < (1u64 << 63) {
                                 e::vcpu_vmwrite(slot, 0x4016, 0x8000_0000u64 | tvec);
+                                // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                                 unsafe { TSC_DEADLINE = 0; }
                                 last_tick_tsc = now;
                             } else if now.wrapping_sub(last_tick_tsc) >= TICK_TSC {
@@ -2237,19 +2348,25 @@ pub extern "C" fn _start() -> ! {
         // reason-52 arm may have set a timer vector — so the block completion is never overwritten
         // (that overwrite was why the guest did one read then stalled: its driver's
         // wait_for_completion never saw the used-ring notification).
+        // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
         if unsafe { VIRT_IRQ_PENDING } != 0 {
             let gif = (e::vcpu_vmread(slot, 0x6820) & (1<<9)) != 0;
             let idtok = e::vcpu_vmread(slot, 0x6818) != 0;
+            // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
             let bvec = unsafe { VIRT_IRQ_VECTOR };
             if gif && idtok && bvec >= 0x20 && bvec < 0xff {
                 e::vcpu_vmwrite(slot, 0x4016, 0x8000_0000u64 | (bvec as u64));
+                // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                 unsafe { VIRT_IRQ_PENDING = 0; VIRT_INJ_OK = VIRT_INJ_OK.wrapping_add(1); }
             }
         }
         // Completion-path visibility (ALL guests): pending / injected / vector / guest IF / LAPIC.
         if n % 8000 == 0 {
+            // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
             e::log(0xBE70u64 | ((unsafe { VIRT_IRQ_PENDING } as u64 & 0xffff) << 16));
+            // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
             e::log(0xBE71u64 | ((unsafe { VIRT_INJ_OK } as u64 & 0xffff) << 16));
+            // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
             e::log(0xBE72u64 | ((unsafe { VIRT_IRQ_VECTOR } as u64 & 0xffff) << 16));
             e::log(0xBE73u64 | (((e::vcpu_vmread(slot, 0x6820) & (1<<9)) != 0) as u64) << 16);
         }

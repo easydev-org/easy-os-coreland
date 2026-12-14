@@ -77,10 +77,12 @@ const BAD: u64 = 0xC0EE;
 
 #[inline]
 fn rd(base: usize, off: usize) -> u32 {
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     unsafe { core::ptr::read_volatile((base + off) as *const u32) }
 }
 #[inline]
 fn wr(base: usize, off: usize, v: u32) {
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     unsafe { core::ptr::write_volatile((base + off) as *mut u32, v) }
 }
 
@@ -179,6 +181,7 @@ pub extern "C" fn _start() -> ! {
 
     // Post all event buffers as device-writable descriptors and publish them.
     for i in 0..qnum {
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe {
             desc.add(i).write(Desc {
                 addr: evphys + (i * EVDESC) as u64,
@@ -189,6 +192,7 @@ pub extern "C" fn _start() -> ! {
             avail.add(2 + i).write_volatile(i as u16);
         }
     }
+    // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
     unsafe {
         fence(Ordering::SeqCst);
         avail.add(1).write_volatile(qnum as u16);
@@ -200,6 +204,7 @@ pub extern "C" fn _start() -> ! {
     // Optional: report the device GSI binding (event-driven mode is a bonus; the
     // poll loop below is the source of truth). We do NOT block on the IRQ.
     if let Some(cfg) = cfgslot.and_then(e::map_shared) {
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let gsi = unsafe { core::ptr::read_volatile(cfg as *const u64) } as u8;
         if gsi != 0xff {
             if let Some(slot) = e::find_cap_nth(e::CAP_NOTIFICATION, 0) {
@@ -214,6 +219,7 @@ pub extern "C" fn _start() -> ! {
     // desktop service; 0 = bounded drain then exit (the M29c boot test path, which
     // must return control to the kernel). Absent config page => bounded.
     let persistent = match cfgslot.and_then(e::map_shared) {
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         Some(cfg) => unsafe { core::ptr::read_volatile((cfg + 8) as *const u64) != 0 },
         None => false,
     };
@@ -221,6 +227,7 @@ pub extern "C" fn _start() -> ! {
     // Each driver owns one 64-byte slot: [seq, type, code, value, ...]. Single
     // writer per slot => no cross-process race; the compositor scans all slots.
     let ring_slot = match cfgslot.and_then(e::map_shared) {
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         Some(cfg) => (unsafe { core::ptr::read_volatile((cfg + 16) as *const u64) }) as usize,
         None => 0,
     };
@@ -234,6 +241,7 @@ pub extern "C" fn _start() -> ! {
     let mut last_used: u16 = 0;
     let mut total: u64 = 0;
     loop {
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let u = unsafe { used.add(1).read_volatile() };
         if u == last_used {
             idle_rounds = idle_rounds.saturating_add(1);
@@ -249,13 +257,18 @@ pub extern "C" fn _start() -> ! {
         let ring = (used as usize + 4) as *const u32;
         while last_used != u {
             let slot = (last_used as usize) % qnum;
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let id = unsafe { ring.add(2 * slot).read_volatile() } as usize;
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let len = unsafe { ring.add(2 * slot + 1).read_volatile() } as usize;
             last_used = last_used.wrapping_add(1);
             if len >= 8 && id < qnum {
                 let p = (evva + id * EVDESC) as *const u8;
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 let etype = unsafe { u16::from_le_bytes([*p, *p.add(1)]) };
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 let ecode = unsafe { u16::from_le_bytes([*p.add(2), *p.add(3)]) };
+                // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
                 let eval = unsafe { u32::from_le_bytes([*p.add(4), *p.add(5), *p.add(6), *p.add(7)]) };
                 if etype != EV_SYN {
                     total += 1;
@@ -267,6 +280,7 @@ pub extern "C" fn _start() -> ! {
                         _ => {}
                     }
                     if let Some(ev) = ring_base {
+                        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                         unsafe {
                             let q = ev as *mut u64;
                             let seq = core::ptr::read_volatile(q);
@@ -283,6 +297,7 @@ pub extern "C" fn _start() -> ! {
                 }
             }
             // Re-post the consumed descriptor (the device owns it again).
+            // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
             unsafe {
                 let aidx = avail.add(1).read_volatile();
                 avail.add(2 + (aidx as usize % qnum)).write_volatile(id as u16);

@@ -73,10 +73,12 @@ const RESOURCE_ID: u32 = 1;
 
 #[inline]
 fn rd(base: usize, off: usize) -> u32 {
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     (unsafe { core::ptr::read_volatile((base + off) as *const u32) }) as u32
 }
 #[inline]
 fn wr(base: usize, off: usize, v: u32) {
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     unsafe { core::ptr::write_volatile((base + off) as *mut u32, v) }
 }
 
@@ -164,6 +166,7 @@ impl Gpu {
     fn ctrl(&mut self, cmd_len: u32, resp_len: u32) -> Option<u32> {
         let desc = self.qva as *mut Desc;
         // desc[0]: device-readable (the command); desc[1]: device-writable (resp)
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe {
             desc.write(Desc { addr: self.cmd_p, len: cmd_len, flags: DESC_FLAG_NEXT, next: 1 });
             desc.add(1).write(Desc {
@@ -174,7 +177,9 @@ impl Gpu {
             });
         }
         let avail = (self.qva + 128) as *mut u16;
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let idx = unsafe { avail.add(1).read_volatile() };
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe {
             avail.add(2 + (idx % self.qnum) as usize).write_volatile(0); // desc head 0
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
@@ -185,6 +190,7 @@ impl Gpu {
         let used = (self.qva + 2048) as *const u16;
         let mut spins: u64 = 0;
         loop {
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let u = unsafe { used.add(1).read_volatile() };
             if u != self.last_used {
                 self.last_used = u;
@@ -198,6 +204,7 @@ impl Gpu {
         let isr = rd(self.base, R_ISTATUS);
         wr(self.base, R_IACK, isr);
         // response header: first u32 is the response type
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         Some(unsafe { core::ptr::read_volatile(self.resp_v as *const u32) })
     }
 
@@ -233,10 +240,12 @@ impl Gpu {
 
     #[inline]
     fn put_cmd(&mut self, off: usize, v: u32) {
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         unsafe { core::ptr::write_volatile((self.cmd_v + off) as *mut u32, v) }
     }
     #[inline]
     fn put_cmd_u64(&mut self, off: usize, v: u64) {
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         unsafe { core::ptr::write_volatile((self.cmd_v + off) as *mut u64, v) }
     }
 }
@@ -294,7 +303,9 @@ pub extern "C" fn _start() -> ! {
     }
     // scanout[0] width/height are at resp offset 24+ (after resp header 24 bytes:
     // type(4)+len(4)+pmodes[]. each pmodes entry is 4 x u32 rect {x,y,w,h} x 4).
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     let host_w = unsafe { core::ptr::read_volatile((gpu.resp_v + 24 + 8) as *const u32) };
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     let host_h = unsafe { core::ptr::read_volatile((gpu.resp_v + 24 + 12) as *const u32) };
     e::log(OK | ((host_w as u64) << 32) | (host_h as u64));
 

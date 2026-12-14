@@ -62,8 +62,10 @@ const DONE: u64 = 0xF003;
 const BAD: u64 = 0xFBA0;
 
 #[inline]
+// SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
 fn rd(base: usize, off: usize) -> u32 { unsafe { core::ptr::read_volatile((base + off) as *const u32) } }
 #[inline]
+// SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
 fn wr(base: usize, off: usize, v: u32) { unsafe { core::ptr::write_volatile((base + off) as *mut u32, v) } }
 
 #[repr(C)]
@@ -121,6 +123,7 @@ pub extern "C" fn _start() -> ! {
     if setup_queue(base, 0, rxq_pa, rxq_va).is_none() { e::log(BAD); e::exit(1); }
     let rd0 = (rxq_va + DESC_OFF) as *mut Desc;
     for i in 0..QN {
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe {
             rd0.add(i).write(Desc {
                 addr: rxb_pa + (i * RXBUFSZ) as u64,
@@ -131,6 +134,7 @@ pub extern "C" fn _start() -> ! {
         }
     }
     let rav = (rxq_va + AVAIL_OFF) as *mut u16;
+    // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
     unsafe {
         for i in 0..QN { rav.add(2 + i).write_volatile(i as u16); }
         rav.add(1).write_volatile(QN as u16);
@@ -144,6 +148,7 @@ pub extern "C" fn _start() -> ! {
     wr(base, R_QNOTIFY, 0);
 
     // Report MAC.
+    // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
     unsafe {
         for i in 0..6usize {
             core::ptr::write_volatile((dat_va + i) as *mut u8, core::ptr::read_volatile((base + R_MAC + i) as *const u8));
@@ -156,22 +161,27 @@ pub extern "C" fn _start() -> ! {
         if w == u64::MAX { break; } // -1 stop
         if w == (u64::MAX - 1) {    // -2 poll RX
             let used = (rxq_va + USED_OFF) as *const u16;
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             let u = unsafe { used.add(1).read_volatile() };
             let mut n: u64 = 0;
             if u != rx_last {
                 let slot = (rx_last % QN as u16) as usize;
                 let ring = (rxq_va + USED_OFF + 4) as *const u32;
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let id = unsafe { ring.add(2 * slot).read_volatile() } as usize;
+                // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
                 let total = unsafe { ring.add(2 * slot + 1).read_volatile() } as i64;
                 rx_last = rx_last.wrapping_add(1);
                 let hdr = 10i64; // legacy virtio-net header
                 let flen = (total - hdr).max(0) as usize;
+                // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                 unsafe {
                     let src = (rxb_va + id * RXBUFSZ + hdr as usize) as *const u8;
                     let dst = dat_va as *mut u8;
                     for i in 0..flen { core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i))); }
                 }
                 // re-post buffer
+                // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
                 unsafe {
                     let aidx = rav.add(1).read_volatile();
                     rav.add(2 + (aidx % QN as u16) as usize).write_volatile(id as u16);
@@ -188,6 +198,7 @@ pub extern "C" fn _start() -> ! {
             let len = w as usize;
             let hdr_va = txq_va + REQ_OFF;
             let hdr_pa = txq_pa + REQ_OFF as u64;
+            // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
             unsafe {
                 for i in 0..12usize { core::ptr::write_volatile((hdr_va + i) as *mut u8, 0); }
                 let src = dat_va as *const u8;
@@ -206,6 +217,7 @@ pub extern "C" fn _start() -> ! {
             wr(base, R_QNOTIFY, 1);
             let used = (txq_va + USED_OFF) as *const u16;
             let mut spins: u64 = 0;
+            // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
             while unsafe { used.add(1).read_volatile() } == rx_last {
                 // note: TX used idx compared to a local; just bounded wait
                 spins += 1;

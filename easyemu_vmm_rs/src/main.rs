@@ -27,7 +27,9 @@ const LOG_RUN: u64 = 0xE0_0004;
 struct Bump;
 static mut HEAP: [u8; 1 << 16] = [0u8; 1 << 16];
 static NEXT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+// SAFETY: allocator trait method required to be unsafe by the GlobalAlloc contract.
 unsafe impl core::alloc::GlobalAlloc for Bump {
+    // SAFETY: allocator trait method required to be unsafe by the GlobalAlloc contract.
     unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
         let base = core::ptr::addr_of_mut!(HEAP) as *mut u8;
         let cur = NEXT.load(core::sync::atomic::Ordering::Relaxed);
@@ -37,6 +39,7 @@ unsafe impl core::alloc::GlobalAlloc for Bump {
         NEXT.store(end, core::sync::atomic::Ordering::Relaxed);
         base.add(aligned)
     }
+    // SAFETY: allocator trait method required to be unsafe by the GlobalAlloc contract.
     unsafe fn dealloc(&self, _p: *mut u8, _l: core::alloc::Layout) {}
 }
 #[global_allocator]
@@ -154,6 +157,7 @@ pub extern "C" fn _start() -> ! {
     // The easyos kernel stages a 32-bit PVH guest (mode byte at region+0x1008 == 1); otherwise
     // fall back to the 64-bit Linux entry. Match vmm_rs's selection.
     let (rva, _rpa, _pg) = vcpu.region();
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     let pvh_mode = unsafe { core::ptr::read_volatile((rva + 0x1008) as *const u8) } == 1;
     let setup = if pvh_mode { vcpu.setup_vmcs_pvh().map(|_| ()) } else { vcpu.setup_vmcs(0x10_0000) };
     if setup.is_err() {

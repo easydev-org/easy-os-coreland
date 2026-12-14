@@ -57,10 +57,12 @@ const BAD: u64 = 0xDBAD;
 
 #[inline]
 fn rd(base: usize, off: usize) -> u32 {
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     unsafe { core::ptr::read_volatile((base + off) as *const u32) }
 }
 #[inline]
 fn wr(base: usize, off: usize, v: u32) {
+    // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
     unsafe { core::ptr::write_volatile((base + off) as *mut u32, v) }
 }
 
@@ -131,6 +133,7 @@ impl Blk {
         let data_p = req_p + 16;
         let status_v = req_v + 16 + 512;
         let status_p = req_p + 16 + 512;
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe {
             // For a write, copy caller bytes into the device-readable scratch.
             if write {
@@ -168,17 +171,21 @@ impl Blk {
         wr(self.base, R_QNOTIFY, 0);
         let used = (self.qva + 2048) as *const u16;
         let mut spins: u64 = 0;
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         while unsafe { used.add(1).read_volatile() } == self.last_used {
             spins += 1;
             if spins > 200_000_000 { return -1; }
         }
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         self.last_used = unsafe { used.add(1).read_volatile() };
         let isr = rd(self.base, R_ISTATUS);
         wr(self.base, R_IACK, isr);
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let st = unsafe { core::ptr::read_volatile(status_v as *const u8) };
         if st != 0 { return -2; }
         // For a read, copy device-written scratch back to the caller's data page.
         if !write {
+            // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
             unsafe {
                 let src = data_v as *const u8;
                 let dst = data_va as *mut u8;

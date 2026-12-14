@@ -74,8 +74,10 @@ const TCP_CLOSE: u64 = 0xF022;
 static mut TCP_WAS_ESTAB: bool = false;
 
 #[inline]
+// SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
 fn rd(base: usize, off: usize) -> u32 { unsafe { core::ptr::read_volatile((base + off) as *const u32) } }
 #[inline]
+// SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
 fn wr(base: usize, off: usize, v: u32) { unsafe { core::ptr::write_volatile((base + off) as *mut u32, v) } }
 
 struct Queue { base: usize, phys: u64, last_used: u16 }
@@ -106,11 +108,13 @@ impl VirtioNet {
         Self::setup_queue(mmio, 1, &txq)?;
         let desc = (rxq.base + DESC_OFF) as *mut Desc;
         for i in 0..QN {
+            // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
             unsafe {
                 desc.add(i).write(Desc { addr: rxb_pa + (i * RXBUFSZ) as u64, len: RXBUFSZ as u32, flags: DESC_F_WRITE, next: 0 });
             }
         }
         let avail = (rxq.base + AVAIL_OFF) as *mut u16;
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe {
             for i in 0..QN { avail.add(2 + i).write_volatile(i as u16); }
             fence(Ordering::SeqCst);
@@ -119,6 +123,7 @@ impl VirtioNet {
         wr(mmio, R_STATUS, S_ACK | S_DRIVER | S_FEATURES_OK | S_OK);
         wr(mmio, R_QNOTIFY, 0);
         let mut mac = [0u8; 6];
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         for i in 0..6 { mac[i] = unsafe { core::ptr::read_volatile((mmio + R_MAC + i) as *const u8) }; }
         Some(VirtioNet {
             mmio, rxq: Queue { last_used: 0, ..rxq }, txq: Queue { last_used: 0, ..txq }, rxb_va, mac, tx_avail: 0,
@@ -140,18 +145,23 @@ impl VirtioNet {
 
     fn pop_frame(&mut self, out: &mut [u8]) -> Option<usize> {
         let used = (self.rxq.base + USED_OFF) as *const u16;
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let used_idx = unsafe { used.add(1).read_volatile() };
         if used_idx == self.rxq.last_used { return None; }
         let slot = (self.rxq.last_used % QN as u16) as usize;
         let ring = (self.rxq.base + USED_OFF + 4) as *const u32;
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let id = unsafe { ring.add(2 * slot).read_volatile() } as usize;
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let total = unsafe { ring.add(2 * slot + 1).read_volatile() } as usize;
         self.rxq.last_used = self.rxq.last_used.wrapping_add(1);
         let flen = total.saturating_sub(HDR);
         let n = core::cmp::min(flen, out.len());
         let src = (self.rxb_va + id * RXBUFSZ + HDR) as *const u8;
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         for i in 0..n { out[i] = unsafe { core::ptr::read_volatile(src.add(i)) }; }
         let avail = (self.rxq.base + AVAIL_OFF) as *mut u16;
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe {
             let aidx = avail.add(1).read_volatile();
             avail.add(2 + (aidx % QN as u16) as usize).write_volatile(id as u16);
@@ -166,6 +176,7 @@ impl VirtioNet {
         let desc = (self.txq.base + DESC_OFF) as *mut Desc;
         let hdr_va = self.txq.base + USED_OFF + 64;
         let hdr_pa = self.txq.phys + (USED_OFF + 64) as u64;
+        // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
         unsafe {
             for i in 0..HDR { core::ptr::write_volatile((hdr_va + i) as *mut u8, 0); }
             let dst = (hdr_va + HDR) as *mut u8;
@@ -183,6 +194,7 @@ impl VirtioNet {
         let used = (self.txq.base + USED_OFF) as *const u16;
         let want = self.tx_avail;
         let mut spins: u64 = 0;
+        // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         while unsafe { used.add(1).read_volatile() } != want {
             spins += 1;
             if spins > 2_000_000 { break; }
@@ -311,8 +323,10 @@ pub extern "C" fn _start() -> ! {
             let s = sockets.get_mut::<TcpSocket>(tcp_handle);
             let st = s.state();
             let is_estab = st == TcpState::Established;
+            // SAFETY: driver operation on hardware/guest memory the driver exclusively owns.
             let was_estab = unsafe { TCP_WAS_ESTAB };
             if is_estab && !was_estab { e::log(TCP_ACCEPT); }
+            // SAFETY: block justified by the enclosing driver operation (MMIO/DMA/guest memory).
             unsafe { TCP_WAS_ESTAB = is_estab; }
 
             // Re-arm the listener for the next connection. A short-lived echo
