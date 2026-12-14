@@ -460,71 +460,8 @@ fn reconcile(
 
 /// Grant capabilities for a service by role (same layout as grant()).
 fn grant_role(role: u32, target: usize) {
-    use manifest::role;
-    match role {
-        role::GPU => {
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE);
-            if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
-                let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
-            }
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE);
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_RECV);
-        }
-        role::COMPOSITOR => {
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE);
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE);
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV);
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND);
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let ep = unsafe { CLIENT_EP };
-            if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_RECV); }
-        }
-        role::CLIENT => {
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let ep = unsafe { CLIENT_EP };
-            if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
-        }
-        role::VMM => {
-            // Guest RAM (region#0) + disk (region#1), then the fs channel so the
-            // VMM can self-load /guest/* from the rootfs (route-B). #13.
-            // SAFETY: single-task statics read here; caps carry GRANT.
-            let g = unsafe { VMM_GUEST_REGION };
-            if g >= 0 { let _ = e::cap_copy(g as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
-            let d = unsafe { VMM_DISK_REGION };
-            if d >= 0 { let _ = e::cap_copy(d as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
-            let fs_slot = unsafe { FS_PAGE_SLOT };
-            if fs_slot >= 0 { let _ = e::cap_copy(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE); }
-            if let Some(se) = e::cap_find(e::CAP_ENDPOINT, FS_REQ) {
-                let _ = e::cap_copy(se as usize, target, e::CAP_SEND | e::CAP_GRANT);
-            }
-            if let Some(re) = e::cap_find(e::CAP_ENDPOINT, FS_REP) {
-                let _ = e::cap_copy(re as usize, target, e::CAP_RECV | e::CAP_GRANT);
-            }
-            return;
-        }
-        role::NET => {
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE);
-            for _ in 0..4 {
-                if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
-                    let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
-                }
-            }
-            // TCP-terminal endpoints: netstack receives requests, sends replies.
-            unsafe {
-                if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_RECV); }
-                if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_SEND); }
-            }
-        }
-        _ => {}
-    }
+    // Reconcile path: same wiring as spawn (single source of truth).
+    let _ = wire_role(role, target);
 }
 
 
@@ -559,14 +496,13 @@ fn wr64p(p: *mut u8, off: usize, v: u64) {
 
 /// Grant a service the capabilities its `need` mask requests, using the capsule
 /// slots the kernel provided to init.
-fn grant(svc: Service, target: usize) {
+/// The single, authoritative role -> capability-layout wiring. Returns true if
+/// the role was handled (caller then skips generic needs), false if role == NONE.
+/// Both the spawn path (grant) and the reconcile path (was grant_role) call this,
+/// so INPUT/NETCLIENT/FETCH/VMM/NET are wired identically everywhere.
+fn wire_role(role: u32, target: usize) -> bool {
     use manifest::role;
-    // Role-driven capability wiring: each well-known subsystem expects an exact
-    // cap layout (by kind+order). Init mints the shared resources once and hands
-    // each service its slice per its declared role. Generic PAGE/CLOCK needs are
-    // still honoured for role-less services.
-    let n = svc.need;
-    match svc.role {
+    match role {
         role::GPU => {
             // device, queue page (sp#0), fb (region#0), display notif (notif#0 RECV).
             // SAFETY: single-threaded no_std static or kernel-mapped memory access.
@@ -578,7 +514,7 @@ fn grant(svc: Service, target: usize) {
             let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE); // fb
             // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_RECV);                // disp notif
-            return;
+            return true;
         }
         role::INPUT => {
             // device, qpage/evpage/cfg (sp#0,1,2), ring (sp#3), irq notif (notif#0 RECV),
@@ -610,7 +546,7 @@ fn grant(svc: Service, target: usize) {
             }
             // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_SEND);                // input notif
-            return;
+            return true;
         }
         role::COMPOSITOR => {
             // fb (region#0), ring (sp#0), input notif (notif#0 RECV),
@@ -626,13 +562,13 @@ fn grant(svc: Service, target: usize) {
             // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let ep = unsafe { CLIENT_EP };
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_RECV); }
-            return;
+            return true;
         }
         role::CLIENT => {
             // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let ep = unsafe { CLIENT_EP };
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
-            return;
+            return true;
         }
         role::NETCLIENT => {
             // SAFETY: single-threaded statics; client SEND req / RECV rep.
@@ -640,7 +576,7 @@ fn grant(svc: Service, target: usize) {
                 if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_SEND); }
                 if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_RECV); }
             }
-            return;
+            return true;
         }
         role::FETCH => {
             // Network-to-disk fetcher: net terminal + writable fs, in one task.
@@ -660,7 +596,7 @@ fn grant(svc: Service, target: usize) {
             if let Some(re) = e::cap_find(e::CAP_ENDPOINT, FS_REP) {
                 let _ = e::cap_copy(re as usize, target, e::CAP_RECV);
             }
-            return;
+            return true;
         }
         role::VMM => {
             // Guest RAM (region#0) + disk (region#1), then the fs channel so the
@@ -678,7 +614,7 @@ fn grant(svc: Service, target: usize) {
             if let Some(re) = e::cap_find(e::CAP_ENDPOINT, FS_REP) {
                 let _ = e::cap_copy(re as usize, target, e::CAP_RECV | e::CAP_GRANT);
             }
-            return;
+            return true;
         }
         role::NET => {
             // device (net), then 4 DMA shared pages minted here so the driver sees
@@ -695,11 +631,21 @@ fn grant(svc: Service, target: usize) {
                 if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_RECV); }
                 if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_SEND); }
             }
-            return;
+            return true;
         }
-        _ => {}
+        _ => return false,
+    }
+}
+
+fn grant(svc: Service, target: usize) {
+    use manifest::role;
+    let _ = role::NONE;
+    // Role-driven wiring first (single source of truth).
+    if wire_role(svc.role, target) {
+        return;
     }
     // Generic (role-less) needs.
+    let n = svc.need;
     if n.has(CapNeed::PAGE) {
         if let Some(slot) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
             let _ = e::cap_copy(slot, target, e::CAP_READ | e::CAP_WRITE);
@@ -723,3 +669,4 @@ fn grant(svc: Service, target: usize) {
     // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     if n.has(CapNeed::DEVICE_NET) { let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE); }
 }
+
