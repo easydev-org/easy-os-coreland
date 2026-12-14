@@ -1,30 +1,30 @@
-//! Disk-backed filesystem server, ring 3, safe Rust — `easyfs`.
+//! Disk-backed filesystem server, ring 3, safe Rust — `easyfs` (v2).
 //!
-//! This is the Rust re-implementation of the C `fsdisk.c` server: it reads the
-//! tiny "easyfs" on-disk layout from a virtio-blk disk (via the ring-3 blk
-//! driver, over its ep60/ep61 block protocol) and serves files over the same
-//! capability IPC protocol. File data and the directory listing live in a shared
-//! page (zero-copy); only small scalars cross IPC.
+//! Reads the "easyfs" on-disk layout from a virtio-blk disk (via the ring-3 blk
+//! driver, ep60/ep61) and serves files over capability IPC. File data and the
+//! directory listing live in a shared page (zero-copy); only small scalars cross
+//! IPC.
 //!
-//! On-disk layout (built by mkdisk.py):
-//!   sector 0: superblock + file table
-//!     [0:8]   magic "EASYFS01"
+//! On-disk layout (see `tools/mkfs.py`):
+//!   sector 0: superblock
+//!     [0:8]   magic "EASYFS02"            (v1 was "EASYFS01": name[32]/sect@32/len@40)
 //!     [8:16]  file count (u64 LE)
-//!     [16:]   entries, 64 bytes each: name[32], data_sector(u64)@32, length(u64)@40
-//!   file data laid out sequentially from sector 1, ceil(len/512) sectors each.
+//!     [16:]   entries, 64 bytes each: name[48], data_sector(u64)@48, length(u64)@56
+//!   file data sequentially from sector 1, ceil(len/512) sectors each.
+//!   Names are PATHS ("/bin/hello"); the table is flat (directories are implicit).
 //!
-//! fs IPC protocol on ep50 (req) / ep51 (reply), shared page (cap by kind):
-//!   req >= 0   = cat file <req>:
-//!                  reply = length (>0) or 0 on error
-//!                  page[0..len]      = file contents
-//!                  page[1024..1056]  = file name (NUL-padded)
-//!   req == -2  = ls: reply = file count; page[i*40..] = name[32] + length(u64)
-//!   req == -3  = mount: reply = 1; page[0..] = fs type name, page[16..24] = count
-//!   req == -1  = stop the server
+//! fs IPC protocol on ep50 (req) / ep51 (reply), SharedPage#0 = data page:
+//!   req >= 0    legacy: cat file <req> (index) -> reply length; page[0..len], name@1024.
+//!   req == -2   ls: reply = file count; page[i*40] = name[32]+length(u64)   (legacy)
+//!   req == -3   mount: reply 1; page[0..]="easyfs", page[16..24]=count
+//!   req == -1   stop
+//!   req == -10  PATH_OPEN: path (NUL-terminated) at page[0..]; reply = (len<<16)|token
+//!               token = 1-based table index (>0) or 0 on not-found.
+//!   req == -11  READ_CHUNK: token at page[256], chunk index at page[264];
+//!               reply = bytes in this chunk; data at page[2048..2048+n].
+//!               Chunk size = 512B (one disk sector, blk-driver limit).
 //!
-//! Cap discovery by kind+order (no hard-coded slots): SharedPage#0 = fs data
-//! page. Endpoints are addressed by id (50/51 for the fs protocol, 60/61 to talk
-//! to the blk driver).
+//! Cap discovery by kind+order: SharedPage#0 = fs data page. Endpoints by id.
 
 #![no_std]
 #![no_main]
@@ -37,9 +37,23 @@ const REP_EP: u64 = 51; // fs reply  (SEND)
 const DRV_REQ: u64 = 60; // blk driver request (SEND)
 const DRV_REP: u64 = 61; // blk driver reply  (RECV)
 
-const DIR_ENTRY: usize = 40; // name[32] + length(u64)
-const NAME_OFF: usize = 1024;
-const MAX_FILES: usize = 8;
+const DIR_ENTRY: usize = 40; // legacy ls: name[32] + length(u64)
+const NAME_OFF: usize = 1024; // legacy cat: name goes here
+const MAX_FILES: usize = 64;
+
+// v2 header/entry geometry
+const NAME_FIELD: usize = 48;
+const DSEC_OFF: usize = 48;
+const LEN_OFF: usize = 56;
+const ENTRY: usize = 64;
+const TABLE_OFF: usize = 16;
+
+// PATH_OPEN / READ_CHUNK page layout
+const P_PATH: usize = 0; // path string, NUL-terminated
+const P_TOKEN: usize = 256; // u64 token (1-based index)
+const P_CHUNK: usize = 264; // u64 chunk index
+const P_DATA: usize = 2048; // chunk data lands here
+const CHUNK: usize = 512;
 
 const UP: u64 = 0x7001;
 const PARSED: u64 = 0x7002;
@@ -69,14 +83,57 @@ fn wr64(p: *mut u8, v: u64) {
 struct Entry {
     data_sector: u64,
     length: u64,
-    name: [u8; 32],
+    name: [u8; NAME_FIELD],
+}
+
+impl Entry {
+    fn name_bytes(&self) -> &[u8] {
+        let mut n = 0usize;
+        while n < NAME_FIELD && self.name[n] != 0 {
+            n += 1;
+        }
+        &self.name[..n]
+    }
 }
 
 /// Ask the ring-3 blk driver to read `sector` into page slot `slot` (0..7).
-/// Returns the driver status (0 = ok).
 fn drv_read(sector: u64, slot: u64) -> u64 {
     e::send(DRV_REQ, sector * 8 + slot);
     e::recv(DRV_REP)
+}
+
+/// Read the on-disk table entry `i` (may be on a later sector for i>=8). Reads
+/// the relevant sector into slot 0 and copies the 64-byte entry out.
+fn read_entry(pg: *mut u8, i: usize, ents: &mut [Entry; MAX_FILES]) -> bool {
+    let byte_off = TABLE_OFF + i * ENTRY;
+    let sector = (byte_off / 512) as u64;
+    let within = byte_off % 512;
+    if drv_read(sector, 0) != 0 {
+        return false;
+    }
+    let ep = unsafe { pg.add(within) };
+    let mut name = [0u8; NAME_FIELD];
+    for k in 0..NAME_FIELD {
+        name[k] = unsafe { *ep.add(k) };
+    }
+    ents[i] = Entry {
+        data_sector: rd64(unsafe { ep.add(DSEC_OFF) }),
+        length: rd64(unsafe { ep.add(LEN_OFF) }),
+        name,
+    };
+    true
+}
+
+/// Find a table index whose name == `path`. Returns 1-based token or 0.
+fn lookup(count: usize, ents: &[Entry; MAX_FILES], path: &[u8]) -> usize {
+    let mut i = 0usize;
+    while i < count {
+        if ents[i].name_bytes() == path {
+            return i + 1;
+        }
+        i += 1;
+    }
+    0
 }
 
 #[no_mangle]
@@ -93,14 +150,15 @@ pub extern "C" fn _start() -> ! {
     };
     let pg = page as *mut u8;
 
-    // Read + verify the superblock (sector 0) via the blk driver.
-    let rc = drv_read(0, 0);
-    if rc != 0 {
-        e::log(0x7B00 | (rc & 0xf));
+    // Read + verify the superblock (sector 0).
+    if drv_read(0, 0) != 0 {
+        e::log(BAD);
         e::exit(1);
     }
     let magic = unsafe { core::slice::from_raw_parts(pg, 8) };
-    if magic != b"EASYFS01" {
+    // Accept v2 (path table) or legacy v1.
+    let v2 = magic == b"EASYFS02";
+    if !v2 && magic != b"EASYFS01" {
         e::log(BAD);
         e::exit(1);
     }
@@ -108,31 +166,96 @@ pub extern "C" fn _start() -> ! {
     if count > MAX_FILES {
         count = MAX_FILES;
     }
-    let mut ents = [Entry { data_sector: 0, length: 0, name: [0u8; 32] }; MAX_FILES];
-    for i in 0..count {
-        let ep = unsafe { pg.add(16 + i * 64) };
-        let mut name = [0u8; 32];
-        for k in 0..32 {
-            name[k] = unsafe { *ep.add(k) };
+
+    let mut ents = [Entry { data_sector: 0, length: 0, name: [0u8; NAME_FIELD] }; MAX_FILES];
+
+    if v2 {
+        // Parse the path table (may span sectors; re-read as needed).
+        for i in 0..count {
+            if !read_entry(pg, i, &mut ents) {
+                e::log(0x7B00 | i as u64);
+                e::exit(1);
+            }
         }
-        ents[i] = Entry {
-            data_sector: rd64(unsafe { ep.add(32) }),
-            length: rd64(unsafe { ep.add(40) }),
-            name,
-        };
+    } else {
+        // Legacy v1 geometry: name[32]@0, data_sector@32, length@40.
+        if drv_read(0, 0) != 0 { e::log(BAD); e::exit(1); }
+        for i in 0..count {
+            let ep = unsafe { pg.add(16 + i * 64) };
+            let mut name = [0u8; NAME_FIELD];
+            for k in 0..32 {
+                name[k] = unsafe { *ep.add(k) };
+            }
+            ents[i] = Entry {
+                data_sector: rd64(unsafe { ep.add(32) }),
+                length: rd64(unsafe { ep.add(40) }),
+                name,
+            };
+        }
     }
     e::log(PARSED);
     e::log(0x7100 + count as u64);
 
-    // Serve requests. Directory listing is rebuilt on demand from the parsed
-    // on-disk table, so a prior cat (which overwrites the page) never corrupts it.
     loop {
         let req = e::recv(REQ_EP) as i64;
         if req == -1 {
             break;
         }
+        if req == -10 {
+            // PATH_OPEN: path string at P_PATH.
+            let mut plen = 0usize;
+            while plen < 255 && unsafe { *pg.add(P_PATH + plen) } != 0 {
+                plen += 1;
+            }
+            let path = unsafe { core::slice::from_raw_parts(pg.add(P_PATH), plen) };
+            let tok = lookup(count, &ents, path);
+            if tok == 0 {
+                e::send(REP_EP, 0);
+            } else {
+                let len = ents[tok - 1].length;
+                e::send(REP_EP, (len << 16) | (tok as u64 & 0xffff));
+            }
+            continue;
+        }
+        if req == -11 {
+            // READ_CHUNK: token at P_TOKEN, chunk index at P_CHUNK.
+            let tok = rd64(unsafe { pg.add(P_TOKEN) }) as usize;
+            let chunk = rd64(unsafe { pg.add(P_CHUNK) }) as usize;
+            if tok == 0 || tok > count {
+                e::send(REP_EP, 0);
+                continue;
+            }
+            let ent = ents[tok - 1];
+            let off = chunk * CHUNK;
+            if off >= ent.length as usize {
+                e::send(REP_EP, 0);
+                continue;
+            }
+            let n = core::cmp::min(CHUNK, ent.length as usize - off);
+            let sector = ent.data_sector + (off / 512) as u64;
+            let within = off % 512;
+            if drv_read(sector, 0) != 0 {
+                e::send(REP_EP, 0);
+                continue;
+            }
+            // Copy [within..within+n] from slot 0 to P_DATA (n<=512, within<512).
+            if within == 0 {
+                for k in 0..n {
+                    unsafe { *pg.add(P_DATA + k) = *pg.add(k); }
+                }
+            } else {
+                // Chunk straddles a sector boundary only if CHUNK != 512; here CHUNK==512
+                // and off is a multiple of 512 iff chunk*512, so within==0 always. Keep the
+                // branch for safety if CHUNK/sector sizes diverge later.
+                for k in 0..n {
+                    unsafe { *pg.add(P_DATA + k) = *pg.add((within + k) % 512); }
+                }
+            }
+            e::send(REP_EP, n as u64);
+            continue;
+        }
         if req == -2 {
-            // ls
+            // ls (legacy): flat listing.
             for i in 0..count {
                 let d = unsafe { pg.add(i * DIR_ENTRY) };
                 for k in 0..32 {
@@ -144,7 +267,7 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         if req == -3 {
-            // mount: report fs type name + file count.
+            // mount
             let nm = b"easyfs";
             for (k, &b) in nm.iter().enumerate() {
                 unsafe { *pg.add(k) = b; }
@@ -158,7 +281,7 @@ pub extern "C" fn _start() -> ! {
             e::send(REP_EP, 0);
             continue;
         }
-        // cat file <req>: read its data sector into page slot 0, name at NAME_OFF.
+        // legacy cat file <req> (index)
         let ent = ents[req as usize];
         let r = drv_read(ent.data_sector, 0);
         if r != 0 {

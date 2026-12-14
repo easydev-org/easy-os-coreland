@@ -42,6 +42,12 @@ static mut CAP: [usize; 7] = [0, 2, 3, 4, 5, 6, 7]; // clock, fb, ring, disp, in
 
 const MAX_SVC: usize = manifest::MAX_SERVICES;
 
+/// VFS loader state: a shared page used as the fs protocol buffer + the loaded
+/// image; and the fs endpoints init must borrow. Set in `_start` before parsing.
+static mut VFS_PAGE: usize = 0;
+const FS_REQ: u64 = 50;
+const FS_REP: u64 = 51;
+
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn _start() -> ! {
@@ -79,12 +85,31 @@ pub extern "C" fn _start() -> ! {
     let mut persist = [false; MAX_SVC];
     let mut idx = 0usize;
 
+    // VFS loader buffer: init must share the SAME data page as the fs server (the
+    // fs writes chunk data into its page; init reads it back from the same page).
+    // The kernel grants init that SharedPage when a path-based boot is used. If
+    // there is no such page (no path services), the loader is simply unused.
+    if let Some(slot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
+        if let Some(va) = e::map_shared(slot) {
+            unsafe { VFS_PAGE = va; }
+        }
+    }
+
     // Pass 1: spawn everything, granting caps per need.
     let res = parse(buf, |svc: Service| {
         if idx >= MAX_SVC {
             return;
         }
-        match e::spawn(svc.elf) {
+        // Resolve the image: inline ELF, or load from the VFS by path.
+        let image: &[u8] = if svc.is_path {
+            match load_from_fs(svc.name) {
+                Some(img) => img,
+                None => { e::log(0xEFB4); return; }
+            }
+        } else {
+            svc.elf
+        };
+        match e::spawn(image) {
             Some(t) => {
                 tids[idx] = t;
                 persist[idx] = svc.persist;
@@ -128,6 +153,71 @@ pub extern "C" fn _start() -> ! {
     // Report: how many were reaped vs left resident.
     e::log(0xEF03 | (done << 16) | (resident << 32));
     e::exit(0)
+}
+
+/// Load a service image from the VFS server by path. Uses the shared page init
+/// allocates at startup (`VFS_PAGE`) and the fs endpoints ep50(send)/ep51(recv).
+/// Returns a slice over the loaded bytes (in VFS_PAGE) or None.
+///
+/// Protocol (see easyfs_rs): PATH_OPEN(-10) path at page[0] -> reply (len<<16|tok);
+/// READ_CHUNK(-11) tok@page[256], chunk@page[264] -> reply n, data at page[2048].
+fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
+    let base = unsafe { VFS_PAGE };
+    if base == 0 {
+        return None;
+    }
+    let pg = base as *mut u8;
+    // Write path (NUL-terminated) at page[0].
+    let n = core::cmp::min(path.len(), 255);
+    for i in 0..n {
+        unsafe { *pg.add(i) = path[i]; }
+    }
+    unsafe { *pg.add(n) = 0; }
+    // PATH_OPEN (-10): reply = (len<<16) | token.
+    e::send(FS_REQ, 0u64.wrapping_sub(10));
+    let rep = e::recv(FS_REP);
+    if rep == 0 {
+        return None;
+    }
+    let len = (rep >> 16) as usize;
+    let tok = rep & 0xffff;
+    if len == 0 || len > 4096 {
+        return None; // one page; stripped ELFs fit. Larger images need M2 multi-page.
+    }
+    // READ_CHUNK (-11) into page[2048..], copy to dest [off..]. For CHUNK==512 and
+    // off multiple of 512, dest never overlaps the staging area until off==2048,
+    // where a self-copy is harmless.
+    let mut off = 0usize;
+    let mut chunk = 0usize;
+    while off < len {
+        wr64p(pg, 256, tok);
+        wr64p(pg, 264, chunk as u64);
+        e::send(FS_REQ, 0u64.wrapping_sub(11));
+        let got = e::recv(FS_REP) as usize;
+        if got == 0 {
+            break;
+        }
+        let cnt = core::cmp::min(got, len - off);
+        for k in 0..cnt {
+            let src = unsafe { *pg.add(2048 + k) };
+            unsafe { *pg.add(off + k) = src; }
+        }
+        off += cnt;
+        chunk += 1;
+    }
+    if off != len {
+        return None;
+    }
+    Some(unsafe { core::slice::from_raw_parts(base as *const u8, len) })
+}
+
+#[inline]
+fn wr64p(p: *mut u8, off: usize, v: u64) {
+    let mut x = v;
+    for i in 0..8usize {
+        unsafe { *p.add(off + i) = (x & 0xff) as u8; }
+        x >>= 8;
+    }
 }
 
 /// Grant a service the capabilities its `need` mask requests, using the capsule
