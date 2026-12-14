@@ -11,9 +11,3 @@ rustflags = [
   "-C","link-arg=--image-base=0x8000000000",
   "-C","link-arg=--build-id=none",
 ]
-
-[source.crates-io]
-replace-with = "vendored-sources"
-
-[source.vendored-sources]
-directory = "../../../netlib/vendor"

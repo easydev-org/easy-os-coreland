@@ -8,6 +8,6 @@ name = "asyncdemo"
 path = "src/main.rs"
 
 [dependencies]
-    libeasyrt = { path = "../../easy-os-libeasyrt" }
-    stdcompat = { path = "../../easy-os-stdcompat" }
+    libeasyrt = { workspace = true }
+    stdcompat = { workspace = true }
 

@@ -191,6 +191,7 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=2bbf5fa005c786358fcc883c250120a77fd54f03#2bbf5fa005c786358fcc883c250120a77fd54f03"
 
 [[package]]
 name = "m2test_rs"
@@ -215,6 +216,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=fe11ce8f6082560c139e9830286f4a3520f830d4#fe11ce8f6082560c139e9830286f4a3520f830d4"
 
 [[package]]
 name = "mcsrun_rs"
@@ -233,8 +235,7 @@ dependencies = [
 [[package]]
 name = "miniz_oxide"
 version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+source = "git+https://github.com/Frommi/miniz_oxide.git?tag=0.8.9#44e43c7786e379b2b1a7fde4aa0e63be719e583d"
 dependencies = [
  "adler2",
 ]
@@ -320,8 +321,7 @@ dependencies = [
 [[package]]
 name = "smoltcp"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a1a996951e50b5971a2c8c0fa05a381480d70a933064245c4a223ddc87ccc97"
+source = "git+https://github.com/smoltcp-rs/smoltcp.git?tag=v0.11.0#ce420118efff83b47767389500ef1562f5074b55"
 dependencies = [
  "bitflags",
  "byteorder",
@@ -361,6 +361,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stdcompat"
 version = "0.1.0"
+source = "git+https://github.com/easydev-org/easy-os-stdcompat.git?rev=f4f1ad0c0c0c174ab66637d2eecf90caa31b199c#f4f1ad0c0c0c174ab66637d2eecf90caa31b199c"
 dependencies = [
  "libeasyrt",
 ]
@@ -459,6 +460,7 @@ dependencies = [
 [[package]]
 name = "wayland"
 version = "0.1.0"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=fe11ce8f6082560c139e9830286f4a3520f830d4#fe11ce8f6082560c139e9830286f4a3520f830d4"
 
 [[package]]
 name = "wayland_client_rs"

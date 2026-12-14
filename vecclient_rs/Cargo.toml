@@ -8,5 +8,5 @@ name = "vecclient_rs"
 path = "src/main.rs"
 
 [dependencies]
-    libeasyrt = { path = "../../easy-os-libeasyrt" }
+    libeasyrt = { workspace = true }
 

@@ -8,6 +8,6 @@ name = "init_rs"
 path = "src/main.rs"
 
 [dependencies]
-    libeasyrt = { path = "../../easy-os-libeasyrt" }
-    manifest = { path = "../../../../manifest" }
+    libeasyrt = { workspace = true }
+    manifest = { workspace = true }
 

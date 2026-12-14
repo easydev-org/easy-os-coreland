@@ -8,6 +8,6 @@ name = "wayland_client_rs"
 path = "src/main.rs"
 
 [dependencies]
-    libeasyrt = { path = "../../easy-os-libeasyrt" }
-    wayland = { path = "../../../../wayland" }
+    libeasyrt = { workspace = true }
+    wayland = { workspace = true }
 

@@ -8,6 +8,6 @@ name = "netstack_rs"
 path = "src/main.rs"
 
 [dependencies]
-    libeasyrt = { path = "../../easy-os-libeasyrt" }
-    smoltcp = { version = "0.11", default-features = false, features = ["medium-ethernet","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
+    libeasyrt = { workspace = true }
+    smoltcp = { workspace = true }
 

@@ -8,5 +8,5 @@ name = "capidl_srv"
 path = "src/main.rs"
 
 [dependencies]
-    libeasyrt = { path = "../../easy-os-libeasyrt" }
+    libeasyrt = { workspace = true }
 
