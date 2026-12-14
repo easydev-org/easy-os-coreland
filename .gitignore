@@ -1,5 +1,8 @@
-# generated RPC code (idlgen writes here at build time)
-/build/
-
 # cargo build output
 /target
+
+# Generated RPC code (idlgen writes here at build time). We DO track the *.rs
+# files so a bare `cargo build` works from any checkout without first running
+# the IDL generator; build.sh regenerates them (deterministically) before cargo.
+/build/*
+!/build/*.rs
