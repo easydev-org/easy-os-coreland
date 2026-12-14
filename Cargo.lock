@@ -298,13 +298,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sbtest"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
-]
-
-[[package]]
 name = "servman_rs"
 version = "0.1.0"
 dependencies = [

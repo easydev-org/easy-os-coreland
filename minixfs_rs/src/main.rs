@@ -126,10 +126,10 @@ impl Fs {
     /// once real files exist fsck flags those, so we normalize from the modes.
     fn rebuild_inode_bitmap(&self) {
         let mut bm = [0u8; BS];
-        for n in 1..=self.sb.ninodes {
+        for n in 1..self.sb.ninodes {
             let mut ib = [0u8; INO_SIZE];
             if self.read_inode(n, &mut ib) && rd16(&ib, 0) != 0 {
-                let bit = n - 1;
+                let bit = self.ibit(n);
                 bm[bit/8] |= 1 << (bit%8);
             }
         }
@@ -149,8 +149,11 @@ impl Fs {
             bm[z/8] &= !(1 << (z%8));
         }
         let nzones = self.sb.nzones;
-        let mut mark = |bm: &mut [u8], z: usize| {
-            if z >= self.sb.firstdata && z < nzones { bm[z/8] |= 1 << (z%8); }
+        let mark = |bm: &mut [u8], z: usize| {
+            if z >= self.sb.firstdata && z < nzones {
+                let bit = self.zbit(z);
+                bm[bit/8] |= 1 << (bit%8);
+            }
         };
         for ino in 1..=self.sb.ninodes {
             let mut ib = [0u8; INO_SIZE];
@@ -256,18 +259,23 @@ impl Fs {
     fn zone_bitmap_block(&self) -> u64 { (2 + self.sb.imap_blk) as u64 }   // zmap at blk 2+imap
     fn inode_bitmap_block(&self) -> u64 { 2u64 }                            // imap at blk 2
 
-    fn bit_is_used(buf: &[u8], i: usize) -> bool { buf[i/8] & (1 << (i%8)) == 0 } // minix: 0=used
+    // Bitmap bit indices (verified empirically against fsck.minix v1):
+    //   zone Z  -> zmap bit (Z - (firstdata - 1))
+    //   inode N -> imap bit N
+    #[inline]
+    fn zbit(&self, z: usize) -> usize { z - (self.sb.firstdata - 1) }
+    #[inline]
+    fn ibit(&self, n: usize) -> usize { n }
 
     /// Allocate a free data zone (mark used in zmap). Returns zone number or 0.
     fn alloc_zone(&self) -> u16 {
         let mut bm = [0u8; BS];
         if !read_bytes(self.zone_bitmap_block() * BS as u64, &mut bm) { return 0; }
-        let total = self.sb.nzones;
-        // Bitmap convention (minix v1 / Linux): bit=1 means USED, bit=0 means FREE.
-        for z in self.sb.firstdata..total {
-            let bit = z; // bit index == zone number
+        // 1 = used, 0 = free. Only data zones (>= firstdata) are allocatable.
+        for z in self.sb.firstdata..self.sb.nzones {
+            let bit = self.zbit(z);
             if bm[bit/8] & (1 << (bit%8)) == 0 {
-                bm[bit/8] |= 1 << (bit%8); // set = mark used
+                bm[bit/8] |= 1 << (bit%8);
                 if write_bytes_at(self.zone_bitmap_block() * BS as u64, &bm) { return z as u16; }
                 return 0;
             }
@@ -275,13 +283,13 @@ impl Fs {
         0
     }
 
-    /// Free data zone `z` (set its bit = free).
+    /// Free data zone `z` (clear its bit).
     fn free_zone(&self, z: u16) {
-        if z < self.sb.firstdata as u16 { return; }
+        if (z as usize) < self.sb.firstdata { return; }
         let mut bm = [0u8; BS];
         if !read_bytes(self.zone_bitmap_block() * BS as u64, &mut bm) { return; }
-        let b = z as usize;
-        bm[b/8] &= !(1 << (b%8)); // clear = free
+        let bit = self.zbit(z as usize);
+        bm[bit/8] &= !(1 << (bit%8));
         let _ = write_bytes_at(self.zone_bitmap_block() * BS as u64, &bm);
     }
 
@@ -289,11 +297,11 @@ impl Fs {
     fn alloc_inode(&self) -> usize {
         let mut bm = [0u8; BS];
         if !read_bytes(self.inode_bitmap_block() * BS as u64, &mut bm) { return 0; }
-        // Inode `n` (1-based) is bitmap bit `n-1`; skip ino 0. Root is ino 1.
-        for n in 1..=self.sb.ninodes {
-            let bit = n - 1;
+        // inode N uses imap bit N; bit 0 is reserved (inode 0 invalid).
+        for n in 1..self.sb.ninodes {
+            let bit = self.ibit(n);
             if bm[bit/8] & (1 << (bit%8)) == 0 {
-                bm[bit/8] |= 1 << (bit%8); // set = used
+                bm[bit/8] |= 1 << (bit%8);
                 if write_bytes_at(self.inode_bitmap_block() * BS as u64, &bm) { return n; }
                 return 0;
             }
@@ -303,11 +311,11 @@ impl Fs {
 
     /// Free inode `n`'s bitmap bit.
     fn free_inode(&self, n: usize) {
-        if n == 0 || n > self.sb.ninodes { return; }
+        if n == 0 || n >= self.sb.ninodes { return; }
         let mut bm = [0u8; BS];
         if !read_bytes(self.inode_bitmap_block() * BS as u64, &mut bm) { return; }
-        let bit = n - 1;
-        bm[bit/8] &= !(1 << (bit%8)); // clear = free
+        let bit = self.ibit(n);
+        bm[bit/8] &= !(1 << (bit%8));
         let _ = write_bytes_at(self.inode_bitmap_block() * BS as u64, &bm);
     }
 
