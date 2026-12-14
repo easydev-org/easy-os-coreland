@@ -45,6 +45,8 @@ const MAX_SVC: usize = manifest::MAX_SERVICES;
 /// VFS loader state: a shared page used as the fs protocol buffer + the loaded
 /// image; and the fs endpoints init must borrow. Set in `_start` before parsing.
 static mut VFS_PAGE: usize = 0;
+/// Cap slot of the shared client<->compositor endpoint (created once, passed to both).
+static mut CLIENT_EP: usize = 0;
 const FS_REQ: u64 = 50;
 const FS_REP: u64 = 51;
 
@@ -119,6 +121,12 @@ pub extern "C" fn _start() -> ! {
         if let Some(va) = e::map_shared(slot) {
             unsafe { VFS_PAGE = va; }
         }
+    }
+
+    // Shared client<->compositor endpoint: create ONE and pass RECV to the
+    // compositor, SEND to the client (capability-native, no global id).
+    if let Some(ep) = e::create_endpoint(0x0f | e::CAP_GRANT) {
+        unsafe { CLIENT_EP = ep; }
     }
 
     // Pass 1: spawn everything, granting caps per need.
@@ -262,10 +270,58 @@ fn wr64p(p: *mut u8, off: usize, v: u64) {
 /// Grant a service the capabilities its `need` mask requests, using the capsule
 /// slots the kernel provided to init.
 fn grant(svc: Service, target: usize) {
+    use manifest::role;
+    // Role-driven capability wiring: each well-known subsystem expects an exact
+    // cap layout (by kind+order). Init mints the shared resources once and hands
+    // each service its slice per its declared role. Generic PAGE/CLOCK needs are
+    // still honoured for role-less services.
     let n = svc.need;
-    // init as resource manager: CREATE a fresh shared page for services that ask
-    // (PAGE) — e.g. a driver's virtqueue page — then grant it with GRANT so the
-    // service can map/use it. This is init allocating resources per the manifest.
+    match svc.role {
+        role::GPU => {
+            // device, queue page (sp#0), fb (region#0), display notif (notif#0 RECV).
+            let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE); // device
+            if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
+            }
+            let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE); // fb
+            let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_RECV);                // disp notif
+            return;
+        }
+        role::INPUT => {
+            // device, qpage/evpage/cfg (sp#0,1,2), ring (sp#3), irq notif (notif#0 RECV),
+            // input notif (notif#1 SEND).
+            let _ = e::cap_copy(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE); // device
+            for _ in 0..3 {
+                if let Some(p) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                    let _ = e::cap_copy(p, target, e::CAP_READ | e::CAP_WRITE);
+                }
+            }
+            let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE); // ring
+            if let Some(irq) = e::create_notification(0x0f | e::CAP_GRANT) {
+                let _ = e::cap_copy(irq, target, e::CAP_RECV);
+            }
+            let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_SEND);                // input notif
+            return;
+        }
+        role::COMPOSITOR => {
+            // fb (region#0), ring (sp#0), input notif (notif#0 RECV),
+            // display notif (notif#1 SEND), client endpoint (RECV).
+            let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE); // fb
+            let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE); // ring
+            let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV);                // input notif
+            let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND);                // disp notif
+            let ep = unsafe { CLIENT_EP };
+            if ep != 0 { let _ = e::cap_copy(ep, target, e::CAP_RECV); }
+            return;
+        }
+        role::CLIENT => {
+            let ep = unsafe { CLIENT_EP };
+            if ep != 0 { let _ = e::cap_copy(ep, target, e::CAP_SEND); }
+            return;
+        }
+        _ => {}
+    }
+    // Generic (role-less) needs.
     if n.has(CapNeed::PAGE) {
         if let Some(slot) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
             let _ = e::cap_copy(slot, target, e::CAP_READ | e::CAP_WRITE);
@@ -274,22 +330,10 @@ fn grant(svc: Service, target: usize) {
     if n.has(CapNeed::CLOCK) {
         let _ = e::cap_copy(SLOT_CLOCK, target, e::CAP_READ);
     }
-    if n.has(CapNeed::FRAMEBUFFER) {
-        let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE);
-    }
-    if n.has(CapNeed::INPUT_EVENT) {
-        let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE);
-    }
-    if n.has(CapNeed::DISPLAY_NOTIF) {
-        let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND); // SEND = signal
-    }
-    if n.has(CapNeed::INPUT_NOTIF) {
-        let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV); // RECV = wait
-    }
-    if n.has(CapNeed::DEVICE_GPU) {
-        let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE);
-    }
-    if n.has(CapNeed::DEVICE_INPUT) {
-        let _ = e::cap_copy(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE);
-    }
+    if n.has(CapNeed::FRAMEBUFFER) { let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE); }
+    if n.has(CapNeed::INPUT_EVENT) { let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE); }
+    if n.has(CapNeed::DISPLAY_NOTIF) { let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND); }
+    if n.has(CapNeed::INPUT_NOTIF) { let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV); }
+    if n.has(CapNeed::DEVICE_GPU) { let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE); }
+    if n.has(CapNeed::DEVICE_INPUT) { let _ = e::cap_copy(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE); }
 }
