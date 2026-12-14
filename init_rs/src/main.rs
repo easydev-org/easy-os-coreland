@@ -53,19 +53,45 @@ const FS_REP: u64 = 51;
 pub extern "C" fn _start() -> ! {
     e::log(0xEF01); // INIT_RS_UP
 
-    // Discover the capsule objects we redistribute, by kind+order (the kernel
-    // grants them in this order). No hard-coded slots.
+    // init is the root task's delegate and RESOURCE MANAGER: it mints the desktop
+    // capsule objects itself (framebuffer region, input ring, notifications, and
+    // device caps by scanning virtio-mmio) — no kernel pre-configuration. The only
+    // things it receives from the boot chain are the manifest region + fs data page.
     let manifest_slot = e::find_cap_nth(e::CAP_REGION, 0).unwrap_or(SLOT_MANIFEST);
-    let fb_slot = e::find_cap_nth(e::CAP_REGION, 1).unwrap_or(SLOT_FB_REGION);
-    let disp_notif_slot = e::find_cap_nth(e::CAP_NOTIFICATION, 0).unwrap_or(SLOT_DISPLAY_NOTIF);
-    let input_notif_slot = e::find_cap_nth(e::CAP_NOTIFICATION, 1).unwrap_or(SLOT_INPUT_NOTIF);
-    let dev_gpu_slot = e::find_cap_nth(e::CAP_DEVICE, 0).unwrap_or(SLOT_DEV_GPU);
-    let dev_input_slot = e::find_cap_nth(e::CAP_DEVICE, 1).unwrap_or(SLOT_DEV_INPUT);
-    let input_ring_slot = e::find_cap_kind(e::CAP_SHAREDPAGE).unwrap_or(SLOT_INPUT_RING);
+
+    // Framebuffer region (1920x1080x4), display + input notifications, input ring.
+    let fb_pages: u64 = (1920u64 * 1080 * 4 + 4095) / 4096;
+    let fb_slot = e::untyped_create(fb_pages)
+        .and_then(|u| e::region_create_from_untyped(u, 0, fb_pages))
+        .unwrap_or(SLOT_FB_REGION);
+    let disp_notif_slot = e::create_notification(0x0f | e::CAP_GRANT).unwrap_or(SLOT_DISPLAY_NOTIF);
+    let input_notif_slot = e::create_notification(0x0f | e::CAP_GRANT).unwrap_or(SLOT_INPUT_NOTIF);
+    let input_ring_slot = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT).unwrap_or(SLOT_INPUT_RING);
+    // Device caps: scan virtio-mmio (dev id 16 = GPU, 18 = input). platform_device
+    // mints a device cap into OUR table with GRANT, so grant() can pass it on.
+    let mut dev_gpu_slot = SLOT_DEV_GPU;
+    let mut dev_input_slot = SLOT_DEV_INPUT;
+    {
+        let mut i = 0u64;
+        while i < 32 {
+            if let Some(dev) = e::platform_device(i) {
+                if let Some(v) = e::device_map(dev) {
+                    let magic = unsafe { core::ptr::read_volatile(v as *const u32) };
+                    if magic == 0x7472_6976 {
+                        let id = unsafe { core::ptr::read_volatile((v + 8) as *const u32) };
+                        if id == 16 && dev_gpu_slot == SLOT_DEV_GPU { dev_gpu_slot = dev; }
+                        else if id == 18 && dev_input_slot == SLOT_DEV_INPUT { dev_input_slot = dev; }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
     unsafe {
         CAP[1] = fb_slot; CAP[2] = input_ring_slot; CAP[3] = disp_notif_slot;
         CAP[4] = input_notif_slot; CAP[5] = dev_gpu_slot; CAP[6] = dev_input_slot;
     }
+
     let base = match e::region_map(manifest_slot) {
         Some(va) => va,
         None => { e::log(0xEFB0); e::exit(1) }
@@ -183,12 +209,23 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     }
     let len = (rep >> 16) as usize;
     let tok = rep & 0xffff;
-    if len == 0 || len > 4096 {
-        return None; // one page; stripped ELFs fit. Larger images need M2 multi-page.
+    if len == 0 || len > 1024 * 1024 {
+        return None;
     }
-    // READ_CHUNK (-11) into page[2048..], copy to dest [off..]. For CHUNK==512 and
-    // off multiple of 512, dest never overlaps the staging area until off==2048,
-    // where a self-copy is harmless.
+    // Destination for the assembled image. Small files fit after the protocol
+    // region of the shared page; larger ones get their own sized region (services
+    // like the compositor are tens of KB and must be loadable in full).
+    const ELF_BASE: usize = 1536; // within the fs page, disjoint from protocol areas
+    let dest_base: usize = if len <= 4096 - ELF_BASE {
+        (base + ELF_BASE) as usize
+    } else {
+        let pages = ((len + 4095) / 4096) as u64;
+        match e::untyped_create(pages).and_then(|u| e::region_create_from_untyped(u, 0, pages)).and_then(|r| e::region_map(r)) {
+            Some(v) => v as usize,
+            None => return None,
+        }
+    };
+    // READ_CHUNK (-11): fs stages each 512B chunk at pg[512..]; copy into dest.
     let mut off = 0usize;
     let mut chunk = 0usize;
     while off < len {
@@ -200,14 +237,9 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
             break;
         }
         let cnt = core::cmp::min(got, len - off);
-        // fs stages this chunk at pg[512..]; copy it to the ELF image area at
-        // pg[ELF_BASE..] so later chunk reads (which reuse pg[0..512]) never clobber
-        // bytes we already stored. ELF_BASE=1536 is disjoint from blk scratch [0..512],
-        // staging [512..1024], path [1024..1056], params [1280..1296].
-        const ELF_BASE: usize = 1536;
         for k in 0..cnt {
             let src = unsafe { *pg.add(512 + k) };
-            unsafe { *pg.add(ELF_BASE + off + k) = src; }
+            unsafe { *(dest_base as *mut u8).add(off + k) = src; }
         }
         off += cnt;
         chunk += 1;
@@ -215,7 +247,7 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     if off != len {
         return None;
     }
-    Some(unsafe { core::slice::from_raw_parts((base + 1536) as *const u8, len) })
+    Some(unsafe { core::slice::from_raw_parts(dest_base as *const u8, len) })
 }
 
 #[inline]
