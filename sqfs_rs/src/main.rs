@@ -29,6 +29,11 @@ const FILE_MAX: usize = 65536;
 const NAME_MAX: usize = 256;
 
 static mut WHOLE: [u8; FILE_MAX] = [0u8; FILE_MAX];
+// Single-file cache: PATH_OPEN decodes the whole file once into WHOLE; READ_CHUNK
+// then serves from it (O(1) per chunk) instead of re-decoding per chunk.
+static mut CACHE_LEN: usize = 0;
+static mut CACHE_PATH: [u8; 128] = [0u8; 128];
+static mut CACHE_PLEN: usize = 0;
 static mut IBUF: [u8; NAME_MAX] = [0u8; NAME_MAX];
 static mut CBUF: [u8; 16384] = [0u8; 16384];
 static mut FBUF: [u8; 16384] = [0u8; 16384];
@@ -43,6 +48,16 @@ const BAD: u64 = 0x7BAD;
 fn drv_read(sector: u64, slot: u64) -> u64 {
     e::send(DRV_REQ, sector * 8 + slot);
     e::recv(DRV_REP)
+}
+
+/// Bulk read `nsec` sectors from `start` into the shared page at [slot*512..],
+/// in ONE IPC to the blk driver. Returns sectors read (0 on error).
+fn drv_bulk_read(start: u64, slot: u64, nsec: u64) -> u64 {
+    let w = 0xBB00_0000_0000_0000u64 | ((start & 0x00FF_FFFF_FFFF) << 24)
+        | ((slot & 0xF) << 16) | (nsec & 0xFFFF);
+    e::send(DRV_REQ, w);
+    let rep = e::recv(DRV_REP);
+    if rep & 0x1 != 0 { 0 } else { rep >> 32 }
 }
 
 static mut PG: usize = 0;
@@ -66,11 +81,22 @@ fn read_bytes(off: u64, dst: &mut [u8]) -> bool {
         let abs = off + done as u64;
         let sec = abs / 512;
         let within = (abs % 512) as usize;
-        if drv_read(sec, 0) != 0 { return false; }
-        let base = pg();
-        let n = core::cmp::min(512 - within, dst.len() - done);
-        for k in 0..n { dst[done + k] = unsafe { *base.add(within + k) }; }
-        done += n;
+        if within == 0 && dst.len() - done >= 512 {
+            let want = dst.len() - done;
+            let nsec = core::cmp::min(want / 512, 8);
+            let got = drv_bulk_read(sec, 0, nsec as u64) as usize;
+            if got == 0 { return false; }
+            let base = pg();
+            let n = core::cmp::min(got * 512, want);
+            for k in 0..n { dst[done + k] = unsafe { *base.add(k) }; }
+            done += n;
+        } else {
+            if drv_read(sec, 0) != 0 { return false; }
+            let base = pg();
+            let n = core::cmp::min(512 - within, dst.len() - done);
+            for k in 0..n { dst[done + k] = unsafe { *base.add(within + k) }; }
+            done += n;
+        }
     }
     true
 }
@@ -311,6 +337,13 @@ pub extern "C" fn _start() -> ! {
                     let isdir = itype == 1 || itype == 8;
                     if isdir { e::send(REP_EP, 1u64 << 63); continue; }
                     let fsz = fs.file_size(&ibuf[..]);
+                    // Cache: decode the whole file once for subsequent READ_CHUNKs.
+                    unsafe {
+                        CACHE_LEN = fs.read_file(&ibuf[..], &mut whole[..]).unwrap_or(0);
+                        let pl = core::cmp::min(path.len(), 127);
+                        CACHE_PATH[..pl].copy_from_slice(&path[..pl]);
+                        CACHE_PLEN = pl;
+                    }
                     e::send(REP_EP, (fsz << 16) | 1);
                 }
                 None => e::send(REP_EP, 0),
@@ -320,9 +353,18 @@ pub extern "C" fn _start() -> ! {
         if req == -11 {
             let chunk = rd64(unsafe { core::slice::from_raw_parts(pg().add(P_CHUNK), 8) }, 0) as usize;
             let path = read_path();
-            let (iref, _t) = match fs.lookup(path) { Some(v) => v, None => { e::send(REP_EP, 0); continue; } };
-            if fs.inode(iref, &mut ibuf[..]).is_none() { e::send(REP_EP, 0); continue; }
-            let n = match fs.read_file(&ibuf[..], &mut whole[..]) { Some(n) => n, None => { e::send(REP_EP, 0); continue; } };
+            // Serve from the cache if it matches the last PATH_OPEN (the common case:
+            // a client opens then reads it sequentially). Else decode (rare).
+            let cached = unsafe {
+                CACHE_PLEN == path.len() && &CACHE_PATH[..CACHE_PLEN] == path
+            };
+            let n = if cached {
+                unsafe { CACHE_LEN }
+            } else {
+                let (iref, _t) = match fs.lookup(path) { Some(v) => v, None => { e::send(REP_EP, 0); continue; } };
+                if fs.inode(iref, &mut ibuf[..]).is_none() { e::send(REP_EP, 0); continue; }
+                fs.read_file(&ibuf[..], &mut whole[..]).unwrap_or(0)
+            };
             let off = chunk * 512;
             if off >= n { e::send(REP_EP, 0); continue; }
             let cnt = core::cmp::min(512, n - off);

@@ -144,7 +144,12 @@ impl Blk {
             core::ptr::write_volatile((req_v + 4) as *mut u32, 0);
             core::ptr::write_volatile((req_v + 8) as *mut u64, sector);
             core::ptr::write_volatile(status_v as *mut u8, 0xff);
-            let d = self.qva as *mut Desc;
+            // Rotate the 3-descriptor chain between two groups (0..2 and 3..5) so
+            // the device never re-reads a descriptor group that a just-completed
+            // request used (a common virtio ring reuse hazard when issuing several
+            // requests back-to-back without an intervening quiesce).
+            let base_desc = (self.last_used as usize % 2) * 3;
+            let d = (self.qva as *mut Desc).add(base_desc);
             d.write(Desc { addr: req_p, len: 16, flags: 1, next: 1 });
             d.add(1).write(Desc {
                 addr: data_p, len: 512,
@@ -155,7 +160,7 @@ impl Blk {
 
             let avail = (self.qva + 128) as *mut u16;
             let idx = avail.add(1).read_volatile();
-            avail.add(2 + (idx % self.qnum) as usize).write_volatile(0);
+            avail.add(2 + (idx % self.qnum) as usize).write_volatile(base_desc as u16);
             fence(Ordering::SeqCst);
             avail.add(1).write_volatile(idx.wrapping_add(1));
             fence(Ordering::SeqCst);
@@ -211,6 +216,36 @@ pub extern "C" fn _start() -> ! {
         let w = e::recv(REQ_EP);
         if w == u64::MAX {
             break;
+        }
+        // Bulk read: word has the top byte 0xBB. Layout (below the top byte, which
+        // is 0xBB in bits 56..63):
+        //   bits  0..15 = number of sectors n
+        //   bits 16..19 = start slot s (dest page offset = s*512; s + n <= 8)
+        //   bits 24..63 = starting sector
+        // Reads n consecutive sectors into the data page at [s*512 .. (s+n)*512]
+        // with ONE IPC round-trip to the client. The driver still issues n virtqueue
+        // requests internally (MMIO/DMA in-process), but that is NOT cross-process
+        // IPC — so the fs/client pay one round-trip for the whole run.
+        const BULK_TAG: u64 = 0xBB00_0000_0000_0000;
+        if (w & 0xFF00_0000_0000_0000) == BULK_TAG {
+            let nsec = (w & 0xFFFF) as u64;
+            let slot = ((w >> 16) & 0xF) as u64;
+            let start = (w >> 24) & 0x00FF_FFFF_FFFF;
+            if nsec == 0 || slot + nsec > 8 {
+                e::send(REP_EP, u64::MAX);
+                continue;
+            }
+            let mut rc: i32 = 0;
+            let mut i = 0u64;
+            while i < nsec {
+                let off = ((slot + i) as usize) * 512;
+                rc = blk.request(start + i, false, dva + off, dphys + off as u64);
+                if rc != 0 { break; }
+                i += 1;
+            }
+            let got = if rc == 0 { nsec } else { i };
+            e::send(REP_EP, (got << 32) | ((rc as u64) & 0x1));
+            continue;
         }
         let (write, code) = if (w as i64) < 0 { (true, (-(w as i64) - 2) as u64) } else { (false, w) };
         let sector = code / 8;

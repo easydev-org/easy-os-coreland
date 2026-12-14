@@ -119,6 +119,18 @@ fn drv_write(sector: u64, slot: u64) -> u64 {
     e::recv(DRV_REP)
 }
 
+/// Bulk read `nsec` consecutive sectors starting at `start` into the shared data
+/// page at [slot*512 .. (slot+nsec)*512], in ONE IPC round-trip to the blk driver
+/// (which issues the per-sector virtqueue requests in-process). Returns sectors
+/// read, or 0 on error. Encoding (see virtio_blk_rs): top byte 0xBB.
+fn drv_bulk_read(start: u64, slot: u64, nsec: u64) -> u64 {
+    let w = 0xBB00_0000_0000_0000u64 | ((start & 0x00FF_FFFF_FFFF) << 24)
+        | ((slot & 0xF) << 16) | (nsec & 0xFFFF);
+    e::send(DRV_REQ, w);
+    let rep = e::recv(DRV_REP);
+    if rep & 0x1 != 0 { 0 } else { rep >> 32 }
+}
+
 /// One past the last data sector used by any file entry (dirs use none).
 fn high_water(count: usize, ents: &[Entry; MAX_FILES]) -> u64 {
     let mut hi = 1u64;
@@ -294,6 +306,10 @@ pub extern "C" fn _start() -> ! {
                 // that silently truncated any file > 32 KiB at the VFS layer.
                 let sz = e.size();
                 let dirmark = if e.is_dir() { DIR_BIT } else { 0 };
+                e::log(0x7E01 | ((tok as u64 & 0xff) << 16));
+                e::log(0x7E02 | ((sz & 0xffff) << 16));
+                e::log(0x7E03 | (((sz >> 16) & 0xffff) << 16));
+                e::log(0x7E04 | ((e.length & 0xffff) << 16));
                 e::send(REP_EP, (sz << 16) | (tok as u64 & 0xffff) | dirmark);
             }
             continue;
@@ -394,6 +410,13 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         if req == -11 {
+            // READ_CHUNK: `chunk` is a 512-byte chunk index (off = chunk*CHUNK).
+            // Return as many bytes as fit in the data region [P_DATA..4096) per
+            // call — up to READ_MAX (~3.5 KiB) = several sectors — instead of one
+            // 512B sector. This cuts large-file reads (e.g. a 17 MB guest kernel)
+            // from ~34k blocking round-trips to ~5k. Backward compatible on the
+            // wire (reply is just "n bytes at page[P_DATA..]"); a sequential client
+            // advances its chunk index by ceil(n/512).
             let tok = rd64(unsafe { pg.add(P_TOKEN) }) as usize;
             let chunk = rd64(unsafe { pg.add(P_CHUNK) }) as usize;
             if tok == 0 || tok > count { e::send(REP_EP, 0); continue; }
@@ -401,16 +424,19 @@ pub extern "C" fn _start() -> ! {
             let off = chunk * CHUNK;
             let len = ent.size() as usize;
             if off >= len { e::send(REP_EP, 0); continue; }
-            let n = core::cmp::min(CHUNK, len - off);
-            let sector = ent.data_sector + (off / 512) as u64;
-            let within = off % 512;
-            if drv_read(sector, 0) != 0 { e::send(REP_EP, 0); continue; }
-            if within == 0 {
-                for k in 0..n { unsafe { *pg.add(P_DATA + k) = *pg.add(k); } }
-            } else {
-                for k in 0..n { unsafe { *pg.add(P_DATA + k) = *pg.add((within + k) % 512); } }
-            }
-            e::send(REP_EP, n as u64);
+            // Data region is page[P_DATA=512 .. 4096) = 3584 B = 7 sectors. Read the
+            // whole run into it with a SINGLE bulk IPC to the blk driver (which does
+            // the per-sector virtqueue requests in-process). This drops the blk IPC
+            // count from O(bytes/512) to O(bytes/3584).
+            const SLOT0: usize = P_DATA / 512; // = 1
+            let avail = 4096 - P_DATA; // 3584
+            let n = core::cmp::min(avail, len - off);
+            let nsec = (n + 511) / 512;
+            let start = ent.data_sector + (off / 512) as u64;
+            let got = drv_bulk_read(start, SLOT0 as u64, nsec as u64) as usize;
+            if got == 0 { e::send(REP_EP, 0); continue; }
+            let bytes = core::cmp::min(n, got * 512);
+            e::send(REP_EP, bytes as u64);
             continue;
         }
         if req == -2 {

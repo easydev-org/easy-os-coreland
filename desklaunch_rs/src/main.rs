@@ -183,7 +183,7 @@ fn load(fpg: *mut u8, path: &[u8]) -> Option<&'static [u8]> {
         if got == 0 { break; }
         let cnt = core::cmp::min(got, len - off);
         for k in 0..cnt { let b = unsafe { *fpg.add(FS_P_DATA + k) }; unsafe { *fpg.add(ELF_BASE + off + k) = b; } }
-        off += cnt; chunk += 1;
+        off += cnt; chunk += (cnt + 511) / 512;
     }
     if off != len { return None; }
     Some(unsafe { core::slice::from_raw_parts(fpg.add(ELF_BASE), len) })

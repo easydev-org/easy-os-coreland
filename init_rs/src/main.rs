@@ -528,7 +528,7 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
             unsafe { *(dest_base as *mut u8).add(off + k) = src; }
         }
         off += cnt;
-        chunk += 1;
+        chunk += (cnt + 511) / 512; // server may return several sectors/call
     }
     if off != len {
         return None;
