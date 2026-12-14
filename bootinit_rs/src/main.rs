@@ -37,70 +37,43 @@ fn hex8(d: &[u8], o: usize) -> Option<usize> {
     }
     Some(v)
 }
-/// easyfs v3 geometry (see easyfs_rs / mkfs.py): magic@0, count@8, then 64-byte
-/// entries { name[48], data_sector@48, length@56 (bit63=dir) }. data_sector is
-/// relative to the archive start. The boot initramfs is an easyfs image.
-const FS_NAME: usize = 48;
-const FS_DSEC: usize = 48;
-const FS_LEN: usize = 56;
-const FS_ENTRY: usize = 64;
-const FS_TABLE: usize = 16;
-const FS_DIR: u64 = 1 << 63;
+/// CPIO (newc) record walker for the boot archive. The kernel hands us a region
+/// laid out as [u64 module_size][archive bytes]; the archive is a standard CPIO
+/// initramfs (same as Linux/seL4). We walk records to extract files — no
+/// filesystem, no on-disk tables.
+const MAGIC_NEWC: &[u8; 6] = b"070701";
 
-/// Compute the real byte length of the boot archive from its easyfs v3 file
-/// table, instead of guessing a fixed size.
-///
-/// The kernel maps the WHOLE archive region but does not hand root-task the
-/// length, so the old code hard-coded ARCH_LEN = 1 MiB. Any file whose data
-/// lies past 1 MiB (e.g. /guest/* images, or /etc/manifest written LAST by
-/// mkfs.py) was then invisible: fs_find's `doff+dlen > d.len()` guard rejected
-/// it and init never spawned.
-fn arch_len_from_table(base: usize) -> usize {
-    let p = base as *const u8;
-    let magic = unsafe { core::slice::from_raw_parts(p, 8) };
-    if magic != b"EASYFS03" { return 1024 * 1024; } // not easyfs: keep 1 MiB default
-    let count = rd64(p, 8) as usize;
-    let n = if count > 64 { 64 } else { count };
-    let table_end = FS_TABLE + n * FS_ENTRY;
-    let mut max_end = table_end;
-    let mut i = 0usize;
-    while i < n {
-        let off = FS_TABLE + i * FS_ENTRY;
-        let dsec = rd64(p, off + FS_DSEC);
-        let flen = rd64(p, off + FS_LEN);
-        if flen & FS_DIR == 0 {
-            let dlen = (flen & !FS_DIR) as usize;
-            let end = (dsec as usize) * 512 + dlen;
-            if end > max_end { max_end = end; }
-        }
-        i += 1;
-    }
-    (max_end + 511) & !511  // round up to a sector
-}
+fn strip_slash(b: &[u8]) -> &[u8] { if !b.is_empty() && b[0] == b'/' { &b[1..] } else { b } }
+fn align4b(n: usize) -> usize { (n + 3) & !3 }
 
-/// Find a regular file by exact path in the mapped easyfs archive.
 fn fs_find(want: &[u8]) -> Option<(*const u8, usize)> {
     let d = arch();
-    if d.len() < 512 || &d[0..8] != b"EASYFS03" { return None; }
-    let count = r64(d.as_ptr(), 8) as usize;
-    let mut i = 0usize;
-    while i < count {
-        let off = FS_TABLE + i * FS_ENTRY;
-        if off + FS_ENTRY > d.len() { return None; }
-        let mut nl = 0usize;
-        while nl < FS_NAME && d[off + nl] != 0 { nl += 1; }
-        if nl == want.len() && &d[off..off + nl] == want {
-            let dsec = r64(d.as_ptr(), off + FS_DSEC);
-            let flen = r64(d.as_ptr(), off + FS_LEN);
-            if flen & FS_DIR != 0 { return None; }
-            let dlen = (flen & !FS_DIR) as usize;
-            let doff = (dsec as usize) * 512;
-            if doff + dlen > d.len() { return None; }
-            return Some((unsafe { d.as_ptr().add(doff) }, dlen));
+    if d.len() < 110 || &d[0..6] != MAGIC_NEWC { return None; }
+    let p = d.as_ptr();
+    let mut off = 0usize;
+    loop {
+        if off + 110 > d.len() { return None; }
+        let h = unsafe { core::slice::from_raw_parts(p.add(off), 6) };
+        if h != MAGIC_NEWC { return None; }
+        let filesize = hex8(d, off + 54)?;
+        let namesize = hex8(d, off + 94)?;
+        let name_off = off + 110;
+        if name_off + namesize > d.len() { return None; }
+        let raw = unsafe { core::slice::from_raw_parts(p.add(name_off), namesize) };
+        let mut nl = raw.len();
+        while nl > 0 && raw[nl - 1] == 0 { nl -= 1; }
+        let name = &raw[..nl];
+        let data_off = align4b(name_off + namesize);
+        // Match exactly, or ignoring one leading '/' on either side (so "init"
+        // matches "/init" — /init entries are stored with a leading slash).
+        let eq = name == want || strip_slash(name) == strip_slash(want);
+        if eq {
+            if data_off + filesize > d.len() { return None; }
+            return Some((unsafe { p.add(data_off) }, filesize));
         }
-        i += 1;
+        if name == b"TRAILER!!!" { return None; }
+        off = align4b(data_off + filesize);
     }
-    None
 }
 
 #[inline]
@@ -187,7 +160,9 @@ pub extern "C" fn _start() -> ! {
     // 1) Map the boot archive region (granted by the kernel as the first region).
     let rslot = match e::find_region() { Some(s) => s, None => { e::log(0xB0E1); e::exit(1) } };
     let va = match e::region_map(rslot) { Some(v) => v, None => { e::log(0xB0E2); e::exit(1) } };
-    unsafe { ARCH_BASE = va; ARCH_LEN = arch_len_from_table(va); }
+    // Kernel lays the region out as [u64 module_size][archive bytes].
+    let size = r64(va as *const u8, 0) as usize;
+    unsafe { ARCH_BASE = va + 8; ARCH_LEN = size; }
 
     // 2) Bootstrap: block driver + filesystem server (needed before any VFS).
     let mut fs_dpage: Option<usize> = None;
@@ -201,7 +176,7 @@ pub extern "C" fn _start() -> ! {
                 let _ = e::cap_copy(d, t, e::CAP_READ | e::CAP_WRITE);
                 grant_ep(t, 60, e::CAP_RECV);
                 grant_ep(t, 61, e::CAP_SEND);
-                if let Some(fs_img) = load(b"bin/fs").or_else(|| load(b"/bin/fs")) {
+                if let Some(fs_img) = load(b"bin/sqfs").or_else(|| load(b"/bin/sqfs")) {
                     if let Some(ft) = e::spawn(fs_img) {
                         let _ = e::cap_copy(d, ft, e::CAP_READ | e::CAP_WRITE);
                         grant_ep(ft, 50, e::CAP_RECV);
