@@ -81,22 +81,11 @@ fn read_bytes(off: u64, dst: &mut [u8]) -> bool {
         let abs = off + done as u64;
         let sec = abs / 512;
         let within = (abs % 512) as usize;
-        if within == 0 && dst.len() - done >= 512 {
-            let want = dst.len() - done;
-            let nsec = core::cmp::min(want / 512, 8);
-            let got = drv_bulk_read(sec, 0, nsec as u64) as usize;
-            if got == 0 { return false; }
-            let base = pg();
-            let n = core::cmp::min(got * 512, want);
-            for k in 0..n { dst[done + k] = unsafe { *base.add(k) }; }
-            done += n;
-        } else {
-            if drv_read(sec, 0) != 0 { return false; }
-            let base = pg();
-            let n = core::cmp::min(512 - within, dst.len() - done);
-            for k in 0..n { dst[done + k] = unsafe { *base.add(within + k) }; }
-            done += n;
-        }
+        if drv_read(sec, 0) != 0 { return false; }
+        let base = pg();
+        let n = core::cmp::min(512 - within, dst.len() - done);
+        for k in 0..n { dst[done + k] = unsafe { *base.add(within + k) }; }
+        done += n;
     }
     true
 }

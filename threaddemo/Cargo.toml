@@ -1,0 +1,12 @@
+[package]
+name = "threaddemo"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "threaddemo"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+

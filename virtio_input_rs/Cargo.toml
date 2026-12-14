@@ -1,0 +1,12 @@
+[package]
+name = "virtio_input_rs"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "virtio_input_rs"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+

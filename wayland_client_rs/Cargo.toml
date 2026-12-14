@@ -1,0 +1,13 @@
+[package]
+name = "wayland_client_rs"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "wayland_client_rs"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+    wayland = { path = "../../../../wayland" }
+

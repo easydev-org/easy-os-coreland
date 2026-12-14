@@ -1,0 +1,13 @@
+[package]
+name = "sqfs_rs"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "sqfs_rs"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+    miniz_oxide = { version = "0.8", default-features = false }
+

@@ -1,0 +1,2 @@
+# smoltcp (vendored in userland build/netlib)
+extern smoltcp

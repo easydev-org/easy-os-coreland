@@ -1,0 +1,1 @@
+/root/easy-os-userland/build/deps/easy-os-servers/target/x86_64-unknown-none/release/m3argv_rs: /root/easy-os-userland/build/deps/easy-os-libeasyrt/src/lib.rs /root/easy-os-userland/build/deps/easy-os-servers/m3argv_rs/src/main.rs

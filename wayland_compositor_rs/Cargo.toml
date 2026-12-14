@@ -1,0 +1,13 @@
+[package]
+name = "wayland_compositor_rs"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "wayland_compositor_rs"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+    wayland = { path = "../../../../wayland" }
+

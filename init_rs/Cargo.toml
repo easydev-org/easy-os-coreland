@@ -1,0 +1,13 @@
+[package]
+name = "init_rs"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "init_rs"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+    manifest = { path = "../../../../manifest" }
+

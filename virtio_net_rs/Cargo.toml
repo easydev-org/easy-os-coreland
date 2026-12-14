@@ -1,0 +1,12 @@
+[package]
+name = "virtio_net_rs"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "virtio_net_rs"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+

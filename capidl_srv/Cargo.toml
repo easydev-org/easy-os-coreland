@@ -1,0 +1,12 @@
+[package]
+name = "capidl_srv"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "capidl_srv"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+

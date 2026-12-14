@@ -1,0 +1,1 @@
+/root/easy-os-userland/build/deps/easy-os-servers/target/x86_64-unknown-none/release/minixfs_rs: /root/easy-os-userland/build/deps/easy-os-libeasyrt/src/lib.rs /root/easy-os-userland/build/deps/easy-os-servers/minixfs_rs/src/main.rs

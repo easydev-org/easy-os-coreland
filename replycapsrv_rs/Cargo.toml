@@ -1,0 +1,12 @@
+[package]
+name = "replycapsrv_rs"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "replycapsrv_rs"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+

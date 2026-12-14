@@ -1,0 +1,1 @@
+/root/easy-os-userland/build/deps/easy-os-servers/target/x86_64-unknown-none/release/capidl_srv: /root/easy-os-userland/build/deps/easy-os-libeasyrt/src/lib.rs /root/easy-os-userland/build/deps/easy-os-servers/capidl_srv/src/../../build/capd_rpc.rs /root/easy-os-userland/build/deps/easy-os-servers/capidl_srv/src/main.rs

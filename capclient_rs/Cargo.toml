@@ -1,0 +1,12 @@
+[package]
+name = "capclient_rs"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "capclient_rs"
+path = "src/main.rs"
+
+[dependencies]
+    libeasyrt = { path = "../../easy-os-libeasyrt" }
+
