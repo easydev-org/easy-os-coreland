@@ -39,6 +39,8 @@ while m<len(src):
         if depth==0: break
     m+=1
 impl_fs=src[k:m+1]
+# server .bss scratch the extracted impl references (WHOLE/DIRSCRATCH)
+stat_scratch="\n".join(l for l in src.splitlines() if l.startswith("static mut WHOLE") or l.startswith("static mut DIRSCRATCH") or l.startswith("static mut FS_STATIC") or l.startswith("static mut LAST_ALLOC") or l.startswith("static mut CACHE_LEN") or l.startswith("static mut CACHE_VALID"))+"\n"
 splitpath = grab("struct SplitPath<'a>", "fn read_path")
 harness = r'''
 use std::fs::File;
@@ -52,7 +54,7 @@ fn write_bytes_at(off:u64,src:&[u8])->bool{ IMG.with(|c|{let b=c.borrow();let f=
 fn main(){
     let path=std::env::args().nth(1).expect("image");
     img_open(&path);
-    let fs=Fs::load().expect("load");
+    let mut fs=Fs { sb: Sb { ninodes:0,nzones:0,imap_blk:0,zmap_blk:0,firstdata:0,inode_tbl_blk:0 } }; assert!(Fs::load_into(&mut fs),"load");
     // 1) regular file, 5000 B (direct + single-indirect).
     let foo = fs.alloc_inode(); assert!(foo != 0, "alloc_inode");
     let mut ib = [0u8; INO_SIZE]; wr16(&mut ib, 0, 0o100644); ib[13] = 1;
@@ -89,7 +91,7 @@ fn main(){
     println!("minixfs harness: write/mkdir/unlink OK");
 }
 '''
-out="#![allow(dead_code,unused_variables,unused_mut)]\n"+consts+helpers+struct_sb+impl_fs+"\n"+splitpath+"\n"+harness
+out="#![allow(dead_code,unused_variables,unused_mut)]\nmod e { pub fn log(_v: u64) {} }\n"+consts+helpers+struct_sb+stat_scratch+impl_fs+"\n"+splitpath+"\n"+harness
 open(sys.argv[2],"w").write(out)
 PY
 

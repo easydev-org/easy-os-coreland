@@ -84,6 +84,10 @@ fn ensure_load_arena() -> bool {
 static mut CLIENT_EP: isize = -1; // -1 = not created (slot 0 is valid!)
 static mut NET_REQ: isize = -1; // TCP-terminal request endpoint (client SEND -> netstack RECV)
 static mut NET_REP: isize = -1; // TCP-terminal reply endpoint (netstack SEND -> client RECV)
+// VMM role resources (created once at init startup, delegated in grant()):
+// region#0 = guest RAM (256 MiB, scatter-friendly), region#1 = disk (64 MiB).
+static mut VMM_GUEST_REGION: isize = -1;
+static mut VMM_DISK_REGION: isize = -1;
 const FS_REQ: u64 = 50;
 const FS_REP: u64 = 51;
 
@@ -115,6 +119,20 @@ pub extern "C" fn _start() -> ! {
     let fb_slot = e::untyped_create(fb_pages)
         .and_then(|u| e::region_create_from_untyped(u, 0, fb_pages))
         .unwrap_or(SLOT_FB_REGION);
+    // VMM role: mint the guest-RAM and disk regions once (scatter regions so a
+    // fragmented host can still back 256 MiB / 64 MiB). grant() delegates them.
+    {
+        let guest_pages: u64 = 256 * 1024 * 1024 / 4096;
+        if let Some(r) = e::region_create_scatter(guest_pages) {
+            // SAFETY: single-task statics, set once at startup.
+            unsafe { VMM_GUEST_REGION = r as isize; }
+        }
+        let disk_pages: u64 = 64 * 1024 * 1024 / 4096;
+        if let Some(r) = e::region_create_scatter(disk_pages) {
+            // SAFETY: single-task statics, set once at startup.
+            unsafe { VMM_DISK_REGION = r as isize; }
+        }
+    }
     let disp_notif_slot = e::create_notification(0x0f | e::CAP_GRANT).unwrap_or(SLOT_DISPLAY_NOTIF);
     let input_notif_slot = e::create_notification(0x0f | e::CAP_GRANT).unwrap_or(SLOT_INPUT_NOTIF);
     let input_ring_slot = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT).unwrap_or(SLOT_INPUT_RING);
@@ -473,6 +491,24 @@ fn grant_role(role: u32, target: usize) {
             let ep = unsafe { CLIENT_EP };
             if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
         }
+        role::VMM => {
+            // Guest RAM (region#0) + disk (region#1), then the fs channel so the
+            // VMM can self-load /guest/* from the rootfs (route-B). #13.
+            // SAFETY: single-task statics read here; caps carry GRANT.
+            let g = unsafe { VMM_GUEST_REGION };
+            if g >= 0 { let _ = e::cap_copy(g as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
+            let d = unsafe { VMM_DISK_REGION };
+            if d >= 0 { let _ = e::cap_copy(d as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
+            let fs_slot = unsafe { FS_PAGE_SLOT };
+            if fs_slot >= 0 { let _ = e::cap_copy(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE); }
+            if let Some(se) = e::cap_find(e::CAP_ENDPOINT, FS_REQ) {
+                let _ = e::cap_copy(se as usize, target, e::CAP_SEND | e::CAP_GRANT);
+            }
+            if let Some(re) = e::cap_find(e::CAP_ENDPOINT, FS_REP) {
+                let _ = e::cap_copy(re as usize, target, e::CAP_RECV | e::CAP_GRANT);
+            }
+            return;
+        }
         role::NET => {
             // SAFETY: single-threaded no_std static or kernel-mapped memory access.
             let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE);
@@ -603,6 +639,44 @@ fn grant(svc: Service, target: usize) {
             unsafe {
                 if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_SEND); }
                 if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_RECV); }
+            }
+            return;
+        }
+        role::FETCH => {
+            // Network-to-disk fetcher: net terminal + writable fs, in one task.
+            // Order matters for the client's find_endpoint_nth: grant the NET
+            // endpoints (0,1) first, then the FS endpoints (2,3).
+            // SAFETY: single-threaded statics; net SEND req / RECV rep.
+            unsafe {
+                if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_SEND); }
+                if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_RECV); }
+            }
+            // FS control page (init captured bootinit's SharedPage#0) + endpoints.
+            let fs_slot = unsafe { FS_PAGE_SLOT };
+            if fs_slot >= 0 { let _ = e::cap_copy(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE); }
+            if let Some(se) = e::cap_find(e::CAP_ENDPOINT, FS_REQ) {
+                let _ = e::cap_copy(se as usize, target, e::CAP_SEND);
+            }
+            if let Some(re) = e::cap_find(e::CAP_ENDPOINT, FS_REP) {
+                let _ = e::cap_copy(re as usize, target, e::CAP_RECV);
+            }
+            return;
+        }
+        role::VMM => {
+            // Guest RAM (region#0) + disk (region#1), then the fs channel so the
+            // VMM can self-load /guest/* from the rootfs (route-B). #13.
+            // SAFETY: single-task statics read here; caps carry GRANT.
+            let g = unsafe { VMM_GUEST_REGION };
+            if g >= 0 { let _ = e::cap_copy(g as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
+            let d = unsafe { VMM_DISK_REGION };
+            if d >= 0 { let _ = e::cap_copy(d as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
+            let fs_slot = unsafe { FS_PAGE_SLOT };
+            if fs_slot >= 0 { let _ = e::cap_copy(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE); }
+            if let Some(se) = e::cap_find(e::CAP_ENDPOINT, FS_REQ) {
+                let _ = e::cap_copy(se as usize, target, e::CAP_SEND | e::CAP_GRANT);
+            }
+            if let Some(re) = e::cap_find(e::CAP_ENDPOINT, FS_REP) {
+                let _ = e::cap_copy(re as usize, target, e::CAP_RECV | e::CAP_GRANT);
             }
             return;
         }

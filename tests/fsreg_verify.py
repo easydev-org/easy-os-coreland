@@ -2,7 +2,7 @@ import re, sys
 d=open("/tmp/fsreg.log","rb").read().decode("latin1")
 vals=[int(m.group(1)) for m in re.finditer(r"rdi=(\d+)",d)]
 def g(t): return [v for v in vals if (v&0xffff)==t]
-files=["small.txt","frag.txt","direct7k.bin","multi.bin","big1m.bin","huge.bin"]
+files=["small.txt","frag.txt","direct7k.bin","multi.bin","big1m.bin","huge.bin","sparse.bin"]
 host={}
 for f in files:
     b=open("/tmp/fsreg/root/"+f,"rb").read()

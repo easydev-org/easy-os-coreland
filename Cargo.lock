@@ -198,7 +198,7 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=77e2d07fceb51ec52911995fa172beec11f73dcc#77e2d07fceb51ec52911995fa172beec11f73dcc"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=24d632e7e28a4bd3b19c8640ed3414970cca45e8#24d632e7e28a4bd3b19c8640ed3414970cca45e8"
 
 [[package]]
 name = "m2test_rs"
@@ -223,7 +223,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=a832309b714de802879c8ccedc2783ea5e544797#a832309b714de802879c8ccedc2783ea5e544797"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=f7752960cc68fd8ff978962799a9faaa4777fe59#f7752960cc68fd8ff978962799a9faaa4777fe59"
 
 [[package]]
 name = "mcsrun_rs"
@@ -333,6 +333,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simplefetch"
+version = "0.1.0"
+dependencies = [
+ "libeasyrt",
+]
+
+[[package]]
 name = "smoltcp"
 version = "0.11.0"
 source = "git+https://github.com/smoltcp-rs/smoltcp.git?tag=v0.11.0#ce420118efff83b47767389500ef1562f5074b55"
@@ -375,7 +382,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stdcompat"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-stdcompat.git?rev=4925faf272821d0725e0d7ef1cce61d65bea4b3a#4925faf272821d0725e0d7ef1cce61d65bea4b3a"
+source = "git+https://github.com/easydev-org/easy-os-stdcompat.git?rev=d2249245d92d3c2a955a2e47a69d872f5258acec#d2249245d92d3c2a955a2e47a69d872f5258acec"
 dependencies = [
  "libeasyrt",
 ]
@@ -481,7 +488,7 @@ dependencies = [
 [[package]]
 name = "wayland"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=a832309b714de802879c8ccedc2783ea5e544797#a832309b714de802879c8ccedc2783ea5e544797"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=f7752960cc68fd8ff978962799a9faaa4777fe59#f7752960cc68fd8ff978962799a9faaa4777fe59"
 
 [[package]]
 name = "wayland_client_rs"

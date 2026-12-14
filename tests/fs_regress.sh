@@ -15,8 +15,16 @@ open("direct7k.bin","wb").write(bytes((i*7+3)&0xff for i in range(7168)))
 open("multi.bin","wb").write(bytes((i*11+7)&0xff for i in range(65536)))
 open("big1m.bin","wb").write(bytes((i*3+9)&0xff for i in range(1048576)))
 open("huge.bin","wb").write(bytes((i*13+2)&0xff for i in range(4000000)))
+# sparse file with holes -> mksquashfs stores it as an EXTENDED (type 9) inode.
+# Reading it exercises sqfs extended-inode file_size(@16) + read_range type-9 (#14).
+import os
+sv=bytearray(300000)
+for i in range(0,3000): sv[i]=(i*17+9)&0xff          # head block
+for i in range(100000,103000): sv[i]=(i*17+9)&0xff   # middle block
+for i in range(297000,300000): sv[i]=(i*17+9)&0xff   # tail block
+open("sparse.bin","wb").write(bytes(sv))
 PY
-mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 4096 >/dev/null 2>&1
+mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
 for s in bootinit_rs sqfs_rs virtio_blk_rs switchctl_rs; do strip -s -o "/tmp/f_$s.elf" "$U/$s.elf" 2>/dev/null || true; done
 strip -s -o /tmp/f_fsver.elf "$U/fsver.elf"
 python3 /root/easy-os-userland/tools/mkmanifest.py /tmp/manifest.bin "name=x,path=/bin/none,need=0,persist=0,role=0" >/dev/null 2>&1 || true

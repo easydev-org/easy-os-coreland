@@ -15,6 +15,12 @@ W=/tmp/minixreg
 rm -rf "$W"; mkdir -p "$W"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
+# Keep the bootstrap elfs in build/ in sync with the freshly-built target/
+# (otherwise a stale driver - e.g. blk without bulk-write - runs in-guest).
+TGT="$S/target/x86_64-unknown-none/release"
+for b in bootinit_rs virtio_blk_rs init_rs switchctl_rs minixfs_rs netstack_rs simplefetch; do
+  if [ -x "$TGT/$b" ]; then cp -f "$TGT/$b" "$U/$b.elf"; fi
+done
 command -v mkfs.minix >/dev/null || { echo "SKIP: mkfs.minix not installed"; exit 0; }
 
 # 1) Populate harness (extracts the real Fs impl from the server source).
@@ -34,6 +40,8 @@ while m<len(src):
         if depth==0: break
     m+=1
 impl_fs=src[k:m+1]
+# server .bss scratch the extracted impl references (WHOLE/DIRSCRATCH)
+stat_scratch="\n".join(l for l in src.splitlines() if l.startswith("static mut WHOLE") or l.startswith("static mut DIRSCRATCH") or l.startswith("static mut FS_STATIC") or l.startswith("static mut LAST_ALLOC") or l.startswith("static mut CACHE_LEN") or l.startswith("static mut CACHE_VALID"))+"\n"
 splitpath = grab("struct SplitPath<'a>", "fn read_path")
 harness = r'''
 use std::fs::File;
@@ -52,7 +60,7 @@ fn mkfile(fs:&Fs, name:&[u8], data:&[u8]) {
 fn main(){
     let path=std::env::args().nth(1).expect("image");
     img_open(&path);
-    let fs=Fs::load().expect("load");
+    let mut fs=Fs { sb: Sb { ninodes:0,nzones:0,imap_blk:0,zmap_blk:0,firstdata:0,inode_tbl_blk:0 } }; assert!(Fs::load_into(&mut fs),"load");
     mkfile(&fs,b"small",b"hello\n");
     let mut v=vec![0u8;3000];    for i in 0..v.len(){v[i]=(i*5+1) as u8;}  mkfile(&fs,b"frag",&v);
     let mut v=vec![0u8;7168];    for i in 0..v.len(){v[i]=(i*7+3) as u8;}  mkfile(&fs,b"direct7k",&v);
@@ -61,7 +69,7 @@ fn main(){
     println!("populated image");
 }
 '''
-out="#![allow(dead_code,unused_variables,unused_mut)]\n"+consts+helpers+struct_sb+impl_fs+"\n"+splitpath+"\n"+harness
+out="#![allow(dead_code,unused_variables,unused_mut)]\nmod e { pub fn log(_v: u64) {} }\n"+consts+helpers+struct_sb+stat_scratch+impl_fs+"\n"+splitpath+"\n"+harness
 open(sys.argv[2],"w").write(out)
 PY
 rustc -O -o "$W/populate" "$W/populate.rs" 2>"$W/populate.log" || { echo "FAIL: populate compile"; cat "$W/populate.log"; exit 1; }

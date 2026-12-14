@@ -2,6 +2,7 @@
 exclude = ["easyemu_vmm_rs"]
 resolver = "2"
 members = [
+    "simplefetch",
     "minixver",
     "tcpver",
     "fsver",
@@ -67,9 +68,9 @@ opt-level = 2
 [workspace.dependencies]
 # All shared crates are pinned by git so the workspace builds from any checkout
 # (no requirement that sibling repos be checked out at particular relative paths).
-libeasyrt = { git = "https://github.com/easydev-org/easy-os-libeasyrt.git", rev = "77e2d07fceb51ec52911995fa172beec11f73dcc" }
-stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", rev = "4925faf272821d0725e0d7ef1cce61d65bea4b3a" }
-manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "a832309b714de802879c8ccedc2783ea5e544797" }
-wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "a832309b714de802879c8ccedc2783ea5e544797" }
+libeasyrt = { git = "https://github.com/easydev-org/easy-os-libeasyrt.git", rev = "24d632e7e28a4bd3b19c8640ed3414970cca45e8" }
+stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", rev = "d2249245d92d3c2a955a2e47a69d872f5258acec" }
+manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "f7752960cc68fd8ff978962799a9faaa4777fe59" }
+wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "f7752960cc68fd8ff978962799a9faaa4777fe59" }
 smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
 miniz_oxide = { git = "https://github.com/Frommi/miniz_oxide.git", tag = "0.8.9", default-features = false, package = "miniz_oxide" }

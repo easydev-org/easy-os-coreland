@@ -47,10 +47,28 @@ const MAX_INODES: usize = 256;
 const UP: u64 = 0x7F01;
 const BAD: u64 = 0x7FAD;
 
+// Single-sector block I/O (legacy; kept for any small one-off access).
+#[allow(dead_code)]
 fn drv_read(sector: u64, slot: u64) -> u64 { e::send(DRV_REQ, sector * 8 + slot); e::recv(DRV_REP) }
+#[allow(dead_code)]
 fn drv_write(sector: u64, slot: u64) -> u64 {
     e::send(DRV_REQ, (-(((sector * 8 + slot) as i64) + 2)) as u64);
     e::recv(DRV_REP)
+}
+
+// Bulk block I/O: move up to 8 sectors (4 KiB, one data page) per IPC round-trip.
+// BULK_RD / BULK_WR tags mirror the driver's 0xBB / 0xAA word layouts:
+//   bits 0..15 = nsec, 16..19 = slot, 24..55 = start sector.
+const BULK_RD: u64 = 0xBB00_0000_0000_0000;
+const BULK_WR: u64 = 0xAA00_0000_0000_0000;
+fn bulk(sector: u64, nsec: u64, slot: u64, write: bool) -> bool {
+    let tag = if write { BULK_WR } else { BULK_RD };
+    let w = tag | (nsec & 0xFFFF) | ((slot & 0xF) << 16) | (((sector & 0xFFFF_FFFF)) << 24);
+    e::send(DRV_REQ, w);
+    let rep = e::recv(DRV_REP);
+    if rep == u64::MAX { return false; }
+    let got = rep >> 32;
+    (rep & 0xFFFF_FFFF) == 0 && got == nsec
 }
 
 static mut PG: usize = 0;
@@ -66,36 +84,51 @@ fn page() -> &'static mut [u8] {
 #[inline] fn wr16(b: &mut [u8], o: usize, v: u16) { b[o..o+2].copy_from_slice(&v.to_le_bytes()); }
 #[inline] fn wr32(b: &mut [u8], o: usize, v: u32) { b[o..o+4].copy_from_slice(&v.to_le_bytes()); }
 
-/// Read `n` bytes at byte offset `off` into dst (via blk, using the shared page
-/// as staging). Works only for small n (metadata); returns bool.
+/// Read `n` bytes at byte offset `off` into dst via bulk multi-sector reads
+/// (<= 8 sectors = 4 KiB per blk IPC round-trip). Mirrors sqfs's proven path.
+/// Read `n` bytes at byte offset `off` into dst via bulk multi-sector reads
+/// (<= 8 sectors = 4 KiB per blk IPC round-trip), the same proven pattern sqfs uses.
 fn read_bytes(off: u64, dst: &mut [u8]) -> bool {
     let mut done = 0usize;
     while done < dst.len() {
         let abs = off + done as u64;
-        let sec = abs / 512;
+        let sec0 = abs / 512;
         let within = (abs % 512) as usize;
-        if drv_read(sec, 0) != 0 { return false; }
+        let remaining = dst.len() - done;
+        let need_bytes = within + remaining;
+        let nsec = core::cmp::min((need_bytes + 511) / 512, 8) as u64;
+        if !bulk(sec0, nsec, 0, false) { return false; }
+        let avail = nsec as usize * 512;
+        if within >= avail { return false; }
+        let n = core::cmp::min(avail - within, remaining);
         let p = page();
-        let n = core::cmp::min(512 - within, dst.len() - done);
         for k in 0..n { dst[done + k] = p[within + k]; }
         done += n;
     }
     true
 }
+/// Write `n` bytes at byte offset `off` via bulk multi-sector writes. A partial
+/// (unaligned / short) run is read-modify-written; a run that exactly covers whole
+/// sectors from the page start is written directly.
 fn write_bytes_at(off: u64, src: &[u8]) -> bool {
+    // Per-sector read-modify-write using an INDEPENDENT local sector buffer, then
+    // a single bulk-write of that sector. (Using page() as both the DMA landing
+    // buffer and the edit buffer proved fragile: the edit was lost.)
     let mut done = 0usize;
     while done < src.len() {
         let abs = off + done as u64;
         let sec = abs / 512;
         let within = (abs % 512) as usize;
-        // read-modify-write the sector
-        if drv_read(sec, 0) != 0 { return false; }
         let n = core::cmp::min(512 - within, src.len() - done);
-        {
-            let p = page();
-            for k in 0..n { p[within + k] = src[done + k]; }
-        }
-        if drv_write(sec, 0) != 0 { return false; }
+        // Read the current sector into a private buffer.
+        let mut buf = [0u8; 512];
+        if !bulk(sec, 1, 0, false) { return false; }
+        { let p = page(); for k in 0..512 { buf[k] = p[k]; } }
+        // Splice in the caller's bytes.
+        for k in 0..n { buf[within + k] = src[done + k]; }
+        // Stage the whole sector into the shared DMA page and bulk-write it.
+        { let p = page(); for k in 0..512 { p[k] = buf[k]; } }
+        if !bulk(sec, 1, 0, true) { return false; }
         done += n;
     }
     true
@@ -108,21 +141,23 @@ struct Sb {
 struct Fs { sb: Sb }
 
 impl Fs {
-    fn load() -> Option<Fs> {
+    fn load_into(dst: &mut Fs) -> bool {
         // superblock at block 1 (byte 1024)
         let mut sb = [0u8; 18];
-        if !read_bytes(1024, &mut sb) { return None; }
-        if rd16(&sb, 16) != MAGIC { return None; }
+        if !read_bytes(1024, &mut sb) { return false; }
+        if rd16(&sb, 16) != MAGIC { return false; }
         let ninodes = rd16(&sb, 0) as usize;
         let nzones = rd16(&sb, 2) as usize;
         let imap = rd16(&sb, 4) as usize;
         let zmap = rd16(&sb, 6) as usize;
         let firstdata = rd16(&sb, 8) as usize;
         let inode_tbl_blk = 2 + imap + zmap;
-        let fs = Fs { sb: Sb { ninodes, nzones, imap_blk: imap, zmap_blk: zmap, firstdata, inode_tbl_blk } };
+        *dst = Fs { sb: Sb { ninodes, nzones, imap_blk: imap, zmap_blk: zmap, firstdata, inode_tbl_blk } };
+        let fs = &*dst;
+
         fs.rebuild_inode_bitmap();
         fs.rebuild_zone_bitmap();
-        Some(fs)
+        true
     }
 
     /// Re-derive the inode bitmap from the inode table (bit set iff inode mode
@@ -253,12 +288,11 @@ impl Fs {
         for i in 0..7 {
             if produced >= size { break; }
             let z = self.ino_zone(ino_buf, i) as u64;
-            if z == 0 { produced += core::cmp::min(BS, size - produced); continue; } // sparse/hole
             let n = core::cmp::min(BS, size - produced);
-            if !read_bytes(z * BS as u64, &mut out[produced..produced + n]) { break; }
+            if z != 0 { read_bytes(z * BS as u64, &mut out[produced..produced + n]); }
             produced += n;
         }
-        // 1st indirect (zone 7)
+        // single indirect (zone 7): up to BS/2 data zones
         if produced < size {
             let iz = self.ino_zone(ino_buf, 7) as u64;
             if iz != 0 {
@@ -270,6 +304,30 @@ impl Fs {
                     let n = core::cmp::min(BS, size - produced);
                     if z != 0 { read_bytes(z * BS as u64, &mut out[produced..produced + n]); }
                     produced += n; k += 1;
+                }
+            }
+        }
+        // double indirect (zone 8): BS/2 * BS/2 data zones
+        if produced < size {
+            let dz = self.ino_zone(ino_buf, 8) as u64;
+            if dz != 0 {
+                let mut dind = [0u8; BS];
+                read_bytes(dz * BS as u64, &mut dind);
+                let mut a = 0;
+                while a < BS / 2 && produced < size {
+                    let iz = rd16(&dind, a * 2) as u64;
+                    if iz != 0 {
+                        let mut ind = [0u8; BS];
+                        read_bytes(iz * BS as u64, &mut ind);
+                        let mut k = 0;
+                        while k < BS / 2 && produced < size {
+                            let z = rd16(&ind, k * 2) as u64;
+                            let n = core::cmp::min(BS, size - produced);
+                            if z != 0 { read_bytes(z * BS as u64, &mut out[produced..produced + n]); }
+                            produced += n; k += 1;
+                        }
+                    }
+                    a += 1;
                 }
             }
         }
@@ -304,16 +362,30 @@ impl Fs {
     #[inline]
     fn ibit(&self, n: usize) -> usize { n }
 
+    /// Load both bitmaps from disk into the resident cache (call once at mount).
+
+
+    /// Flush dirty bitmaps back to disk (one bulk write each).
+
+
     /// Allocate a free data zone (mark used in zmap). Returns zone number or 0.
     fn alloc_zone(&self) -> u16 {
+        // Snapshot the geometry into STACK locals before any I/O: the bulk write's
+        // send/recv was observed to corrupt the .bss Fs fields (firstdata read back
+        // as 0 after I/O), which made the returned zone compute as 0 -> writes to
+        // zone 0 = superblock. Locals live on the stack and are immune.
+        let firstdata = self.sb.firstdata;
+        let nzones = self.sb.nzones;
+        let zmap_blk = self.zone_bitmap_block();
         let mut bm = [0u8; BS];
-        if !read_bytes(self.zone_bitmap_block() * BS as u64, &mut bm) { return 0; }
-        // 1 = used, 0 = free. Only data zones (>= firstdata) are allocatable.
-        for z in self.sb.firstdata..self.sb.nzones {
-            let bit = self.zbit(z);
+        if !read_bytes(zmap_blk * BS as u64, &mut bm) { return 0; }
+        for z in firstdata..nzones {
+            let bit = z - (firstdata - 1);
             if bm[bit/8] & (1 << (bit%8)) == 0 {
                 bm[bit/8] |= 1 << (bit%8);
-                if write_bytes_at(self.zone_bitmap_block() * BS as u64, &bm) { return z as u16; }
+                if write_bytes_at(zmap_blk * BS as u64, &bm) {
+                    return z as u16; // `z` is a stack local -> survives I/O
+                }
                 return 0;
             }
         }
@@ -334,7 +406,6 @@ impl Fs {
     fn alloc_inode(&self) -> usize {
         let mut bm = [0u8; BS];
         if !read_bytes(self.inode_bitmap_block() * BS as u64, &mut bm) { return 0; }
-        // inode N uses imap bit N; bit 0 is reserved (inode 0 invalid).
         for n in 1..self.sb.ninodes {
             let bit = self.ibit(n);
             if bm[bit/8] & (1 << (bit%8)) == 0 {
@@ -389,12 +460,20 @@ impl Fs {
         self.free_file_zones(&mut ib);
 
         let nblocks = (data.len() + BS - 1) / BS;
-        let capacity = 7 + BS / 2; // direct + single-indirect slots
-        if nblocks > capacity { return 0; } // caller must keep files within this model
+        // 7 direct + (BS/2) single-indirect + (BS/2)*(BS/2) double-indirect.
+        let single = BS / 2;
+        let capacity = 7 + single + single * single;
+        if nblocks > capacity { return 0; }
 
-        let mut ind = [0u8; BS];
-        let mut ind_zone: u16 = 0;
+        let mut ind1 = [0u8; BS];      // single-indirect block
+        let mut ind1_zone: u16 = 0;
+        let mut dind = [0u8; BS];      // double-indirect block
+        let mut dind_zone: u16 = 0;
+        let mut ind2 = [0u8; BS];      // the current second-level block
+        let mut ind2_zone: u16 = 0;
+        let mut cur_slot: i32 = -1;    // which 2nd-level slot ind2_zone backs
         let mut ok = true;
+
         for i in 0..nblocks {
             let z = self.alloc_zone();
             if z == 0 { ok = false; break; }
@@ -403,20 +482,43 @@ impl Fs {
             let hi = core::cmp::min(lo + BS, data.len());
             buf[..hi-lo].copy_from_slice(&data[lo..hi]);
             if !write_bytes_at(z as u64 * BS as u64, &buf) { ok = false; break; }
+
             if i < 7 {
                 wr16(&mut ib, 14 + i*2, z);
-            } else {
-                if ind_zone == 0 {
-                    ind_zone = self.alloc_zone();
-                    if ind_zone == 0 { ok = false; break; }
-                    wr16(&mut ib, 14 + 7*2, ind_zone);
+            } else if i < 7 + single {
+                if ind1_zone == 0 {
+                    ind1_zone = self.alloc_zone();
+                    if ind1_zone == 0 { ok = false; break; }
+                    wr16(&mut ib, 14 + 7*2, ind1_zone);
                 }
-                wr16(&mut ind, (i - 7) * 2, z);
+                wr16(&mut ind1, (i - 7) * 2, z);
+            } else {
+                // double indirect
+                if dind_zone == 0 {
+                    dind_zone = self.alloc_zone();
+                    if dind_zone == 0 { ok = false; break; }
+                    wr16(&mut ib, 14 + 8*2, dind_zone);
+                }
+                let rel = i - 7 - single;
+                let slot = rel / single;      // which 2nd-level indirect block
+                let off  = rel % single;      // entry within it
+                if slot as i32 != cur_slot {
+                    // flush the previous 2nd-level block, then allocate a new one
+                    if ind2_zone != 0 {
+                        let _ = write_bytes_at(ind2_zone as u64 * BS as u64, &ind2);
+                    }
+                    ind2 = [0u8; BS];
+                    ind2_zone = self.alloc_zone();
+                    if ind2_zone == 0 { ok = false; break; }
+                    cur_slot = slot as i32;
+                    wr16(&mut dind, slot * 2, ind2_zone);
+                }
+                wr16(&mut ind2, off * 2, z);
             }
         }
-        if ind_zone != 0 {
-            let _ = write_bytes_at(ind_zone as u64 * BS as u64, &ind);
-        }
+        if ind1_zone != 0 { let _ = write_bytes_at(ind1_zone as u64 * BS as u64, &ind1); }
+        if ind2_zone != 0 { let _ = write_bytes_at(ind2_zone as u64 * BS as u64, &ind2); }
+        if dind_zone != 0 { let _ = write_bytes_at(dind_zone as u64 * BS as u64, &dind); }
         if !ok { return 0; }
         wr32(&mut ib, 4, data.len() as u32);
         self.write_inode(ino, &ib);
@@ -451,10 +553,12 @@ impl Fs {
             }
             slot_off += BS;
         }
-        // No free slot within current size: append a new 16-byte entry, growing file.
-        let mut newfile = [0u8; 65536];
+        // No free slot within current size: append a new entry, growing the file.
+        // Scratch lives in .bss (a 64 KiB stack array overflowed the 128 KiB user
+        // stack in-guest and zeroed the root inode).
+        let newfile = unsafe { &mut *core::ptr::addr_of_mut!(DIRSCRATCH) };
         let nfcap = newfile.len();
-        let flen = self.read_file(&ib, &mut newfile, nfcap);
+        let flen = self.read_file(&ib, &mut newfile[..], nfcap);
         let mut nb = [0u8; NAME_LEN];
         for k in 0..core::cmp::min(name.len(), NAME_LEN) { nb[k] = name[k]; }
         let mut ent = [0u8; DIR_ENTRY];
@@ -549,11 +653,19 @@ impl<'a> Iterator for SplitPath<'a> {
     }
 }
 
+// The path is copied OUT of the control page into this private .bss buffer, so
+// block-I/O DMA into the page (read_bytes/write_bytes_at use the whole 4 KiB page
+// as the transfer window) cannot clobber it mid-lookup.
+static mut PATHBUF: [u8; 256] = [0u8; 256];
 fn read_path() -> &'static [u8] {
     let p = page();
     let mut n = 0usize;
     while n < 255 && p[P_PATH + n] != 0 { n += 1; }
-    e::slice_at(p.as_ptr() as usize + P_PATH, n)
+    // SAFETY: single-threaded server; PATHBUF is private and copied before use.
+    unsafe {
+        for k in 0..n { PATHBUF[k] = p[P_PATH + k]; }
+        core::slice::from_raw_parts(core::ptr::addr_of!(PATHBUF) as *const u8, n)
+    }
 }
 
 #[no_mangle]
@@ -563,7 +675,14 @@ pub extern "C" fn _start() -> ! {
     let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
     // SAFETY: single-task static written once at startup.
     unsafe { PG = page_va; }
-    let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
+
+    // Load into the .bss-resident Fs (see FS_STATIC) so the mount never lives on
+    // the stack where a deep write path can overwrite it.
+    {
+        // SAFETY: single-threaded server; populate the .bss-resident Fs in place.
+        if !Fs::load_into(unsafe { &mut *core::ptr::addr_of_mut!(FS_STATIC) }) { e::log(BAD); e::exit(1); }
+    }
+    let fs = unsafe { &*core::ptr::addr_of!(FS_STATIC) };
 
     // 64 KiB whole-file scratch lives in .bss, not the (small) user stack.
     let whole = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
@@ -573,6 +692,35 @@ pub extern "C" fn _start() -> ! {
         let req = e::recv(REQ_EP) as i64;
         if req == -1 { break; }
         match req {
+            -19 => { // WRITE_FROM (dataspace): write a whole file from a shared buffer.
+                // Client passed a SharedBuffer cap holding `P_BUFLEN` bytes and the
+                // path at fs::P_PATH. We (create if needed, truncate) and rewrite the
+                // file from that buffer in one shot — no per-chunk IPC.
+                let nbytes = e::rd_u64(page(), e::fs::P_BUFLEN) as usize;
+                let mut pbuf = [0u8; 256];
+                let pl = e::rd_cstr(page(), e::fs::P_PATH).len().min(255);
+                pbuf[..pl].copy_from_slice(&e::rd_cstr(page(), e::fs::P_PATH)[..pl]);
+                let path = &pbuf[..pl];
+                let ino = match fs.lookup(path) {
+                    Some(i) => i,
+                    None => {
+                        let nino = fs.alloc_inode();
+                        if nino == 0 { e::send(REP_EP, 0); continue; }
+                        let mut ib = [0u8; INO_SIZE];
+                        wr16(&mut ib, 0, 0o100644);
+                        fs.write_inode(nino, &ib);
+                        if let Some((parent, noff, nlen)) = fs.lookup_parent(path) {
+                            fs.dir_add(parent, &path[noff..noff+nlen], nino);
+                        }
+                        nino
+                    }
+                };
+                let w = match e::recv_buffer(nbytes) {
+                    Some(buf) => fs.write_file(ino, &buf.as_slice()[..nbytes]),
+                    None => { e::send(REP_EP, 0); continue; }
+                };
+                e::send(REP_EP, w as u64);
+            }
             -20 => { // READ_INTO (dataspace): whole file decoded into a shared buffer.
                 // The client passed a SharedBuffer cap (size at fs::P_BUFLEN) and the
                 // path at fs::P_PATH. We read the file straight into that buffer and
@@ -685,6 +833,10 @@ pub extern "C" fn _start() -> ! {
             -13 => { // WRITE_CHUNK: tok@1280(ino), chunk@1288, data@1536, 512B
                 let ino = e::rd_u32(page(), P_TOKEN) as usize;
                 let chunk = e::rd_u32(page(), P_CHUNK) as usize;
+                // Snapshot the 512 B payload out of the DMA window BEFORE read_file
+                // (which bulk-DMAs into the page and would overwrite P_WDATA).
+                let mut wdata = [0u8; 512];
+                { let p = page(); for k in 0..512 { wdata[k] = p[P_WDATA + k]; } }
                 if ino == 0 { e::send(REP_EP, 0); continue; }
                 // load existing file, splice chunk, rewrite (simple whole-file model)
                 let cur = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
@@ -693,7 +845,7 @@ pub extern "C" fn _start() -> ! {
                 let curlen = fs.read_file(&ib, &mut cur[..], ccap);
                 let off = chunk * 512;
                 if off + 512 > cur.len() { e::send(REP_EP, 0); continue; }
-                for k in 0..512 { cur[off+k] = page()[P_WDATA + k]; }
+                for k in 0..512 { cur[off+k] = wdata[k]; }
                 let newlen = core::cmp::max(curlen, off + 512);
                 let w = fs.write_file(ino, &cur[..newlen]);
                 e::send(REP_EP, if w >= newlen { 512 } else { 0 });
@@ -735,7 +887,7 @@ pub extern "C" fn _start() -> ! {
                             if is_dir { fs.bump_nlinks(parent, -1); } // drop the child's '..'
                         }
                     }
-                    e::send(REP_EP, if ok {1} else {0});
+                        e::send(REP_EP, if ok {1} else {0});
                 } else { e::send(REP_EP, 0); }
             }
             _ => { e::send(REP_EP, 0); }
@@ -746,5 +898,10 @@ pub extern "C" fn _start() -> ! {
 }
 
 static mut WHOLE: [u8; 65536] = [0u8; 65536];
+static mut DIRSCRATCH: [u8; 65536] = [0u8; 65536];
+// The mounted Fs lives in .bss, NOT the (small) user stack: write_file's deep
+// call chain (indirect blocks + dir_add) otherwise overflows the 128 KiB user
+// stack and corrupts the Fs.sb fields (symptom: nzones reads back as 0).
+static mut FS_STATIC: Fs = Fs { sb: Sb { ninodes: 0, nzones: 0, imap_blk: 0, zmap_blk: 0, firstdata: 0, inode_tbl_blk: 0 } };
 static mut CACHE_LEN: usize = 0;
 static mut CACHE_VALID: u8 = 0;

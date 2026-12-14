@@ -40,8 +40,13 @@ static mut CACHE_PLEN: usize = 0;
 static mut CUR_INODE: [u8; INODE_MAX] = [0u8; INODE_MAX];
 static mut CUR_LEN: usize = 0;
 static mut IBUF: [u8; INODE_MAX] = [0u8; INODE_MAX];
-static mut CBUF: [u8; 16384] = [0u8; 16384];
-static mut FBUF: [u8; 16384] = [0u8; 16384];
+// A squashfs data block can be up to the filesystem block size (128 KiB by
+// default). These scratch buffers must hold one whole block: compressed input in
+// CBUF, inflated output in FBUF. 16 KiB was less than one block, so any file with
+// a full data block (>= block_size) failed the `sz > cb.len()` check → None.
+const MAX_BLOCK: usize = 128 * 1024;
+static mut CBUF: [u8; MAX_BLOCK] = [0u8; MAX_BLOCK];
+static mut FBUF: [u8; MAX_BLOCK] = [0u8; MAX_BLOCK];
 static mut DBUF: [u8; META_BS] = [0u8; META_BS];
 static mut MB0: [u8; META_BS] = [0u8; META_BS];
 static mut MB1: [u8; META_BS] = [0u8; META_BS];
@@ -195,39 +200,55 @@ impl Fs {
         let mut hdr = [0u8; 32];
         if self.meta_at(self.sb.inode_tbl, blk, off, 32, &mut hdr)? < 32 { return None; }
         let itype = rd16(&hdr, 0);
-        if itype != 2 { // non basic-file (dir/symlink/etc): just return the 32-byte head
+        if itype != 2 && itype != 9 { // non file (dir/symlink/etc): return the 32-byte head
             if buf.len() < 32 { return None; }
             buf[..32].copy_from_slice(&hdr);
             return Some(32);
         }
         let bs = self.sb.block_size as usize;
-        let file_size = rd32(&hdr, 28) as usize;
-        let frag_idx = rd32(&hdr, 20);
+        let (hdr_len, file_size, frag_idx) = if itype == 2 {
+            (32usize, rd32(&hdr, 28) as usize, rd32(&hdr, 20))
+        } else {
+            // extended header is 56 bytes; need more than the 32-byte probe.
+            let mut eh = [0u8; 56];
+            if self.meta_at(self.sb.inode_tbl, blk, off, 56, &mut eh)? < 56 { return None; }
+            (56usize, rd64(&eh, 16) as usize, rd32(&eh, 40))
+        };
         let nblk = if frag_idx == 0xFFFF_FFFF { (file_size + bs - 1) / bs } else { file_size / bs };
-        let need = core::cmp::min(32 + nblk * 4, buf.len());
-        if buf.len() < 32 { return None; }
+        let need = core::cmp::min(hdr_len + nblk * 4, buf.len());
+        if buf.len() < hdr_len { return None; }
         let got = self.meta_at(self.sb.inode_tbl, blk, off, need, buf)?;
         Some(got)
     }
 
     fn file_size(&self, inode: &[u8]) -> u64 {
         let itype = rd16(inode, 0);
-        if itype == 2 { rd32(inode, 16 + 12) as u64 }
-        else if itype == 9 { rd64(inode, 16 + 8) }
+        if itype == 2 { rd32(inode, 16 + 12) as u64 }      // basic: file_size @28 (u32)
+        else if itype == 9 { rd64(inode, 16) }             // extended: file_size @16 (u64) (#14)
         else { 0 }
+    }
+
+    /// File inode field layout (basic type 2 vs extended type 9).
+    /// basic:    blocks_start @16 (u32), file_size @28 (u32), size table @32
+    /// extended: blocks_start @8  (u64), file_size @16 (u64), size table @56
+    fn file_layout(inode: &[u8]) -> Option<(u64, usize, usize)> {
+        match rd16(inode, 0) {
+            2 => Some((rd32(inode, 16) as u64, rd32(inode, 28) as usize, 32)),
+            9 => Some((rd64(inode, 8), rd64(inode, 16) as usize, 56)),
+            _ => None,
+        }
     }
 
     /// Streaming decode of [off, off+dst.len()) of a file: decodes ONLY the
     /// squashfs blocks covering the range (no whole-file buffer — issue #8).
     /// Returns bytes produced (clamped to file size).
     fn read_range(&self, inode: &[u8], off: usize, dst: &mut [u8]) -> Option<usize> {
-        if rd16(inode, 0) != 2 { return None; } // basic file only
+        if rd16(inode, 0) != 2 && rd16(inode, 0) != 9 { return None; } // type 2/9
         let bs = self.sb.block_size as usize;
-        let blocks_start = rd32(inode, 16) as u64;
-        let frag_idx = rd32(inode, 20);
+        let ext = rd16(inode, 0) == 9;
+        let (blocks_start, file_size, sizes_at) = Fs::file_layout(inode)?;
+        let frag_idx = if ext { rd32(inode, 40) } else { rd32(inode, 20) };
         let block_off = rd32(inode, 24) as usize;
-        let file_size = rd32(inode, 28) as usize;
-        let sizes_at = 32;
         let nblk = if frag_idx == 0xFFFF_FFFF { (file_size + bs - 1) / bs } else { file_size / bs };
         if off >= file_size || dst.is_empty() { return Some(0); }
         let want = core::cmp::min(dst.len(), file_size - off);
@@ -333,13 +354,12 @@ impl Fs {
     /// Decode a whole file inode into `out`; returns length.
     fn read_file(&self, inode: &[u8], out: &mut [u8]) -> Option<usize> {
         let itype = rd16(inode, 0);
-        if itype != 2 { return None; } // basic file only (ext file: TODO)
+        if itype != 2 && itype != 9 { return None; } // type 2/9
         let bs = self.sb.block_size as usize;
-        let blocks_start = rd32(inode, 16) as u64;
-        let frag_idx = rd32(inode, 20);
+        let ext = itype == 9;
+        let (blocks_start, file_size, sizes_at) = Fs::file_layout(inode)?;
+        let frag_idx = if ext { rd32(inode, 40) } else { rd32(inode, 20) };
         let block_off = rd32(inode, 24) as usize;
-        let file_size = rd32(inode, 28) as usize;
-        let sizes_at = 32;
         let nblk = if frag_idx == 0xFFFF_FFFF { (file_size + bs - 1) / bs } else { file_size / bs };
         if file_size > out.len() { return None; }
         let mut loc = blocks_start;
@@ -535,8 +555,13 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         if req == -10 {
-            let path = read_path();
-            let lk = fs.lookup(path);
+            // Snapshot the path into a local buffer: lookup() -> read_bytes()/
+            // meta_block() DMA into the shared page and would otherwise overwrite
+            // the path slice (which points into that page at P_PATH).
+            let mut pbuf = [0u8; 256];
+            let pl = read_path().len().min(255);
+            pbuf[..pl].copy_from_slice(&read_path()[..pl]);
+            let lk = fs.lookup(&pbuf[..pl]);
             match lk {
                 Some((iref, _t)) => {
                     if fs.inode(iref, &mut ibuf[..]).is_none() { e::send(REP_EP, 0); continue; }

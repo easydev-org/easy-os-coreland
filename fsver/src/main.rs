@@ -24,8 +24,8 @@ fn server_main() -> ! {
     e::log(0x6104 | (((slot as u64)&0xffff)<<16));
     let mut ctl = match e::SharedPage::map(slot, 4096) { Some(p)=>p, None=>{e::log(0x6103);e::exit(1)} };
 
-    let files: [&[u8]; 6] = [
-        b"/small.txt", b"/frag.txt", b"/direct7k.bin", b"/multi.bin", b"/big1m.bin", b"/huge.bin",
+    let files: [&[u8]; 7] = [
+        b"/small.txt", b"/frag.txt", b"/direct7k.bin", b"/multi.bin", b"/big1m.bin", b"/huge.bin", b"/sparse.bin",
     ];
     let mut i = 0u64;
     while i < files.len() as u64 {

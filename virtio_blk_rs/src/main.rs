@@ -151,7 +151,23 @@ impl Blk {
             // the device never re-reads a descriptor group that a just-completed
             // request used (a common virtio ring reuse hazard when issuing several
             // requests back-to-back without an intervening quiesce).
-            let base_desc = (self.last_used as usize % 2) * 3;
+            // Quiesce: wait until the driver's avail index has been fully consumed
+            // (used == avail) so no descriptor/data buffer from a prior request is
+            // still in flight when we overwrite the shared scratch and descriptors.
+            {
+                let avail = (self.qva + 128) as *mut u16;
+                let used = (self.qva + 2048) as *const u16;
+                let mut spins: u64 = 0;
+                loop {
+                    let a = avail.add(1).read_volatile();
+                    let u = used.add(1).read_volatile();
+                    if a == u { break; }
+                    spins += 1;
+                    if spins > 200_000_000 { return -1; }
+                    core::hint::spin_loop();
+                }
+            }
+            let base_desc = 0usize;
             let d = (self.qva as *mut Desc).add(base_desc);
             d.write(Desc { addr: req_p, len: 16, flags: 1, next: 1 });
             d.add(1).write(Desc {
@@ -258,6 +274,31 @@ pub extern "C" fn _start() -> ! {
                 i += 1;
             }
             e::send(REP_EP, (got << 32) | (if rc == 0 { 0 } else { 1 }));
+            continue;
+        }
+        // Bulk write: top byte 0xAA. Same layout as bulk read; the client has
+        // already staged nsec*512 bytes in the data page. One IPC round-trip for
+        // the whole run (the driver still issues per-sector virtqueue requests).
+        const BULKW_TAG: u64 = 0xAA00_0000_0000_0000;
+        if (w & 0xFF00_0000_0000_0000) == BULKW_TAG {
+            let nsec = (w & 0xFFFF) as u64;
+            let slot = ((w >> 16) & 0xF) as u64;
+            let start = (w >> 24) & 0xFFFF_FFFF;
+            if nsec == 0 || slot + nsec > 8 {
+                e::send(REP_EP, u64::MAX);
+                continue;
+            }
+            let mut put = 0u64;
+            let mut i = 0u64;
+            let mut rc = 0i32;
+            while i < nsec {
+                let off = ((slot + i) as usize) * 512;
+                rc = blk.request(start + i, true, dva + off, dphys + off as u64);
+                if rc != 0 { break; }
+                put += 1;
+                i += 1;
+            }
+            e::send(REP_EP, (put << 32) | (if rc == 0 { 0 } else { 1 }));
             continue;
         }
         let (write, code) = if (w as i64) < 0 { (true, (-(w as i64) - 2) as u64) } else { (false, w) };
