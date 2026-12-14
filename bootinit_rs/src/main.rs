@@ -1,33 +1,23 @@
 //! bootinit_rs — the ROOT TASK (seL4 "rootserver" model).
 //!
-//! The kernel spawns exactly ONE task: this one. The kernel hands it the boot
-//! cpio archive as a SharedRegion capability and then gets out of the way. This
-//! root task does ALL userland bring-up in ring 3, using only mechanism any task
-//! can use (no privileges):
-//!   1. map the boot archive region, parse cpio in userspace
-//!   2. discover the block device (platform_device), spawn the blk driver from the
-//!      archive, wire its queue/data pages and ep60/61
-//!   3. spawn the easyfs server from the archive, wire its data page + ep50/51 +
-//!      ep60/61 (fs <-> blk)
-//!   4. spawn the remaining services listed in the archive (by convention under
-//!      /bin/) — this bring-up spawns none extra by default; the desktop launcher
-//!      can be listed and would then load gpu/compositor/client itself
-//!   5. park forever (services are resident; the kernel marks the system persistent)
+//! The kernel spawns exactly ONE task: this one. It hands over the boot cpio
+//! archive as a SharedRegion and gets out of the way. This root task does the
+//! MINIMAL bootstrap needed to reach a filesystem, then hands control to the
+//! DECLARATIVE init (bin/init), which reads /etc/manifest and spawns the rest of
+//! the services from the rootfs via the VFS.
 //!
-//! Cap layout (by kind+order, granted by the kernel):
-//!   SharedRegion#0 = the boot cpio archive (READ|WRITE)
-//! Everything else this task mints itself via syscalls.
+//! Layering (Linux initramfs + systemd, seL4 rootserver + capdl-loader):
+//!   kernel -> root task (this): mount storage + fs  [bootstrap, unavoidable]
+//!   root task -> init:  declarative services from manifest [configuration-driven]
+//!
+//! Cap layout: SharedRegion#0 = the boot cpio archive (granted by the kernel).
+//! Everything else this task mints itself.
 
 #![no_std]
 #![no_main]
 #![allow(unsafe_code)]
 
 use libeasyrt as e;
-
-// cpio newc parser (same logic as the kernel's, but in userspace over the mapped
-// archive — the kernel only parses to find /init; the root task re-parses to find
-// the other programs).
-const ARCH: usize = 0; // mapped archive base VA set at runtime
 
 static mut ARCH_BASE: usize = 0;
 static mut ARCH_LEN: usize = 0;
@@ -36,9 +26,7 @@ const UP: u64 = 0xB001;
 const DONE: u64 = 0xB0D0;
 
 #[inline]
-fn arch() -> &'static [u8] {
-    unsafe { core::slice::from_raw_parts(ARCH_BASE as *const u8, ARCH_LEN) }
-}
+fn arch() -> &'static [u8] { unsafe { core::slice::from_raw_parts(ARCH_BASE as *const u8, ARCH_LEN) } }
 
 fn hex8(d: &[u8], o: usize) -> Option<usize> {
     let mut v = 0usize;
@@ -51,7 +39,8 @@ fn hex8(d: &[u8], o: usize) -> Option<usize> {
 }
 fn align4(n: usize) -> usize { (n + 3) & !3 }
 
-/// Find a regular file by exact name in the mapped cpio archive; returns (ptr,len).
+/// Find a regular file by exact name in the mapped cpio archive. Walks the whole
+/// archive each call (small archives); bounds-checked.
 fn cpio_find(want: &[u8]) -> Option<(*const u8, usize)> {
     let d = arch();
     let mut off = 0usize;
@@ -81,13 +70,29 @@ fn load(name: &[u8]) -> Option<&'static [u8]> {
     Some(unsafe { core::slice::from_raw_parts(p, n) })
 }
 
-
-/// Grant child `t` the endpoint cap for numeric `ep` with `rights`, by locating the
-/// root task's own cap for that id and copying a rights-subset to the child.
+/// Grant child `t` the endpoint cap for numeric `ep` with `rights`.
 fn grant_ep(t: usize, ep: u64, rights: u8) {
     if let Some(slot) = e::cap_find(e::CAP_ENDPOINT, ep) {
         let _ = e::cap_copy(slot as usize, t, rights);
     }
+}
+
+/// Discover a virtio-mmio device by device id; returns the slot index.
+fn find_dev(want: u32) -> Option<u64> {
+    let mut i = 0u64;
+    while i < 32 {
+        if let Some(dev) = e::platform_device(i) {
+            if let Some(v) = e::device_map(dev) {
+                let magic = unsafe { core::ptr::read_volatile(v as *const u32) };
+                if magic == 0x7472_6976 {
+                    let id = unsafe { core::ptr::read_volatile((v + 8) as *const u32) };
+                    if id == want { return Some(i); }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 #[no_mangle]
@@ -97,33 +102,11 @@ pub extern "C" fn _start() -> ! {
     // 1) Map the boot archive region (granted by the kernel as the first region).
     let rslot = match e::find_region() { Some(s) => s, None => { e::log(0xB0E1); e::exit(1) } };
     let va = match e::region_map(rslot) { Some(v) => v, None => { e::log(0xB0E2); e::exit(1) } };
-    // The region size: read cpio TRAILER by walking; we conservatively use the
-    // region's mapped length via region_phys? We only need a big enough bound; the
-    // archive is small. Use 1 MiB cap and rely on TRAILER/name bounds checks.
     unsafe { ARCH_BASE = va; ARCH_LEN = 1024 * 1024; }
 
-    // 2) Discover the block device (scan virtio-mmio slots for device id 2).
-    let mut blk_slot: Option<u64> = None;
-    let mut i = 0u64;
-    while i < 32 {
-        if let Some(dev) = e::platform_device(i) {
-            if let Some(va2) = e::device_map(dev) {
-                let magic = unsafe { core::ptr::read_volatile(va2 as *const u32) };
-                if magic == 0x7472_6976 {
-                    let id = unsafe { core::ptr::read_volatile((va2 + 8) as *const u32) };
-                    if id == 2 { blk_slot = Some(i); break; }
-                }
-            }
-        }
-        i += 1;
-    }
-
-    // Helper: grant child task `t` the endpoint cap for `ep` with the given rights
-    // by finding our own cap for that id and copying a rights-subset to the child.
-    // (Static small-id endpoints resolve by id; the kernel granted us SEND|RECV caps.)
-
-    // 3) Block driver (container for the disk device) from the archive.
-    if let (Some(bsl), Some(blk_img)) = (blk_slot, load(b"bin/blk").or_else(|| load(b"/bin/blk"))) {
+    // 2) Bootstrap: block driver + filesystem server (needed before any VFS).
+    let mut fs_dpage: Option<usize> = None;
+    if let (Some(bsl), Some(blk_img)) = (find_dev(2), load(b"bin/blk").or_else(|| load(b"/bin/blk"))) {
         if let Some(t) = e::spawn(blk_img) {
             let q = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
             let d = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
@@ -133,20 +116,47 @@ pub extern "C" fn _start() -> ! {
                 let _ = e::cap_copy(d, t, e::CAP_READ | e::CAP_WRITE);
                 grant_ep(t, 60, e::CAP_RECV);
                 grant_ep(t, 61, e::CAP_SEND);
-
-                // 4) Filesystem server from the archive: shares the blk data page.
                 if let Some(fs_img) = load(b"bin/fs").or_else(|| load(b"/bin/fs")) {
                     if let Some(ft) = e::spawn(fs_img) {
                         let _ = e::cap_copy(d, ft, e::CAP_READ | e::CAP_WRITE);
-                        grant_ep(ft, 50, e::CAP_RECV); // fs serves requests
-                        grant_ep(ft, 51, e::CAP_SEND); // fs replies
-                        grant_ep(ft, 60, e::CAP_SEND); // fs -> blk driver
-                        grant_ep(ft, 61, e::CAP_RECV); // blk driver -> fs
-                        e::log(DONE);
+                        grant_ep(ft, 50, e::CAP_RECV);
+                        grant_ep(ft, 51, e::CAP_SEND);
+                        grant_ep(ft, 60, e::CAP_SEND);
+                        grant_ep(ft, 61, e::CAP_RECV);
+                        fs_dpage = Some(d);
+                        e::log(DONE); // bootstrap fs up
                     }
                 }
             }
         }
+    }
+
+    // 3) Declarative init: publish /etc/manifest into a region, spawn bin/init, and
+    // hand it the manifest region + the fs data page + fs endpoints. init reads the
+    // manifest and spawns all remaining services FROM THE ROOTFS via the VFS.
+    if let (Some(init_img), Some(manifest)) = (
+        load(b"bin/init").or_else(|| load(b"/bin/init")),
+        load(b"etc/manifest").or_else(|| load(b"/etc/manifest")),
+    ) {
+        let mlen = manifest.len();
+        let mpages = (mlen + 4095) / 4096;
+        let mut spawned = false;
+        if let Some(mu) = e::untyped_create(mpages as u64) {
+            if let Some(mr) = e::region_create_from_untyped(mu, 0, mpages as u64) {
+                if let Some(mva) = e::region_map(mr) {
+                    unsafe { core::ptr::copy_nonoverlapping(manifest.as_ptr(), mva as *mut u8, mlen); }
+                    if let Some(it) = e::spawn(init_img) {
+                        let _ = e::cap_copy(mr, it, e::CAP_READ | e::CAP_WRITE); // manifest (CAP_REGION#0)
+                        if let Some(dp) = fs_dpage { let _ = e::cap_copy(dp, it, e::CAP_READ | e::CAP_WRITE); }
+                        grant_ep(it, 50, e::CAP_SEND);
+                        grant_ep(it, 51, e::CAP_RECV);
+                        e::log(0xB0D2); // declarative init spawned
+                        spawned = true;
+                    }
+                }
+            }
+        }
+        let _ = spawned;
     }
 
     e::log(0xB0D1); // root task bring-up done
