@@ -223,7 +223,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=f7752960cc68fd8ff978962799a9faaa4777fe59#f7752960cc68fd8ff978962799a9faaa4777fe59"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=ca97e561ab0327ed74502f30e0d8c43ad204f620#ca97e561ab0327ed74502f30e0d8c43ad204f620"
 
 [[package]]
 name = "mcsrun_rs"
@@ -488,7 +488,7 @@ dependencies = [
 [[package]]
 name = "wayland"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=f7752960cc68fd8ff978962799a9faaa4777fe59#f7752960cc68fd8ff978962799a9faaa4777fe59"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=ca97e561ab0327ed74502f30e0d8c43ad204f620#ca97e561ab0327ed74502f30e0d8c43ad204f620"
 
 [[package]]
 name = "wayland_client_rs"
