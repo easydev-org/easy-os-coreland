@@ -34,6 +34,10 @@ static mut WHOLE: [u8; FILE_MAX] = [0u8; FILE_MAX];
 static mut CACHE_LEN: usize = 0;
 static mut CACHE_PATH: [u8; 128] = [0u8; 128];
 static mut CACHE_PLEN: usize = 0;
+// Streaming read state (issue #8): the open file's inode + size, decoded per
+// block on demand in READ_CHUNK instead of buffering the whole file.
+static mut CUR_INODE: [u8; 256] = [0u8; 256];
+static mut CUR_LEN: usize = 0;
 static mut IBUF: [u8; NAME_MAX] = [0u8; NAME_MAX];
 static mut CBUF: [u8; 16384] = [0u8; 16384];
 static mut FBUF: [u8; 16384] = [0u8; 16384];
@@ -191,6 +195,119 @@ impl Fs {
         else { 0 }
     }
 
+    /// Streaming decode of [off, off+dst.len()) of a file: decodes ONLY the
+    /// squashfs blocks covering the range (no whole-file buffer — issue #8).
+    /// Returns bytes produced (clamped to file size).
+    fn read_range(&self, inode: &[u8], off: usize, dst: &mut [u8]) -> Option<usize> {
+        if rd16(inode, 0) != 2 { return None; } // basic file only
+        let bs = self.sb.block_size as usize;
+        let blocks_start = rd32(inode, 16) as u64;
+        let frag_idx = rd32(inode, 20);
+        let block_off = rd32(inode, 24) as usize;
+        let file_size = rd32(inode, 28) as usize;
+        let sizes_at = 32;
+        let nblk = if frag_idx == 0xFFFF_FFFF { (file_size + bs - 1) / bs } else { file_size / bs };
+        if off >= file_size || dst.is_empty() { return Some(0); }
+        let want = core::cmp::min(dst.len(), file_size - off);
+
+        let first_blk = off / bs;
+        let mut loc = blocks_start;
+        for i in 0..first_blk {
+            let bsz = rd32(inode, sizes_at + i * 4);
+            loc += (bsz & 0xFFFFFF) as u64;
+        }
+
+        let mut produced = 0usize;
+        let mut blk_pos = first_blk * bs;
+        let mut i = first_blk;
+        while produced < want && i < nblk {
+            let bsz = rd32(inode, sizes_at + i * 4);
+            let sz = (bsz & 0xFFFFFF) as usize;
+            let unc = bsz & (1 << 24) != 0;
+            let blk_len = core::cmp::min(bs, file_size - blk_pos);
+            // SAFETY: single-task static scratch CBUF; exclusive use this call.
+            let cb = unsafe { &mut *core::ptr::addr_of_mut!(CBUF) };
+            if cb.len() < bs { return None; }
+            let have;
+            if sz == 0 {
+                for k in 0..blk_len { cb[k] = 0; }
+                have = blk_len;
+            } else {
+                if sz > cb.len() { return None; }
+                if !read_bytes(loc, &mut cb[..sz]) { return None; }
+                if unc {
+                    have = core::cmp::min(sz, blk_len);
+                } else {
+                    // SAFETY: single-task static FBUF as inflate output, distinct from cb.
+                    let fb = unsafe { &mut *core::ptr::addr_of_mut!(FBUF) };
+                    let dn = inflate(&cb[..sz], fb)?;
+                    let n = core::cmp::min(dn, blk_len);
+                    // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
+                    let fb2 = unsafe { &*core::ptr::addr_of!(FBUF) };
+                    cb[..n].copy_from_slice(&fb2[..n]);
+                    have = n;
+                }
+            }
+            let cur_off = off + produced;
+            if cur_off >= blk_pos && cur_off < blk_pos + have {
+                let src_start = cur_off - blk_pos;
+                let n = core::cmp::min(have - src_start, want - produced);
+                // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
+                let cb2 = unsafe { &*core::ptr::addr_of!(CBUF) };
+                dst[produced..produced + n].copy_from_slice(&cb2[src_start..src_start + n]);
+                produced += n;
+            }
+            loc += sz as u64;
+            blk_pos += blk_len;
+            i += 1;
+        }
+
+        if produced < want && frag_idx != 0xFFFF_FFFF {
+            let tail = file_size % bs;
+            let tail_start = nblk * bs;
+            let cur_off = off + produced;
+            if tail > 0 && cur_off >= tail_start {
+                let idx = frag_idx as usize;
+                let mut lp = [0u8; 8];
+                if !read_bytes(self.sb.frag_tbl + (idx / 512 * 8) as u64, &mut lp) { return None; }
+                let meta_loc = rd64(&lp, 0);
+                let mut fblk = [0u8; META_BS];
+                self.meta_block(meta_loc, &mut fblk)?;
+                let eoff = (idx % 512) * 16;
+                let fstart = rd64(&fblk, eoff);
+                let fsize = rd32(&fblk, eoff + 8);
+                let fsz2 = (fsize & 0xFFFFFF) as usize;
+                let func = fsize & (1 << 24) != 0;
+                // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
+                let cb = unsafe { &mut *core::ptr::addr_of_mut!(CBUF) };
+                if fsz2 > cb.len() { return None; }
+                if !read_bytes(fstart, &mut cb[..fsz2]) { return None; }
+                let s0 = cur_off - tail_start;
+                let n = core::cmp::min(tail - s0, want - produced);
+                // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
+                let fb = unsafe { &mut *core::ptr::addr_of_mut!(FBUF) };
+                if func {
+                    // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
+                    let cb2 = unsafe { &*core::ptr::addr_of!(CBUF) };
+                    for k in 0..n {
+                        let pos = block_off + s0 + k;
+                        dst[produced + k] = if pos < fsz2 { cb2[pos] } else { 0 };
+                    }
+                } else {
+                    let dn = inflate(&cb[..fsz2], fb)?;
+                    // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
+                    let fb2 = unsafe { &*core::ptr::addr_of!(FBUF) };
+                    for k in 0..n {
+                        let pos = block_off + s0 + k;
+                        dst[produced + k] = if pos < dn { fb2[pos] } else { 0 };
+                    }
+                }
+                produced += n;
+            }
+        }
+        Some(produced)
+    }
+
     /// Decode a whole file inode into `out`; returns length.
     fn read_file(&self, inode: &[u8], out: &mut [u8]) -> Option<usize> {
         let itype = rd16(inode, 0);
@@ -339,11 +456,9 @@ pub extern "C" fn _start() -> ! {
     let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
     e::log(PARSED);
 
-    // PATH_OPEN resolves the path and decodes the whole file into the cache;
-    // READ_CHUNK serves slices of that cache. (The page's P_PATH is not trusted
-    // during READ_CHUNK: bulk reads overwrite it with disk data.)
-    // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
-    let whole = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
+    // PATH_OPEN resolves the path and caches the inode; READ_CHUNK streams blocks
+    // on demand (issue #8). During READ_CHUNK the page's P_PATH is overwritten by
+    // bulk DMA, so we decode into WHOLE scratch and copy to the page afterwards.
     // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
     let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
 
@@ -368,17 +483,13 @@ pub extern "C" fn _start() -> ! {
                     let isdir = itype == 1 || itype == 8;
                     if isdir { e::send(REP_EP, 1u64 << 63); continue; }
                     let fsz = fs.file_size(&ibuf[..]);
-                    // IMPORTANT: snapshot the path into CACHE_PATH *before* decoding.
-                    // read_file() can bulk-read up to a full 4 KiB page into the shared
-                    // data page, which overwrites P_PATH (offset 1024). Copying first
-                    // keeps the cache valid; READ_CHUNK then relies on CACHE_LEN, never
-                    // on the (now-clobbered) path bytes in the page.
-                    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
+                    // Streaming (issue #8): cache the opened file's INODE (256 B) and
+                    // its size, not the whole decoded file. READ_CHUNK decodes blocks
+                    // on demand. This removes the 64 KiB file-size ceiling.
+                    // SAFETY: single-task statics written here, read in READ_CHUNK.
                     unsafe {
-                        let pl = core::cmp::min(path.len(), 127);
-                        CACHE_PATH[..pl].copy_from_slice(&path[..pl]);
-                        CACHE_PLEN = pl;
-                        CACHE_LEN = fs.read_file(&ibuf[..], &mut whole[..]).unwrap_or(0);
+                        CUR_INODE.copy_from_slice(&ibuf[..]);
+                        CUR_LEN = fsz as usize;
                     }
                     e::send(REP_EP, (fsz << 16) | 1);
                 }
@@ -392,21 +503,30 @@ pub extern "C" fn _start() -> ! {
             // fs client at a time, so the last PATH_OPEN is the file being read. We
             // must NOT read the path from the page here: bulk reads during decode
             // overwrite P_PATH with disk data.
-            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-            let n = unsafe { CACHE_LEN };
+            // SAFETY: single-task statics CUR_LEN/CUR_INODE read here.
+            let n = unsafe { CUR_LEN };
             let off = chunk * 512;
             if n == 0 || off >= n { e::send(REP_EP, 0); continue; }
-            // Return as many bytes as fit from P_DATA to the end of the 4 KiB page
-            // (issue #5: was capped at 512 B/call). The protocol header (P_PATH/
-            // P_TOKEN/P_CHUNK) sits above P_DATA, but it is read *before* this copy
-            // and rewritten by the client each call, so overwriting it is harmless
-            // for READ_CHUNK. Bigger chunks = far fewer fs<->client round-trips.
+            // Return up to the rest of the page data region per call (issue #5),
+            // decoded on demand from the inode (issue #8: no whole-file buffer).
             let cnt = core::cmp::min(4096 - P_DATA, n - off);
-            // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
-            let whole = unsafe { &*core::ptr::addr_of!(WHOLE) };
-            let pgp = page();
-            for k in 0..cnt { pgp[P_DATA + k] = whole[off + k]; }
-            e::send(REP_EP, cnt as u64);
+            // SAFETY: single-task inode static; read_range only reads it.
+            let inode = core::ptr::addr_of!(CUR_INODE);
+            let inode_slice = unsafe { core::slice::from_raw_parts(inode as *const u8, 256) };
+            // Decode into the WHOLE scratch buffer, NOT the shared page: read_bytes'
+            // bulk DMA writes into page[0..], so assembling output in the page would
+            // race with the very reads that produce it. WHOLE (64 KiB) is scratch now.
+            // SAFETY: single-task static scratch.
+            let scratch = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
+            let got = match fs.read_range(inode_slice, off, &mut scratch[..cnt]) {
+                Some(g) => g,
+                None => { e::send(REP_EP, 0); continue; }
+            };
+            {
+                let pgp = page();
+                for k in 0..got { pgp[P_DATA + k] = scratch[k]; }
+            }
+            e::send(REP_EP, got as u64);
             continue;
         }
         if req == -17 {
