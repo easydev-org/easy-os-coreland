@@ -146,17 +146,34 @@ fn flush_table(pg: *mut u8, count: usize, ents: &[Entry; MAX_FILES]) -> bool {
             unsafe { core::ptr::copy_nonoverlapping(b"EASYFS03".as_ptr(), pg, 8) };
             wr64(unsafe { pg.add(8) }, count as u64);
         }
-        // Place every entry whose bytes fall in this sector.
+        // Place the bytes of every entry that OVERLAPS this sector. Each entry is
+        // assembled in a 64-byte staging buffer first, then its overlapping slice
+        // is copied in — so an entry that straddles a sector boundary is written
+        // correctly on BOTH sides (the old code wrote only the head, leaving
+        // data_sector/length of the straddling entry unwritten -> length=0).
+        let sec_start = s * 512;
+        let sec_end = sec_start + 512;
         let mut i = 0usize;
         while i < count {
             let eoff = TABLE_OFF + i * ENTRY;
-            let esec = eoff / 512;
-            let ewithin = eoff % 512;
-            if esec == s {
+            let eend = eoff + ENTRY;
+            if eoff < sec_end && eend > sec_start {
                 let e = &ents[i];
-                unsafe { core::ptr::copy_nonoverlapping(e.name.as_ptr(), pg.add(ewithin), NAME_FIELD) };
-                wr64(unsafe { pg.add(ewithin + DSEC_OFF) }, e.data_sector);
-                wr64(unsafe { pg.add(ewithin + LEN_OFF) }, e.length);
+                let mut raw = [0u8; ENTRY];
+                for k in 0..NAME_FIELD { raw[k] = e.name[k]; }
+                // Encode the two u64 fields into the staging buffer (little-endian).
+                let mut ds = e.data_sector;
+                for k in 0..8 { raw[DSEC_OFF + k] = (ds & 0xff) as u8; ds >>= 8; }
+                let mut ln = e.length;
+                for k in 0..8 { raw[LEN_OFF + k] = (ln & 0xff) as u8; ln >>= 8; }
+                let copy_start = core::cmp::max(eoff, sec_start);
+                let copy_end = core::cmp::min(eend, sec_end);
+                let n = copy_end - copy_start;
+                let src_off = copy_start - eoff;
+                let dst_off = copy_start - sec_start;
+                unsafe {
+                    core::ptr::copy_nonoverlapping(raw.as_ptr().add(src_off), pg.add(dst_off), n);
+                }
             }
             i += 1;
         }
@@ -171,21 +188,31 @@ fn flush_table(pg: *mut u8, count: usize, ents: &[Entry; MAX_FILES]) -> bool {
 /// Read on-disk table entry `i` (across sectors) into ents[i].
 fn read_entry(pg: *mut u8, i: usize, ents: &mut [Entry; MAX_FILES]) -> bool {
     let byte_off = TABLE_OFF + i * ENTRY;
-    let sector = (byte_off / 512) as u64;
+    let first = (byte_off / 512) as u64;
     let within = byte_off % 512;
-    if drv_read(sector, 0) != 0 {
-        return false;
+    // Assemble the full 64-byte entry in a staging buffer. A 64-byte entry can
+    // STRADDLE a 512-byte sector boundary (e.g. TABLE_OFF=16 + i*64 puts the
+    // data_sector/length of index 7, 15, ... in the NEXT sector), so reading only
+    // `first` and then indexing past `within` reads garbage (length comes back 0).
+    let mut raw = [0u8; ENTRY];
+    if within + ENTRY <= 512 {
+        if drv_read(first, 0) != 0 { return false; }
+        for k in 0..ENTRY { raw[k] = unsafe { *pg.add(within + k) }; }
+    } else {
+        let head = 512 - within; // bytes of this entry in sector `first`
+        if drv_read(first, 0) != 0 { return false; }
+        for k in 0..head { raw[k] = unsafe { *pg.add(within + k) }; }
+        if drv_read(first + 1, 0) != 0 { return false; }
+        for k in 0..(ENTRY - head) { raw[head + k] = unsafe { *pg.add(k) }; }
     }
-    let ep = unsafe { pg.add(within) };
     let mut name = [0u8; NAME_FIELD];
-    for k in 0..NAME_FIELD {
-        name[k] = unsafe { *ep.add(k) };
-    }
-    ents[i] = Entry {
-        data_sector: rd64(unsafe { ep.add(DSEC_OFF) }),
-        length: rd64(unsafe { ep.add(LEN_OFF) }),
-        name,
-    };
+    for k in 0..NAME_FIELD { name[k] = raw[k]; }
+    // Decode the two u64 fields from the staging buffer (little-endian).
+    let mut ds = 0u64;
+    for k in (0..8).rev() { ds = (ds << 8) | raw[DSEC_OFF + k] as u64; }
+    let mut ln = 0u64;
+    for k in (0..8).rev() { ln = (ln << 8) | raw[LEN_OFF + k] as u64; }
+    ents[i] = Entry { data_sector: ds, length: ln, name };
     true
 }
 
