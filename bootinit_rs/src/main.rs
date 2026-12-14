@@ -47,6 +47,37 @@ const FS_ENTRY: usize = 64;
 const FS_TABLE: usize = 16;
 const FS_DIR: u64 = 1 << 63;
 
+/// Compute the real byte length of the boot archive from its easyfs v3 file
+/// table, instead of guessing a fixed size.
+///
+/// The kernel maps the WHOLE archive region but does not hand root-task the
+/// length, so the old code hard-coded ARCH_LEN = 1 MiB. Any file whose data
+/// lies past 1 MiB (e.g. /guest/* images, or /etc/manifest written LAST by
+/// mkfs.py) was then invisible: fs_find's `doff+dlen > d.len()` guard rejected
+/// it and init never spawned.
+fn arch_len_from_table(base: usize) -> usize {
+    let p = base as *const u8;
+    let magic = unsafe { core::slice::from_raw_parts(p, 8) };
+    if magic != b"EASYFS03" { return 1024 * 1024; } // not easyfs: keep 1 MiB default
+    let count = rd64(p, 8) as usize;
+    let n = if count > 64 { 64 } else { count };
+    let table_end = FS_TABLE + n * FS_ENTRY;
+    let mut max_end = table_end;
+    let mut i = 0usize;
+    while i < n {
+        let off = FS_TABLE + i * FS_ENTRY;
+        let dsec = rd64(p, off + FS_DSEC);
+        let flen = rd64(p, off + FS_LEN);
+        if flen & FS_DIR == 0 {
+            let dlen = (flen & !FS_DIR) as usize;
+            let end = (dsec as usize) * 512 + dlen;
+            if end > max_end { max_end = end; }
+        }
+        i += 1;
+    }
+    (max_end + 511) & !511  // round up to a sector
+}
+
 /// Find a regular file by exact path in the mapped easyfs archive.
 fn fs_find(want: &[u8]) -> Option<(*const u8, usize)> {
     let d = arch();
@@ -156,7 +187,7 @@ pub extern "C" fn _start() -> ! {
     // 1) Map the boot archive region (granted by the kernel as the first region).
     let rslot = match e::find_region() { Some(s) => s, None => { e::log(0xB0E1); e::exit(1) } };
     let va = match e::region_map(rslot) { Some(v) => v, None => { e::log(0xB0E2); e::exit(1) } };
-    unsafe { ARCH_BASE = va; ARCH_LEN = 1024 * 1024; }
+    unsafe { ARCH_BASE = va; ARCH_LEN = arch_len_from_table(va); }
 
     // 2) Bootstrap: block driver + filesystem server (needed before any VFS).
     let mut fs_dpage: Option<usize> = None;
