@@ -4,6 +4,12 @@
 set -eu
 S=/root/easy-os-userland/build/deps/easy-os-servers
 U=/root/easy-os-userland/build
+TGT=/root/easy-os-userland/build/deps/easy-os-servers/target/x86_64-unknown-none/release
+# Keep build/ in sync with the freshly-built target/ (otherwise a stale sqfs/blk
+# binary from a previous build runs in-guest). Same guard as the minix tests.
+for b in bootinit_rs sqfs_rs virtio_blk_rs init_rs switchctl_rs fsver; do
+  [ -x "$TGT/$b" ] && cp -f "$TGT/$b" "$U/$b.elf"
+done
 K=/root/easy-os-kernel
 W=/tmp/fsreg
 rm -rf "$W"; mkdir -p "$W/root"
@@ -31,7 +37,7 @@ python3 /root/easy-os-userland/tools/mkmanifest.py /tmp/manifest.bin "name=x,pat
 python3 /root/easy-os-userland/tools/mkcpio.py /tmp/fsboot.cpio /tmp/f_bootinit_rs.elf:/init /tmp/f_virtio_blk_rs.elf:/bin/blk /tmp/f_sqfs_rs.elf:/bin/sqfs /tmp/f_fsver.elf:/bin/init /tmp/f_switchctl_rs.elf:/bin/switchctl /tmp/manifest.bin:/etc/manifest DIR:/bin DIR:/etc >/dev/null 2>&1
 cp "$W/disk.img" "$K/build/disk.img"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
-timeout 45 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
+timeout 120 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \

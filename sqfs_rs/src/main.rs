@@ -532,7 +532,7 @@ pub extern "C" fn _start() -> ! {
             let inode_ok = match fs.lookup(&pbuf[..pl]) {
                 Some((iref, _t)) => {
                     if fs.inode(iref, &mut ibuf[..]).is_some() {
-                        if rd16(&ibuf[..], 0) == 2 {
+                        if rd16(&ibuf[..], 0) == 2 || rd16(&ibuf[..], 0) == 9 {
                             Some(())
                         } else { None }
                     } else { None }
