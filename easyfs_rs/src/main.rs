@@ -1,30 +1,33 @@
-//! Disk-backed filesystem server, ring 3, safe Rust — `easyfs` (v2).
-//!
-//! Reads the "easyfs" on-disk layout from a virtio-blk disk (via the ring-3 blk
-//! driver, ep60/ep61) and serves files over capability IPC. File data and the
-//! directory listing live in a shared page (zero-copy); only small scalars cross
-//! IPC.
+//! Disk-backed filesystem server, ring 3, safe Rust — `easyfs` (v3).
 //!
 //! On-disk layout (see `tools/mkfs.py`):
-//!   sector 0: superblock
-//!     [0:8]   magic "EASYFS02"            (v1 was "EASYFS01": name[32]/sect@32/len@40)
-//!     [8:16]  file count (u64 LE)
+//!   sectors 0..T: superblock + file table, possibly spanning MULTIPLE sectors
+//!     [0:8]   magic "EASYFS03" (v1="EASYFS01", v2="EASYFS02")
+//!     [8:16]  entry count (u64 LE)
 //!     [16:]   entries, 64 bytes each: name[48], data_sector(u64)@48, length(u64)@56
-//!   file data sequentially from sector 1, ceil(len/512) sectors each.
-//!   Names are PATHS ("/bin/hello"); the table is flat (directories are implicit).
+//!             length bit63 = directory flag (a dir has len 0 and this bit set)
+//!   file data laid sequentially from sector T+1.
+//!
+//! v3 adds a real multi-sector table (no 7-file cap) and directories (entries whose
+//! name is a directory path; `mkdir` adds one, `readdir` lists children). Paths stay
+//! full ("/bin/x"); a directory is just an entry with the dir bit, and readdir
+//! returns the immediate children of a prefix — real directory behaviour without an
+//! inode tree, and wire-compatible with the v2 requests.
 //!
 //! fs IPC protocol on ep50 (req) / ep51 (reply), SharedPage#0 = data page:
 //!   req >= 0    legacy: cat file <req> (index) -> reply length; page[0..len], name@1024.
-//!   req == -2   ls: reply = file count; page[i*40] = name[32]+length(u64)   (legacy)
+//!   req == -2   ls: reply = file count; page[i*40] = name[32]+length(u64)
 //!   req == -3   mount: reply 1; page[0..]="easyfs", page[16..24]=count
 //!   req == -1   stop
-//!   req == -10  PATH_OPEN: path (NUL-terminated) at page[0..]; reply = (len<<16)|token
-//!               token = 1-based table index (>0) or 0 on not-found.
-//!   req == -11  READ_CHUNK: token at page[256], chunk index at page[264];
-//!               reply = bytes in this chunk; data at page[2048..2048+n].
-//!               Chunk size = 512B (one disk sector, blk-driver limit).
+//!   req == -10  PATH_OPEN: path at page[1024]; reply = (len<<16)|token (dir: len=0, dir bit set in reply bit63)
+//!   req == -11  READ_CHUNK: token@page[1280], chunk@page[1288]; reply n; data at page[512]
+//!   req == -12  OPEN: path@1024, flags@1296 (bit0 create, bit1 trunc); reply (len<<16)|token
+//!   req == -13  WRITE_CHUNK: token@1280, chunk@1288, payload@1536; reply CHUNK written
+//!   req == -14  MKDIR: path@1024; reply 1 ok / 0 fail
+//!   req == -15  READDIR: path@1024; reply = child count; page[0..] = child name[48] each
+//!   req == -16  UNLINK: path@1024; reply 1 ok / 0 fail
 //!
-//! Cap discovery by kind+order: SharedPage#0 = fs data page. Endpoints by id.
+//! Cap discovery by kind+order: SharedPage#0 = fs data page.
 
 #![no_std]
 #![no_main]
@@ -32,34 +35,30 @@
 
 use libeasyrt as e;
 
-const REQ_EP: u64 = 50; // fs request (RECV)
-const REP_EP: u64 = 51; // fs reply  (SEND)
-const DRV_REQ: u64 = 60; // blk driver request (SEND)
-const DRV_REP: u64 = 61; // blk driver reply  (RECV)
+const REQ_EP: u64 = 50;
+const REP_EP: u64 = 51;
+const DRV_REQ: u64 = 60;
+const DRV_REP: u64 = 61;
 
-const DIR_ENTRY: usize = 40; // legacy ls: name[32] + length(u64)
-const NAME_OFF: usize = 1024; // legacy cat: name goes here
+const DIR_ENTRY: usize = 40;
+const NAME_OFF: usize = 1024;
 const MAX_FILES: usize = 64;
 
-// v2 header/entry geometry
 const NAME_FIELD: usize = 48;
 const DSEC_OFF: usize = 48;
 const LEN_OFF: usize = 56;
 const ENTRY: usize = 64;
 const TABLE_OFF: usize = 16;
+const DIR_BIT: u64 = 1 << 63;
 
-// PATH_OPEN / READ_CHUNK page layout
-const P_PATH: usize = 1024; // path (blk writes only [0..512] slot0; keep path clear)
-const P_TOKEN: usize = 1280; // u64 token (disjoint from blk scratch/staging/ELF)
-const P_CHUNK: usize = 1288; // u64 chunk index
-const P_FLAGS: usize = 1296; // u64 open flags (bit0=create, bit1=truncate)
-const P_DATA: usize = 512; // chunk data lands here (blk uses [0..512])
-const P_WDATA: usize = 1536; // write payload for WRITE_CHUNK (clear of blk scratch/path)
+const P_PATH: usize = 1024;
+const P_TOKEN: usize = 1280;
+const P_CHUNK: usize = 1288;
+const P_FLAGS: usize = 1296;
+const P_DATA: usize = 512;
+const P_WDATA: usize = 1536;
 const CHUNK: usize = 512;
-// Superblock sector 0 holds at most 7 64-byte entries after the 16-byte header
-// (16 + 7*64 = 464 <= 512). We cap writes-visible files at 7 so the whole table
-// lives in one sector and persist is a single read-modify-write (simplest correct).
-const TABLE_MAX: usize = 7;
+
 const FLAG_CREATE: u64 = 1 << 0;
 const FLAG_TRUNC: u64 = 1 << 1;
 
@@ -90,7 +89,7 @@ fn wr64(p: *mut u8, v: u64) {
 #[derive(Clone, Copy)]
 struct Entry {
     data_sector: u64,
-    length: u64,
+    length: u64, // bit63 = dir flag
     name: [u8; NAME_FIELD],
 }
 
@@ -102,55 +101,69 @@ impl Entry {
         }
         &self.name[..n]
     }
+    fn is_dir(&self) -> bool { self.length & DIR_BIT != 0 }
+    fn size(&self) -> u64 { self.length & !DIR_BIT }
 }
 
-/// Ask the ring-3 blk driver to read `sector` into page slot `slot` (0..7).
 fn drv_read(sector: u64, slot: u64) -> u64 {
     e::send(DRV_REQ, sector * 8 + slot);
     e::recv(DRV_REP)
 }
-
-/// Ask the ring-3 blk driver to write `sector` from page slot `slot` (0..7).
 fn drv_write(sector: u64, slot: u64) -> u64 {
     e::send(DRV_REQ, (-(((sector * 8 + slot) as i64) + 2)) as u64);
     e::recv(DRV_REP)
 }
 
-/// High-water sector: one past the last data sector used by any entry. New files
-/// are placed here. Falls back to 1 (data starts right after the superblock).
+/// One past the last data sector used by any file entry (dirs use none).
 fn high_water(count: usize, ents: &[Entry; MAX_FILES]) -> u64 {
     let mut hi = 1u64;
     let mut i = 0usize;
     while i < count {
-        let end = ents[i].data_sector + (ents[i].length + 511) / 512;
-        if end > hi {
-            hi = end;
+        if !ents[i].is_dir() {
+            let end = ents[i].data_sector + (ents[i].size() + 511) / 512;
+            if end > hi { hi = end; }
         }
         i += 1;
     }
     hi
 }
 
-/// Persist the whole table into sector 0 (single read-modify-write): magic, count,
-/// then the entries. Writes via the blk driver from pg[0..512].
+/// Persist the WHOLE table across as many sectors as it needs. Each target sector
+/// is built directly in pg[0..512] from `ents[]` and written via the blk driver
+/// (no double buffer needed: the authoritative copy is the Rust array).
 fn flush_table(pg: *mut u8, count: usize, ents: &[Entry; MAX_FILES]) -> bool {
-    unsafe { core::ptr::write_bytes(pg, 0, 512) };
-    unsafe { core::ptr::copy_nonoverlapping(b"EASYFS02".as_ptr(), pg, 8) };
-    wr64(unsafe { pg.add(8) }, count as u64);
-    let mut i = 0usize;
-    while i < count {
-        let e = &ents[i];
-        let off = TABLE_OFF + i * ENTRY;
-        unsafe { core::ptr::copy_nonoverlapping(e.name.as_ptr(), pg.add(off), NAME_FIELD) };
-        wr64(unsafe { pg.add(off + DSEC_OFF) }, e.data_sector);
-        wr64(unsafe { pg.add(off + LEN_OFF) }, e.length);
-        i += 1;
+    let total = TABLE_OFF + count * ENTRY;
+    let nsec = (total + 511) / 512;
+    let mut s = 0usize;
+    while s < nsec {
+        unsafe { core::ptr::write_bytes(pg, 0, 512) };
+        if s == 0 {
+            unsafe { core::ptr::copy_nonoverlapping(b"EASYFS03".as_ptr(), pg, 8) };
+            wr64(unsafe { pg.add(8) }, count as u64);
+        }
+        // Place every entry whose bytes fall in this sector.
+        let mut i = 0usize;
+        while i < count {
+            let eoff = TABLE_OFF + i * ENTRY;
+            let esec = eoff / 512;
+            let ewithin = eoff % 512;
+            if esec == s {
+                let e = &ents[i];
+                unsafe { core::ptr::copy_nonoverlapping(e.name.as_ptr(), pg.add(ewithin), NAME_FIELD) };
+                wr64(unsafe { pg.add(ewithin + DSEC_OFF) }, e.data_sector);
+                wr64(unsafe { pg.add(ewithin + LEN_OFF) }, e.length);
+            }
+            i += 1;
+        }
+        if drv_write(s as u64, 0) != 0 {
+            return false;
+        }
+        s += 1;
     }
-    drv_write(0, 0) == 0
+    true
 }
 
-/// Read the on-disk table entry `i` (may be on a later sector for i>=8). Reads
-/// the relevant sector into slot 0 and copies the 64-byte entry out.
+/// Read on-disk table entry `i` (across sectors) into ents[i].
 fn read_entry(pg: *mut u8, i: usize, ents: &mut [Entry; MAX_FILES]) -> bool {
     let byte_off = TABLE_OFF + i * ENTRY;
     let sector = (byte_off / 512) as u64;
@@ -171,7 +184,6 @@ fn read_entry(pg: *mut u8, i: usize, ents: &mut [Entry; MAX_FILES]) -> bool {
     true
 }
 
-/// Find a table index whose name == `path`. Returns 1-based token or 0.
 fn lookup(count: usize, ents: &[Entry; MAX_FILES], path: &[u8]) -> usize {
     let mut i = 0usize;
     while i < count {
@@ -183,61 +195,68 @@ fn lookup(count: usize, ents: &[Entry; MAX_FILES], path: &[u8]) -> usize {
     0
 }
 
+/// True if `parent` is a strict prefix of `child` followed by '/'.
+fn is_child(parent: &[u8], child: &[u8]) -> bool {
+    if parent.len() >= child.len() { return false; }
+    if &child[..parent.len()] != parent { return false; }
+    child[parent.len()] == b'/'
+}
+
+fn read_path(pg: *mut u8) -> &'static [u8] {
+    let mut plen = 0usize;
+    while plen < 255 && unsafe { *pg.add(P_PATH + plen) } != 0 { plen += 1; }
+    unsafe { core::slice::from_raw_parts(pg.add(P_PATH), plen) }
+}
+
+fn create_entry(path: &[u8], dir: bool, count: &mut usize, ents: &mut [Entry; MAX_FILES]) -> usize {
+    if *count >= MAX_FILES { return 0; }
+    let dsec = high_water(*count, ents);
+    let mut name = [0u8; NAME_FIELD];
+    let nb = core::cmp::min(path.len(), NAME_FIELD - 1);
+    for k in 0..nb { name[k] = path[k]; }
+    let len = if dir { DIR_BIT } else { 0 };
+    ents[*count] = Entry { data_sector: dsec, length: len, name };
+    *count += 1;
+    *count
+}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
 
     let page_slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
-        Some(s) => s,
-        None => { e::log(BAD); e::exit(1); }
+        Some(s) => s, None => { e::log(BAD); e::exit(1); }
     };
     let page = match e::map_shared(page_slot) {
-        Some(p) => p,
-        None => { e::log(BAD); e::exit(1); }
+        Some(p) => p, None => { e::log(BAD); e::exit(1); }
     };
     let pg = page as *mut u8;
 
-    // Read + verify the superblock (sector 0).
-    if drv_read(0, 0) != 0 {
-        e::log(BAD);
-        e::exit(1);
-    }
+    if drv_read(0, 0) != 0 { e::log(BAD); e::exit(1); }
     let magic = unsafe { core::slice::from_raw_parts(pg, 8) };
-    // Accept v2 (path table) or legacy v1.
+    let v3 = magic == b"EASYFS03";
     let v2 = magic == b"EASYFS02";
-    if !v2 && magic != b"EASYFS01" {
-        e::log(BAD);
-        e::exit(1);
-    }
+    let v1 = magic == b"EASYFS01";
+    if !v3 && !v2 && !v1 { e::log(BAD); e::exit(1); }
     let mut count = rd64(unsafe { pg.add(8) }) as usize;
-    if count > MAX_FILES {
-        count = MAX_FILES;
-    }
+    if count > MAX_FILES { count = MAX_FILES; }
 
     let mut ents = [Entry { data_sector: 0, length: 0, name: [0u8; NAME_FIELD] }; MAX_FILES];
 
-    if v2 {
-        // Parse the path table (may span sectors; re-read as needed).
+    if v3 || v2 {
+        if drv_read(0, 0) != 0 { e::log(BAD); e::exit(1); }
+        // v2 entries used length without the dir bit; read as-is.
         for i in 0..count {
-            if !read_entry(pg, i, &mut ents) {
-                e::log(0x7B00 | i as u64);
-                e::exit(1);
-            }
+            if !read_entry(pg, i, &mut ents) { e::log(0x7B00 | i as u64); e::exit(1); }
         }
     } else {
-        // Legacy v1 geometry: name[32]@0, data_sector@32, length@40.
+        // v1 geometry.
         if drv_read(0, 0) != 0 { e::log(BAD); e::exit(1); }
         for i in 0..count {
             let ep = unsafe { pg.add(16 + i * 64) };
             let mut name = [0u8; NAME_FIELD];
-            for k in 0..32 {
-                name[k] = unsafe { *ep.add(k) };
-            }
-            ents[i] = Entry {
-                data_sector: rd64(unsafe { ep.add(32) }),
-                length: rd64(unsafe { ep.add(40) }),
-                name,
-            };
+            for k in 0..32 { name[k] = unsafe { *ep.add(k) }; }
+            ents[i] = Entry { data_sector: rd64(unsafe { ep.add(32) }), length: rd64(unsafe { ep.add(40) }), name };
         }
     }
     e::log(PARSED);
@@ -245,156 +264,128 @@ pub extern "C" fn _start() -> ! {
 
     loop {
         let req = e::recv(REQ_EP) as i64;
-        if req == -1 {
-            break;
-        }
+        if req == -1 { break; }
+
         if req == -10 {
-            // PATH_OPEN: path string at P_PATH.
-            let mut plen = 0usize;
-            while plen < 255 && unsafe { *pg.add(P_PATH + plen) } != 0 {
-                plen += 1;
-            }
-            let path = unsafe { core::slice::from_raw_parts(pg.add(P_PATH), plen) };
+            // PATH_OPEN -> (size<<16)|token; dir => bit63 set in reply.
+            let path = read_path(pg);
             let tok = lookup(count, &ents, path);
-            if tok == 0 {
-                e::send(REP_EP, 0);
-            } else {
-                let len = ents[tok - 1].length;
-                e::send(REP_EP, (len << 16) | (tok as u64 & 0xffff));
+            if tok == 0 { e::send(REP_EP, 0); }
+            else {
+                let e = ents[tok - 1];
+                let sz = e.size() & 0x7fff;
+                let dirmark = if e.is_dir() { DIR_BIT } else { 0 };
+                e::send(REP_EP, (sz << 16) | (tok as u64 & 0xffff) | dirmark);
             }
             continue;
         }
         if req == -12 {
-            // OPEN: path at P_PATH, flags at P_FLAGS. Returns handle = (len<<16)|token.
-            // flags bit0=create, bit1=truncate. This is the fd-style entry: the token
-            // IS the handle (a stable index into the table) that later READ/WRITE/CLOSE
-            // operate on. (M2: handle = table index; a fuller per-fd state is future work.)
-            let mut plen = 0usize;
-            while plen < 255 && unsafe { *pg.add(P_PATH + plen) } != 0 {
-                plen += 1;
-            }
-            let path = unsafe { core::slice::from_raw_parts(pg.add(P_PATH), plen) };
+            // OPEN (create/truncate) -> (size<<16)|token.
+            let path = read_path(pg);
             let flags = rd64(unsafe { pg.add(P_FLAGS) });
             let mut tok = lookup(count, &ents, path);
             if tok == 0 {
-                if flags & FLAG_CREATE == 0 {
-                    e::send(REP_EP, 0);
-                    continue;
-                }
-                if count >= TABLE_MAX {
-                    e::send(REP_EP, 0); // table full (single-sector table cap)
-                    continue;
-                }
-                // New file: place its data at the high-water sector, length 0.
-                let dsec = high_water(count, &ents);
-                let mut name = [0u8; NAME_FIELD];
-                let nb = core::cmp::min(plen, NAME_FIELD - 1);
-                for k in 0..nb { name[k] = path[k]; }
-                ents[count] = Entry { data_sector: dsec, length: 0, name };
-                count += 1;
-                tok = count;
-                if !flush_table(pg, count, &ents) {
-                    e::send(REP_EP, 0);
-                    continue;
-                }
+                if flags & FLAG_CREATE == 0 { e::send(REP_EP, 0); continue; }
+                tok = create_entry(path, false, &mut count, &mut ents);
+                if tok == 0 { e::send(REP_EP, 0); continue; }
+                if !flush_table(pg, count, &ents) { e::send(REP_EP, 0); continue; }
             } else if flags & FLAG_TRUNC != 0 {
                 ents[tok - 1].length = 0;
-                if !flush_table(pg, count, &ents) {
-                    e::send(REP_EP, 0);
-                    continue;
-                }
+                if !flush_table(pg, count, &ents) { e::send(REP_EP, 0); continue; }
             }
-            let len = ents[tok - 1].length;
+            let len = ents[tok - 1].size();
             e::send(REP_EP, (len << 16) | (tok as u64 & 0xffff));
             continue;
         }
+        if req == -14 {
+            // MKDIR
+            let path = read_path(pg);
+            let tok = lookup(count, &ents, path);
+            let ok = if tok != 0 {
+                ents[tok - 1].is_dir()
+            } else {
+                let t = create_entry(path, true, &mut count, &mut ents);
+                t != 0 && flush_table(pg, count, &ents)
+            };
+            e::send(REP_EP, if ok { 1 } else { 0 });
+            continue;
+        }
+        if req == -15 {
+            // READDIR: immediate children of a dir path -> count; page[0..] = name[48] each.
+            let path = read_path(pg);
+            let mut n = 0usize;
+            let mut i = 0usize;
+            while i < count && n < 64 {
+                let e = ents[i];
+                if is_child(path, e.name_bytes()) {
+                    let d = unsafe { pg.add(n * NAME_FIELD) };
+                    for k in 0..NAME_FIELD { unsafe { *d.add(k) = e.name[k]; } }
+                    n += 1;
+                }
+                i += 1;
+            }
+            e::send(REP_EP, n as u64);
+            continue;
+        }
+        if req == -16 {
+            // UNLINK
+            let path = read_path(pg);
+            let tok = lookup(count, &ents, path);
+            if tok == 0 { e::send(REP_EP, 0); continue; }
+            let mut i = tok - 1;
+            while i + 1 < count { ents[i] = ents[i + 1]; i += 1; }
+            count -= 1;
+            e::send(REP_EP, if flush_table(pg, count, &ents) { 1 } else { 0 });
+            continue;
+        }
         if req == -13 {
-            // WRITE_CHUNK: token at P_TOKEN, chunk index at P_CHUNK, payload at P_WDATA.
-            // Writes up to CHUNK bytes at chunk*CHUNK. Extends the file length. Persists.
             let tok = rd64(unsafe { pg.add(P_TOKEN) }) as usize;
             let chunk = rd64(unsafe { pg.add(P_CHUNK) }) as usize;
-            if tok == 0 || tok > count {
-                e::send(REP_EP, 0);
-                continue;
-            }
+            if tok == 0 || tok > count || ents[tok - 1].is_dir() { e::send(REP_EP, 0); continue; }
             let off = chunk * CHUNK;
             let sector = ents[tok - 1].data_sector + (off / 512) as u64;
-            // Copy payload (P_WDATA) into blk slot 0, then write the sector.
-            let n = CHUNK;
-            for k in 0..n {
-                unsafe { *pg.add(k) = *pg.add(P_WDATA + k) };
-            }
-            if drv_write(sector, 0) != 0 {
-                e::send(REP_EP, 0);
-                continue;
-            }
-            // Extend length if needed.
+            for k in 0..CHUNK { unsafe { *pg.add(k) = *pg.add(P_WDATA + k) }; }
+            if drv_write(sector, 0) != 0 { e::send(REP_EP, 0); continue; }
             let newlen = (off + CHUNK) as u64;
-            if newlen > ents[tok - 1].length {
+            if newlen > ents[tok - 1].size() {
                 ents[tok - 1].length = newlen;
-                if !flush_table(pg, count, &ents) {
-                    e::send(REP_EP, 0);
-                    continue;
-                }
+                if !flush_table(pg, count, &ents) { e::send(REP_EP, 0); continue; }
             }
             e::send(REP_EP, CHUNK as u64);
             continue;
         }
         if req == -11 {
-            // READ_CHUNK: token at P_TOKEN, chunk index at P_CHUNK.
             let tok = rd64(unsafe { pg.add(P_TOKEN) }) as usize;
             let chunk = rd64(unsafe { pg.add(P_CHUNK) }) as usize;
-            if tok == 0 || tok > count {
-                e::send(REP_EP, 0);
-                continue;
-            }
+            if tok == 0 || tok > count { e::send(REP_EP, 0); continue; }
             let ent = ents[tok - 1];
             let off = chunk * CHUNK;
-            if off >= ent.length as usize {
-                e::send(REP_EP, 0);
-                continue;
-            }
-            let n = core::cmp::min(CHUNK, ent.length as usize - off);
+            let len = ent.size() as usize;
+            if off >= len { e::send(REP_EP, 0); continue; }
+            let n = core::cmp::min(CHUNK, len - off);
             let sector = ent.data_sector + (off / 512) as u64;
             let within = off % 512;
-            if drv_read(sector, 0) != 0 {
-                e::send(REP_EP, 0);
-                continue;
-            }
-            // Copy [within..within+n] from slot 0 to P_DATA (n<=512, within<512).
+            if drv_read(sector, 0) != 0 { e::send(REP_EP, 0); continue; }
             if within == 0 {
-                for k in 0..n {
-                    unsafe { *pg.add(P_DATA + k) = *pg.add(k); }
-                }
+                for k in 0..n { unsafe { *pg.add(P_DATA + k) = *pg.add(k); } }
             } else {
-                // Chunk straddles a sector boundary only if CHUNK != 512; here CHUNK==512
-                // and off is a multiple of 512 iff chunk*512, so within==0 always. Keep the
-                // branch for safety if CHUNK/sector sizes diverge later.
-                for k in 0..n {
-                    unsafe { *pg.add(P_DATA + k) = *pg.add((within + k) % 512); }
-                }
+                for k in 0..n { unsafe { *pg.add(P_DATA + k) = *pg.add((within + k) % 512); } }
             }
             e::send(REP_EP, n as u64);
             continue;
         }
         if req == -2 {
-            // ls (legacy): flat listing.
             for i in 0..count {
                 let d = unsafe { pg.add(i * DIR_ENTRY) };
-                for k in 0..32 {
-                    unsafe { *d.add(k) = ents[i].name[k]; }
-                }
-                wr64(unsafe { d.add(32) }, ents[i].length);
+                for k in 0..32 { unsafe { *d.add(k) = ents[i].name[k]; } }
+                wr64(unsafe { d.add(32) }, ents[i].size());
             }
             e::send(REP_EP, count as u64);
             continue;
         }
         if req == -3 {
-            // mount
             let nm = b"easyfs";
-            for (k, &b) in nm.iter().enumerate() {
-                unsafe { *pg.add(k) = b; }
-            }
+            for (k, &b) in nm.iter().enumerate() { unsafe { *pg.add(k) = b; } }
             unsafe { *pg.add(nm.len()) = 0; }
             wr64(unsafe { pg.add(16) }, count as u64);
             e::send(REP_EP, 1);
@@ -404,20 +395,13 @@ pub extern "C" fn _start() -> ! {
             e::send(REP_EP, 0);
             continue;
         }
-        // legacy cat file <req> (index)
         let ent = ents[req as usize];
-        let r = drv_read(ent.data_sector, 0);
-        if r != 0 {
-            e::send(REP_EP, 0);
-            continue;
-        }
-        for k in 0..32 {
-            unsafe { *pg.add(NAME_OFF + k) = ent.name[k]; }
-        }
-        e::send(REP_EP, ent.length);
+        if drv_read(ent.data_sector, 0) != 0 { e::send(REP_EP, 0); continue; }
+        for k in 0..32 { unsafe { *pg.add(NAME_OFF + k) = ent.name[k]; } }
+        e::send(REP_EP, ent.size());
     }
 
-    e::send(DRV_REQ, u64::MAX); // stop the blk driver (-1)
+    e::send(DRV_REQ, u64::MAX);
     e::log(DONE);
     e::exit(0);
 }
