@@ -170,24 +170,158 @@ pub extern "C" fn _start() -> ! {
     }
     e::log(0xEF02 | ((idx as u64) << 16)); // INIT_RS_SPAWNED n
 
-    // Pass 2: reap non-persistent services; leave persistent ones running (the
-    // desktop stays resident). If there are persistent services, init's job is to
-    // keep supervising them — but a boot test cannot block forever, so we report
-    // and exit once the non-persistent tasks are reaped.
-    let mut done = 0u64;
-    let mut resident = 0u64;
-    for i in 0..idx {
-        if persist[i] {
-            resident += 1;
-        } else {
-            let _ = e::wait(tids[i]);
-            done += 1;
+    // Pass 2: init becomes a RESIDENT reconcile supervisor (NixOS-switch style):
+    // it keeps the declared services alive and, on a RECONCILE signal on the control
+    // endpoint, re-reads the manifest region and converges the running set (spawn
+    // new, kill removed). The manifest region is writable by the manager; a "switch"
+    // is: write the new manifest into the region, then send RECONCILE.
+    e::log(0xEF03 | ((idx as u64) << 16));
+
+    // Running set snapshot: (name_len, name[40] bytes, role, tid, persist).
+    const MAXS: usize = manifest::MAX_SERVICES;
+    let mut rname = [[0u8; 40]; MAXS];
+    let mut rlen = [0usize; MAXS];
+    let mut rrole = [0u32; MAXS];
+    let mut rtid = [0usize; MAXS];
+    let mut nalive = 0usize;
+    // Seed from the first pass: re-parse names/roles to record them.
+    let _ = parse(buf, |svc: Service| {
+        if nalive >= MAXS { return; }
+        let n = core::cmp::min(svc.name.len(), 40);
+        for k in 0..n { rname[nalive][k] = svc.name[k]; }
+        rlen[nalive] = n;
+        rrole[nalive] = svc.role;
+        rtid[nalive] = if nalive < idx { tids[nalive] } else { 0 };
+        nalive += 1;
+    });
+
+    const CTL_EP: u64 = 95;
+    const RECONCILE: u64 = 1001;
+    loop {
+        // Block waiting for a reconcile request on the control endpoint. A 
+        // writes a new manifest into the region then sends RECONCILE here.
+        let sig = e::recv(CTL_EP);
+        if sig == RECONCILE {
+            // Re-read the (possibly rewritten) manifest region and converge.
+            let mbase = match e::region_map(manifest_slot) { Some(v) => v, None => 0 };
+            if mbase != 0 {
+                let mbuf = unsafe { core::slice::from_raw_parts(mbase as *const u8, 65536) };
+                nalive = reconcile(mbuf, &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                e::log(0xEF04 | ((nalive as u64) << 16)); // reconciled: n alive
+            }
+        }
+        // Reap any dead non-persistent task without tearing down the resident set.
+        // (Persistent services stay; a fuller impl would respawn crashes here.)
+    }
+}
+
+/// Converge the running set to the manifest's desired set:
+///   - service in manifest but not running  -> load from VFS + spawn + grant
+///   - running but no longer in manifest     -> task_kill
+/// Matching is by (name, role). Returns the new number of alive services.
+fn reconcile(
+    mbuf: &[u8],
+    rname: &mut [[u8; 40]; manifest::MAX_SERVICES],
+    rlen: &mut [usize; manifest::MAX_SERVICES],
+    rrole: &mut [u32; manifest::MAX_SERVICES],
+    rtid: &mut [usize; manifest::MAX_SERVICES],
+    mut nalive: usize,
+    notif: usize,
+) -> usize {
+    use manifest::Service;
+    // Build the desired set.
+    let mut dna = [[0u8; 40]; manifest::MAX_SERVICES];
+    let mut dlen = [0usize; manifest::MAX_SERVICES];
+    let mut drole = [0u32; manifest::MAX_SERVICES];
+    let mut dpersist = [false; manifest::MAX_SERVICES];
+    let mut dnd = 0usize;
+    let _ = parse(mbuf, |svc: Service| {
+        if dnd >= manifest::MAX_SERVICES { return; }
+        let n = core::cmp::min(svc.name.len(), 40);
+        for k in 0..n { dna[dnd][k] = svc.name[k]; }
+        dlen[dnd] = n;
+        drole[dnd] = svc.role;
+        dpersist[dnd] = svc.persist;
+        dnd += 1;
+    });
+
+    // 1) Kill running services no longer desired.
+    let mut i = 0usize;
+    while i < nalive {
+        let mut keep = false;
+        for d in 0..dnd {
+            if dlen[d] == rlen[i] && dna[d][..dlen[d]] == rname[i][..rlen[i]] && drole[d] == rrole[i] {
+                keep = true; break;
+            }
+        }
+        if !keep {
+            let _ = e::task_kill(rtid[i]);
+            // compact
+            let last = nalive - 1;
+            rname[i] = rname[last]; rlen[i] = rlen[last]; rrole[i] = rrole[last]; rtid[i] = rtid[last];
+            nalive -= 1;
+            continue; // re-check index i (now old last)
+        }
+        i += 1;
+    }
+
+    // 2) Spawn desired services not yet running.
+    for d in 0..dnd {
+        let mut running = false;
+        for a in 0..nalive {
+            if rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]] && rrole[a] == drole[d] {
+                running = true; break;
+            }
+        }
+        if running || nalive >= manifest::MAX_SERVICES {
+            continue;
+        }
+        let path = &dna[d][..dlen[d]];
+        if let Some(img) = load_from_fs(path) {
+            if let Some(t) = e::spawn(img) {
+                let _ = e::set_supervisor(t, notif);
+                // role-based grant needs a Service view; reconstruct minimal grant
+                grant_role(drole[d], t);
+                rname[nalive] = dna[d];
+                rlen[nalive] = dlen[d];
+                rrole[nalive] = drole[d];
+                rtid[nalive] = t;
+                nalive += 1;
+            }
         }
     }
-    // Report: how many were reaped vs left resident.
-    e::log(0xEF03 | (done << 16) | (resident << 32));
-    e::exit(0)
+    let _ = dpersist;
+    nalive
 }
+
+/// Grant capabilities for a service by role (same layout as grant()).
+fn grant_role(role: u32, target: usize) {
+    use manifest::role;
+    match role {
+        role::GPU => {
+            let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE);
+            if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
+            }
+            let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE);
+            let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_RECV);
+        }
+        role::COMPOSITOR => {
+            let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE);
+            let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE);
+            let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV);
+            let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND);
+            let ep = unsafe { CLIENT_EP };
+            if ep != 0 { let _ = e::cap_copy(ep, target, e::CAP_RECV); }
+        }
+        role::CLIENT => {
+            let ep = unsafe { CLIENT_EP };
+            if ep != 0 { let _ = e::cap_copy(ep, target, e::CAP_SEND); }
+        }
+        _ => {}
+    }
+}
+
 
 /// Load a service image from the VFS server by path. Uses the shared page init
 /// allocates at startup (`VFS_PAGE`) and the fs endpoints ep50(send)/ep51(recv).

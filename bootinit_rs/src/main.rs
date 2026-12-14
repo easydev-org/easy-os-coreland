@@ -95,6 +95,38 @@ fn find_dev(want: u32) -> Option<u64> {
     None
 }
 
+
+fn w64(buf: &mut [u8], off: usize, v: u64) {
+    let mut x = v;
+    for i in 0..8usize { buf[off + i] = (x & 0xff) as u8; x >>= 8; }
+}
+#[inline]
+fn w64_unsafe(p: *mut u8, off: usize, v: u64) {
+    let mut x = v;
+    for i in 0..8usize { unsafe { *p.add(off + i) = (x & 0xff) as u8; } x >>= 8; }
+}
+#[inline]
+fn rd64(p: *const u8, off: usize) -> u64 {
+    let mut v = 0u64; let mut i = 7i32;
+    while i >= 0 { v = (v << 8) | unsafe { *p.add(off + i as usize) } as u64; i -= 1; }
+    v
+}
+/// Walk a manifest buffer at `base`, returning its byte length (end offset).
+fn manifest_scan_len(base: usize) -> usize {
+    let p = base as *const u8;
+    let n = unsafe { rd64(p, 16) } as usize;
+    let mut off = 24usize;
+    for _ in 0..n {
+        let nl = unsafe { rd64(p, off) } as usize; off += 8;
+        off += (nl + 7) & !7;
+        off += 8 + 8; // need + flags
+        let el = unsafe { rd64(p, off) }; off += 8;
+        if el != u64::MAX { off += ((el as usize) + 7) & !7; }
+    }
+    off
+}
+fn grant_ep_noop() {}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
@@ -133,30 +165,67 @@ pub extern "C" fn _start() -> ! {
 
     // 3) Declarative init: publish /etc/manifest into a region, spawn bin/init, and
     // hand it the manifest region + the fs data page + fs endpoints. init reads the
-    // manifest and spawns all remaining services FROM THE ROOTFS via the VFS.
+    // manifest and spawns the services FROM THE ROOTFS via the VFS. init then stays
+    // resident as a reconcile supervisor.
+    let mut switch_handle: Option<(usize, usize, usize)> = None; // (mva, mr, init_tid)
     if let (Some(init_img), Some(manifest)) = (
         load(b"bin/init").or_else(|| load(b"/bin/init")),
         load(b"etc/manifest").or_else(|| load(b"/etc/manifest")),
     ) {
         let mlen = manifest.len();
         let mpages = (mlen + 4095) / 4096;
-        let mut spawned = false;
         if let Some(mu) = e::untyped_create(mpages as u64) {
             if let Some(mr) = e::region_create_from_untyped(mu, 0, mpages as u64) {
                 if let Some(mva) = e::region_map(mr) {
                     unsafe { core::ptr::copy_nonoverlapping(manifest.as_ptr(), mva as *mut u8, mlen); }
                     if let Some(it) = e::spawn(init_img) {
-                        let _ = e::cap_copy(mr, it, e::CAP_READ | e::CAP_WRITE); // manifest (CAP_REGION#0)
+                        let _ = e::cap_copy(mr, it, e::CAP_READ | e::CAP_WRITE);
                         if let Some(dp) = fs_dpage { let _ = e::cap_copy(dp, it, e::CAP_READ | e::CAP_WRITE); }
                         grant_ep(it, 50, e::CAP_SEND);
                         grant_ep(it, 51, e::CAP_RECV);
-                        e::log(0xB0D2); // declarative init spawned
-                        spawned = true;
+                        grant_ep(it, 95, e::CAP_RECV); // init listens here for RECONCILE (switch)
+                        e::log(0xB0D2);
+                        switch_handle = Some((mva, mr, it));
                     }
                 }
             }
         }
-        let _ = spawned;
+    }
+
+    // 3b) SWITCH demo (NixOS `nixos-rebuild switch` equivalent): after init has
+    // brought up the initial service set, write an EXTENDED manifest into the same
+    // region (append one /bin/hello path service) and signal RECONCILE on ep95.
+    // init re-reads the manifest and converges: the new service is spawned, removed
+    // ones killed. This proves declarative hot-switch without rebooting.
+    if let Some((mva, _mr, _it)) = switch_handle {
+        // Let init finish the initial bring-up.
+        for _ in 0..3_000_000u64 { e::yield_now(); }
+        // Find the current manifest byte length by walking (name_len at 24, etc.).
+        let cur_len = manifest_scan_len(mva);
+        // Append a new service record: name "/bin/hello", need 1 (CLOCK), flags 0,
+        // elf_len = PATH_MARKER, and bump the service count at offset 16.
+        let newname = b"/bin/hello";
+        let npad = (newname.len() + 7) & !7usize;
+        let mut rec = [0u8; 64];
+        let mut rl = 0usize;
+        w64(&mut rec, 0, newname.len() as u64); rl += 8;
+        for (k, &b) in newname.iter().enumerate() { rec[rl + k] = b; }
+        rl += npad;
+        w64(&mut rec, rl, 1); rl += 8;                 // need: CLOCK
+        w64(&mut rec, rl, 0); rl += 8;                 // flags
+        w64(&mut rec, rl, u64::MAX); rl += 8;          // elf_len = PATH_MARKER
+        unsafe {
+            let p = mva as *mut u8;
+            core::ptr::copy_nonoverlapping(rec.as_ptr(), p.add(cur_len), rl);
+            // bump count
+            let cnt = rd64(p, 16) + 1;
+            w64_unsafe(p, 16, cnt);
+        }
+        e::log(0xB0D3); // switch: manifest extended
+        // Signal init to reconcile.
+        let _ = grant_ep_noop();
+        e::send(95, 1001); // RECONCILE
+        e::log(0xB0D4); // switch signaled
     }
 
     e::log(0xB0D1); // root task bring-up done
