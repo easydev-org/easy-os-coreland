@@ -267,26 +267,6 @@ pub extern "C" fn _start() -> ! {
         nalive += 1;
     });
 
-    // Optional easyfs v3 self-test: run it here, AFTER all services are loaded
-    // from the VFS and BEFORE the reconcile loop, so the single fs channel
-    // (ep50/51 + shared data page) is never driven by two clients at once.
-    // A product image simply omits /bin/fstest and this is a no-op.
-    if let Some(ft_img) = load_from_fs(b"bin/fstest").or_else(|| load_from_fs(b"/bin/fstest")) {
-        if let Some(ft) = e::spawn(ft_img) {
-            if let Some(dp) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
-                let _ = e::cap_copy(dp, ft, e::CAP_READ | e::CAP_WRITE);
-            }
-            if let Some(se) = e::cap_find(e::CAP_ENDPOINT, FS_REQ) {
-                let _ = e::cap_copy(se as usize, ft, e::CAP_SEND);
-            }
-            if let Some(re) = e::cap_find(e::CAP_ENDPOINT, FS_REP) {
-                let _ = e::cap_copy(re as usize, ft, e::CAP_RECV);
-            }
-            e::log(0xEF07); // fstest spawned by init (serialized fs owner)
-            let _ = e::wait(ft); // collect it before touching the fs channel again
-        }
-    }
-
     const CTL_EP: u64 = 95;
     const RECONCILE: u64 = 1001; // re-read the manifest region and converge
     const SWITCH: u64 = 1002;    // apply a staged manifest (from the control page)
