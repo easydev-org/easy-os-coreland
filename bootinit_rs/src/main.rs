@@ -192,18 +192,22 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // 3b) SWITCH demo (NixOS `nixos-rebuild switch` equivalent): after init has
-    // brought up the initial service set, write an EXTENDED manifest into the same
-    // region (append one /bin/hello path service) and signal RECONCILE on ep95.
-    // init re-reads the manifest and converges: the new service is spawned, removed
-    // ones killed. This proves declarative hot-switch without rebooting.
+    // 3b) SWITCH + ROLLBACK demo (NixOS `nixos-rebuild switch` / `--rollback`):
+    //   gen 1  = the boot manifest (4 desktop services)
+    //   switch = write gen 2 (gen 1 + an extra /bin/hello service) + RECONCILE
+    //   rollback = restore gen 1 bytes + RECONCILE (hello is then killed)
+    // Generation identity is the manifest content itself (like a Nix store path);
+    // "rollback" restores the previous generation's bytes. All hot — no reboot.
     if let Some((mva, _mr, _it)) = switch_handle {
+        // Save gen 1 bytes so we can roll back to them.
+        let gen1_len = manifest_scan_len(mva);
+        const MAXGEN: usize = 4096;
+        let mut gen1 = [0u8; MAXGEN];
+        let save = core::cmp::min(gen1_len, MAXGEN);
+        unsafe { core::ptr::copy_nonoverlapping(mva as *const u8, gen1.as_mut_ptr(), save); }
+
         // Let init finish the initial bring-up.
-        for _ in 0..3_000_000u64 { e::yield_now(); }
-        // Find the current manifest byte length by walking (name_len at 24, etc.).
-        let cur_len = manifest_scan_len(mva);
-        // Append a new service record: name "/bin/hello", need 1 (CLOCK), flags 0,
-        // elf_len = PATH_MARKER, and bump the service count at offset 16.
+        // ---- switch to gen 2 (append /bin/hello) ----
         let newname = b"/bin/hello";
         let npad = (newname.len() + 7) & !7usize;
         let mut rec = [0u8; 64];
@@ -216,16 +220,20 @@ pub extern "C" fn _start() -> ! {
         w64(&mut rec, rl, u64::MAX); rl += 8;          // elf_len = PATH_MARKER
         unsafe {
             let p = mva as *mut u8;
-            core::ptr::copy_nonoverlapping(rec.as_ptr(), p.add(cur_len), rl);
-            // bump count
+            core::ptr::copy_nonoverlapping(rec.as_ptr(), p.add(gen1_len), rl);
             let cnt = rd64(p, 16) + 1;
             w64_unsafe(p, 16, cnt);
         }
-        e::log(0xB0D3); // switch: manifest extended
-        // Signal init to reconcile.
-        let _ = grant_ep_noop();
-        e::send(95, 1001); // RECONCILE
-        e::log(0xB0D4); // switch signaled
+        e::log(0xB0D3); // gen2 written
+        e::send(95, 1001); // RECONCILE -> adds /bin/hello
+        e::log(0xB0D4); // gen2 switch signaled
+
+        // Let init reconcile and run the new service.
+        // ---- rollback to gen 1 (restore original bytes, remove /bin/hello) ----
+        unsafe { core::ptr::copy_nonoverlapping(gen1.as_ptr(), mva as *mut u8, save); }
+        e::log(0xB0D5); // rolled back to gen1
+        e::send(95, 1001); // RECONCILE -> kills /bin/hello
+        e::log(0xB0D6); // rollback signaled
     }
 
     e::log(0xB0D1); // root task bring-up done
