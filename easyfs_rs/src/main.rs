@@ -49,10 +49,10 @@ const ENTRY: usize = 64;
 const TABLE_OFF: usize = 16;
 
 // PATH_OPEN / READ_CHUNK page layout
-const P_PATH: usize = 0; // path string, NUL-terminated
-const P_TOKEN: usize = 256; // u64 token (1-based index)
-const P_CHUNK: usize = 264; // u64 chunk index
-const P_DATA: usize = 2048; // chunk data lands here
+const P_PATH: usize = 1024; // path (blk writes only [0..512] slot0; keep path clear)
+const P_TOKEN: usize = 1280; // u64 token (disjoint from blk scratch/staging/ELF)
+const P_CHUNK: usize = 1288; // u64 chunk index
+const P_DATA: usize = 512; // chunk data lands here (blk uses [0..512])
 const CHUNK: usize = 512;
 
 const UP: u64 = 0x7001;

@@ -103,7 +103,7 @@ pub extern "C" fn _start() -> ! {
         // Resolve the image: inline ELF, or load from the VFS by path.
         let image: &[u8] = if svc.is_path {
             match load_from_fs(svc.name) {
-                Some(img) => img,
+                Some(img) => { e::log(0xEF10); img } // INIT_RS_LOADED_FROM_VFS
                 None => { e::log(0xEFB4); return; }
             }
         } else {
@@ -167,12 +167,14 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
         return None;
     }
     let pg = base as *mut u8;
-    // Write path (NUL-terminated) at page[0].
+    // Write path (NUL-terminated) at page[1024]; the fs/blk only touch [0..512]
+    // (superblock temp) and [2048..] (chunk data), so this region is stable.
+    const P_PATH: usize = 1024;
     let n = core::cmp::min(path.len(), 255);
     for i in 0..n {
-        unsafe { *pg.add(i) = path[i]; }
+        unsafe { *pg.add(P_PATH + i) = path[i]; }
     }
-    unsafe { *pg.add(n) = 0; }
+    unsafe { *pg.add(P_PATH + n) = 0; }
     // PATH_OPEN (-10): reply = (len<<16) | token.
     e::send(FS_REQ, 0u64.wrapping_sub(10));
     let rep = e::recv(FS_REP);
@@ -190,17 +192,22 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     let mut off = 0usize;
     let mut chunk = 0usize;
     while off < len {
-        wr64p(pg, 256, tok);
-        wr64p(pg, 264, chunk as u64);
+        wr64p(pg, 1280, tok);
+        wr64p(pg, 1288, chunk as u64);
         e::send(FS_REQ, 0u64.wrapping_sub(11));
         let got = e::recv(FS_REP) as usize;
         if got == 0 {
             break;
         }
         let cnt = core::cmp::min(got, len - off);
+        // fs stages this chunk at pg[512..]; copy it to the ELF image area at
+        // pg[ELF_BASE..] so later chunk reads (which reuse pg[0..512]) never clobber
+        // bytes we already stored. ELF_BASE=1536 is disjoint from blk scratch [0..512],
+        // staging [512..1024], path [1024..1056], params [1280..1296].
+        const ELF_BASE: usize = 1536;
         for k in 0..cnt {
-            let src = unsafe { *pg.add(2048 + k) };
-            unsafe { *pg.add(off + k) = src; }
+            let src = unsafe { *pg.add(512 + k) };
+            unsafe { *pg.add(ELF_BASE + off + k) = src; }
         }
         off += cnt;
         chunk += 1;
@@ -208,7 +215,7 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     if off != len {
         return None;
     }
-    Some(unsafe { core::slice::from_raw_parts(base as *const u8, len) })
+    Some(unsafe { core::slice::from_raw_parts((base + 1536) as *const u8, len) })
 }
 
 #[inline]
