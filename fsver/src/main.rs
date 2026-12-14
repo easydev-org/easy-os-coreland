@@ -5,8 +5,8 @@
 #![deny(unsafe_code)]
 use libeasyrt as e;
 
-const FS_REQ: u64 = 50;
-const FS_REP: u64 = 51;
+// FS endpoints by cap order (no numeric ids).
+
 
 #[allow(unsafe_code)]
 #[no_mangle]
@@ -23,6 +23,9 @@ fn server_main() -> ! {
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s)=>s, None=>{e::log(0x6102);e::exit(1)} };
     e::log(0x6104 | (((slot as u64)&0xffff)<<16));
     let mut ctl = match e::SharedPage::map(slot, 4096) { Some(p)=>p, None=>{e::log(0x6103);e::exit(1)} };
+    // FS endpoints by cap order (no numeric ids): EP#0=req, EP#1=rep.
+    let fs_req = match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
+    let fs_rep = match e::find_endpoint_nth(1){Some(x)=>x,None=>{e::log(0xEA02);e::exit(1)}};
 
     let files: [&[u8]; 7] = [
         b"/small.txt", b"/frag.txt", b"/direct7k.bin", b"/multi.bin", b"/big1m.bin", b"/huge.bin", b"/sparse.bin",
@@ -30,7 +33,7 @@ fn server_main() -> ! {
     let mut i = 0u64;
     while i < files.len() as u64 {
         e::log(0x6210 + i); // attempt
-        match e::fs_read_all(FS_REQ, FS_REP, &mut ctl, files[i as usize]) {
+        match e::fs_read_all(fs_req, fs_rep, &mut ctl, files[i as usize]) {
             Some((buf, len)) => {
                 let h = fnv(&buf.as_slice()[..len]);
                 e::log(0x6220 + i | (((len as u64) & 0xffff) << 16));          // len lo16

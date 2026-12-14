@@ -14,10 +14,17 @@
 
 use libeasyrt as e;
 
-const REQ_EP: u64 = 50;
-const REP_EP: u64 = 51;
-const DRV_REQ: u64 = 60;
-const DRV_REP: u64 = 61;
+// Endpoints by cap order (no numeric ids). bootinit grants sqfs, in order:
+//   EP#0=fs_req, EP#1=fs_rep, EP#2=blk_req, EP#3=blk_rep.
+use core::sync::atomic::AtomicU64;
+static REQ_EP: AtomicU64 = AtomicU64::new(0);
+static REP_EP: AtomicU64 = AtomicU64::new(0);
+static DRV_REQ_EP: AtomicU64 = AtomicU64::new(0);
+static DRV_REP_EP: AtomicU64 = AtomicU64::new(0);
+#[inline] fn req_ep() -> u64 { REQ_EP.load(core::sync::atomic::Ordering::Relaxed) }
+#[inline] fn rep_ep() -> u64 { REP_EP.load(core::sync::atomic::Ordering::Relaxed) }
+#[inline] fn drv_req() -> u64 { DRV_REQ_EP.load(core::sync::atomic::Ordering::Relaxed) }
+#[inline] fn drv_rep() -> u64 { DRV_REP_EP.load(core::sync::atomic::Ordering::Relaxed) }
 
 const P_PATH: usize = 1024;
 const P_TOKEN: usize = 1280;
@@ -56,8 +63,8 @@ const PARSED: u64 = 0x7002;
 const BAD: u64 = 0x7BAD;
 
 fn drv_read(sector: u64, slot: u64) -> u64 {
-    e::send(DRV_REQ, sector * 8 + slot);
-    e::recv(DRV_REP)
+    e::send(drv_req(), sector * 8 + slot);
+    e::recv(drv_rep())
 }
 
 /// Bulk read `nsec` sectors from `start` into the shared page at [slot*512..],
@@ -65,8 +72,8 @@ fn drv_read(sector: u64, slot: u64) -> u64 {
 fn drv_bulk_read(start: u64, slot: u64, nsec: u64) -> u64 {
     let w = 0xBB00_0000_0000_0000u64 | ((start & 0xFFFF_FFFF) << 24)
         | ((slot & 0xF) << 16) | (nsec & 0xFFFF);
-    e::send(DRV_REQ, w);
-    let rep = e::recv(DRV_REP);
+    e::send(drv_req(), w);
+    let rep = e::recv(drv_rep());
     if rep & 0x1 != 0 { 0 } else { rep >> 32 }
 }
 
@@ -491,6 +498,13 @@ fn read_path() -> &'static [u8] {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
+    {
+        use core::sync::atomic::Ordering;
+        REQ_EP.store(match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        REP_EP.store(match e::find_endpoint_nth(1){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        DRV_REQ_EP.store(match e::find_endpoint_nth(2){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        DRV_REP_EP.store(match e::find_endpoint_nth(3){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+    }
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
     // SAFETY: single-task static, written once at startup.
@@ -506,14 +520,14 @@ pub extern "C" fn _start() -> ! {
     let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
 
     loop {
-        let req = e::recv(REQ_EP) as i64;
+        let req = e::recv(req_ep()) as i64;
         if req == -1 { break; }
         if req == -3 {
             let nm = b"squashfs";
             let p = page();
             for (i, &b) in nm.iter().enumerate() { p[i] = b; }
             p[nm.len()] = 0;
-            e::send(REP_EP, 1);
+            e::send(rep_ep(), 1);
             continue;
         }
 
@@ -523,7 +537,7 @@ pub extern "C" fn _start() -> ! {
         if req == -20 {
             let ctl = page();
             let want = e::rd_u64(ctl, e::fs::P_BUFLEN) as usize;
-            if want == 0 { e::send(REP_EP, 0); continue; }
+            if want == 0 { e::send(rep_ep(), 0); continue; }
             // Path was snapshotted into a local before we touch the page again.
             let mut pbuf = [0u8; 256];
             let pl = e::rd_cstr(ctl, e::fs::P_PATH).len().min(255);
@@ -539,19 +553,19 @@ pub extern "C" fn _start() -> ! {
                 }
                 None => None,
             };
-            if inode_ok.is_none() { e::send(REP_EP, 0); continue; }
+            if inode_ok.is_none() { e::send(rep_ep(), 0); continue; }
             let ino = ibuf.clone();
             // Map the delivered destination buffer capability (its size = `want`).
             let got = match e::recv_buffer(want) {
                 Some(mut buf) => {
                     match fs.read_file(&ino[..], buf.as_mut_slice()) {
                         Some(n) => n,
-                        None => { e::send(REP_EP, 0); continue; }
+                        None => { e::send(rep_ep(), 0); continue; }
                     }
                 }
-                None => { e::send(REP_EP, 0); continue; }
+                None => { e::send(rep_ep(), 0); continue; }
             };
-            e::send(REP_EP, got as u64);
+            e::send(rep_ep(), got as u64);
             continue;
         }
         if req == -10 {
@@ -564,10 +578,10 @@ pub extern "C" fn _start() -> ! {
             let lk = fs.lookup(&pbuf[..pl]);
             match lk {
                 Some((iref, _t)) => {
-                    if fs.inode(iref, &mut ibuf[..]).is_none() { e::send(REP_EP, 0); continue; }
+                    if fs.inode(iref, &mut ibuf[..]).is_none() { e::send(rep_ep(), 0); continue; }
                     let itype = rd16(&ibuf[..], 0);
                     let isdir = itype == 1 || itype == 8;
-                    if isdir { e::send(REP_EP, 1u64 << 63); continue; }
+                    if isdir { e::send(rep_ep(), 1u64 << 63); continue; }
                     let fsz = fs.file_size(&ibuf[..]);
                     // Streaming (issue #8): cache the opened file's INODE (256 B) and
                     // its size, not the whole decoded file. READ_CHUNK decodes blocks
@@ -577,9 +591,9 @@ pub extern "C" fn _start() -> ! {
                         CUR_INODE.copy_from_slice(&ibuf[..]);
                         CUR_LEN = fsz as usize;
                     }
-                    e::send(REP_EP, (fsz << 16) | 1);
+                    e::send(rep_ep(), (fsz << 16) | 1);
                 }
-                None => e::send(REP_EP, 0),
+                None => e::send(rep_ep(), 0),
             }
             continue;
         }
@@ -591,7 +605,7 @@ pub extern "C" fn _start() -> ! {
             // overwrite P_PATH with disk data.
             // SAFETY: single-task statics CUR_LEN/CUR_INODE read here.
             let n = unsafe { CUR_LEN };
-            if n == 0 || off >= n { e::send(REP_EP, 0); continue; }
+            if n == 0 || off >= n { e::send(rep_ep(), 0); continue; }
             // Return up to the rest of the page data region per call (issue #5),
             // decoded on demand from the inode (issue #8: no whole-file buffer).
             let cnt = core::cmp::min(4096 - P_DATA, n - off);
@@ -605,13 +619,13 @@ pub extern "C" fn _start() -> ! {
             let scratch = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
             let got = match fs.read_range(inode_slice, off, &mut scratch[..cnt]) {
                 Some(g) => g,
-                None => { e::send(REP_EP, 0); continue; }
+                None => { e::send(rep_ep(), 0); continue; }
             };
             {
                 let pgp = page();
                 for k in 0..got { pgp[P_DATA + k] = scratch[k]; }
             }
-            e::send(REP_EP, got as u64);
+            e::send(rep_ep(), got as u64);
             continue;
         }
         if req == -17 {
@@ -619,20 +633,20 @@ pub extern "C" fn _start() -> ! {
             let lk = fs.lookup(path);
             match lk {
                 Some((iref, _t)) => {
-                    if fs.inode(iref, &mut ibuf[..]).is_none() { e::send(REP_EP, 0); continue; }
+                    if fs.inode(iref, &mut ibuf[..]).is_none() { e::send(rep_ep(), 0); continue; }
                     let itype = rd16(&ibuf[..], 0);
                     let isdir = itype == 1 || itype == 8;
                     let sz = fs.file_size(&ibuf[..]);
                     let p = page();
                     for k in 0..8 { p[k] = ((sz >> (8*k)) & 0xff) as u8; }
                     p[8] = if isdir { 1 } else { 2 };
-                    e::send(REP_EP, (1u64 << 63) | (sz & 0x7fff_ffff_ffff));
+                    e::send(rep_ep(), (1u64 << 63) | (sz & 0x7fff_ffff_ffff));
                 }
-                None => e::send(REP_EP, 0),
+                None => e::send(rep_ep(), 0),
             }
             continue;
         }
-        e::send(REP_EP, 0);
+        e::send(rep_ep(), 0);
     }
     e::exit(0);
 }

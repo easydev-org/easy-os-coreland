@@ -20,8 +20,12 @@
 use libeasyrt as e;
 use core::sync::atomic::{fence, Ordering};
 
-const REQ_EP: u64 = 60;
-const REP_EP: u64 = 61;
+// Endpoints discovered by cap order (no numeric ids): EP#0=req, EP#1=rep.
+use core::sync::atomic::AtomicU64;
+static REQ_EP: AtomicU64 = AtomicU64::new(0);
+static REP_EP: AtomicU64 = AtomicU64::new(0);
+#[inline] fn req_ep() -> u64 { REQ_EP.load(Ordering::Relaxed) }
+#[inline] fn rep_ep() -> u64 { REP_EP.load(Ordering::Relaxed) }
 
 // virtio-mmio registers (modern v2)
 const R_MAGIC: usize = 0x000;
@@ -219,6 +223,9 @@ impl Blk {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
+    // Resolve endpoints from capability order (kernel-granted Endpoint objects).
+    REQ_EP.store(match e::find_endpoint_nth(0) { Some(x)=>x, None=>{ e::log(BAD); e::exit(1);} }, Ordering::Relaxed);
+    REP_EP.store(match e::find_endpoint_nth(1) { Some(x)=>x, None=>{ e::log(BAD); e::exit(1);} }, Ordering::Relaxed);
     let mut blk = match Blk::setup() {
         Some(b) => b,
         None => { e::log(BAD); e::exit(1); }
@@ -236,7 +243,7 @@ pub extern "C" fn _start() -> ! {
     let dphys = e::shared_phys(dslot);
 
     loop {
-        let w = e::recv(REQ_EP);
+        let w = e::recv(req_ep());
         if w == u64::MAX {
             break;
         }
@@ -257,7 +264,7 @@ pub extern "C" fn _start() -> ! {
             // mask must be 32-bit (a wider mask would fold the tag into the sector).
             let start = (w >> 24) & 0xFFFF_FFFF;
             if nsec == 0 || slot + nsec > 8 {
-                e::send(REP_EP, u64::MAX);
+                e::send(rep_ep(), u64::MAX);
                 continue;
             }
             // Loop single-sector requests (each is proven-reliable) — still one
@@ -273,7 +280,7 @@ pub extern "C" fn _start() -> ! {
                 got += 1;
                 i += 1;
             }
-            e::send(REP_EP, (got << 32) | (if rc == 0 { 0 } else { 1 }));
+            e::send(rep_ep(), (got << 32) | (if rc == 0 { 0 } else { 1 }));
             continue;
         }
         // Bulk write: top byte 0xAA. Same layout as bulk read; the client has
@@ -285,7 +292,7 @@ pub extern "C" fn _start() -> ! {
             let slot = ((w >> 16) & 0xF) as u64;
             let start = (w >> 24) & 0xFFFF_FFFF;
             if nsec == 0 || slot + nsec > 8 {
-                e::send(REP_EP, u64::MAX);
+                e::send(rep_ep(), u64::MAX);
                 continue;
             }
             let mut put = 0u64;
@@ -298,7 +305,7 @@ pub extern "C" fn _start() -> ! {
                 put += 1;
                 i += 1;
             }
-            e::send(REP_EP, (put << 32) | (if rc == 0 { 0 } else { 1 }));
+            e::send(rep_ep(), (put << 32) | (if rc == 0 { 0 } else { 1 }));
             continue;
         }
         let (write, code) = if (w as i64) < 0 { (true, (-(w as i64) - 2) as u64) } else { (false, w) };
@@ -306,7 +313,7 @@ pub extern "C" fn _start() -> ! {
         let slot = (code % 8) as usize;
         let off = slot * 512;
         let rc = blk.request(sector, write, dva + off, dphys + off as u64);
-        e::send(REP_EP, rc as u64);
+        e::send(rep_ep(), rc as u64);
     }
     e::log(DONE);
     e::exit(0);

@@ -21,7 +21,7 @@
 
 use libeasyrt as e;
 
-const CTL_EP: u64 = 95;
+// Control endpoint discovered by cap order (single endpoint, nth0).
 const RECONCILE: u64 = 1001;
 const SWITCH: u64 = 1002;
 const ROLLBACK: u64 = 1003;
@@ -33,12 +33,13 @@ const DONE: u64 = 0xC5D0;
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
+    let ctl = match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(0xC5B0);e::exit(1);}};
     // Send a SWITCH, then a ROLLBACK. The control page (if the caller wrote a new
     // manifest there before invoking) drives what SWITCH applies; init owns the
     // generation store and restores gen1 on ROLLBACK.
-    e::send(CTL_EP, SWITCH);
+    e::send(ctl, SWITCH);
     e::log(0xC5D1); // switch sent
-    e::send(CTL_EP, ROLLBACK);
+    e::send(ctl, ROLLBACK);
     e::log(DONE);   // rollback sent
     e::exit(0)
 }

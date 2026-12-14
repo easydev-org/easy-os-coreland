@@ -88,13 +88,26 @@ static mut NET_REP: isize = -1; // TCP-terminal reply endpoint (netstack SEND ->
 // region#0 = guest RAM (256 MiB, scatter-friendly), region#1 = disk (64 MiB).
 static mut VMM_GUEST_REGION: isize = -1;
 static mut VMM_DISK_REGION: isize = -1;
-const FS_REQ: u64 = 50;
-const FS_REP: u64 = 51;
+// Endpoints by cap order (no numeric ids). bootinit grants init, in order:
+//   EP#0=fs_req, EP#1=fs_rep, EP#2=ctl.
+use core::sync::atomic::AtomicU64;
+static mut CTL_EP_ID: u64 = 0;
+static FS_REQ_EP: AtomicU64 = AtomicU64::new(0);
+static FS_REP_EP: AtomicU64 = AtomicU64::new(0);
+#[inline] fn fs_req() -> u64 { FS_REQ_EP.load(core::sync::atomic::Ordering::Relaxed) }
+#[inline] fn fs_rep() -> u64 { FS_REP_EP.load(core::sync::atomic::Ordering::Relaxed) }
 
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn _start() -> ! {
-    e::log(0xEF01); // INIT_RS_UP
+    e::log(0xEF01);
+    // Resolve fs + ctl endpoints from capability order (no numeric ids).
+    {
+        use core::sync::atomic::Ordering;
+        FS_REQ_EP.store(match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
+        FS_REP_EP.store(match e::find_endpoint_nth(1){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
+        unsafe { CTL_EP_ID = match e::find_endpoint_nth(2){Some(x)=>x,None=>0}; }
+    } // INIT_RS_UP
 
     // Capture the fs control page (bootinit granted it as SharedPage#0) BEFORE we
     // mint any SharedPage of our own — otherwise find_cap_nth(SHAREDPAGE,0) would
@@ -267,7 +280,6 @@ pub extern "C" fn _start() -> ! {
         nalive += 1;
     });
 
-    const CTL_EP: u64 = 95;
     const RECONCILE: u64 = 1001; // re-read the manifest region and converge
     const SWITCH: u64 = 1002;    // apply a staged manifest (from the control page)
     const ROLLBACK: u64 = 1003;  // restore the previous generation, then converge
@@ -288,7 +300,7 @@ pub extern "C" fn _start() -> ! {
     let ctl_page = e::find_cap_nth(e::CAP_SHAREDPAGE, 1).and_then(|s| e::map_shared(s)); // staged manifest
 
     loop {
-        let sig = e::recv(CTL_EP);
+        let sig = e::recv(unsafe { CTL_EP_ID });
         match sig {
             RECONCILE => {
                 if let Some(mb) = e::region_map(manifest_slot) {
@@ -460,7 +472,7 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     // SAFETY: single-task static, set once at startup.
     let slot = { let s = unsafe { FS_PAGE_SLOT }; if s < 0 { return None; } s as usize };
     let mut ctl = e::SharedPage::map(slot, 4096)?;
-    let (buf, len) = e::fs_read_all(FS_REQ, FS_REP, &mut ctl, path)?;
+    let (buf, len) = e::fs_read_all(fs_req(), fs_rep(), &mut ctl, path)?;
     // Keep the buffer alive for the process lifetime (services are spawned from it,
     // and the returned slice aliases it). The buffer's frames stay mapped.
     let base = buf.base();
@@ -532,12 +544,12 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
             if fs_slot >= 0 { let _ = e::cap_copy(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE); }
         }
         I::FS_REQ_SEND => {
-            if let Some(se) = e::cap_find(e::CAP_ENDPOINT, FS_REQ) {
+            if let Some(se) = e::find_cap_nth(e::CAP_ENDPOINT, 0) {
                 let _ = e::cap_copy(se as usize, target, e::CAP_SEND | e::CAP_GRANT);
             }
         }
         I::FS_REP_RECV => {
-            if let Some(re) = e::cap_find(e::CAP_ENDPOINT, FS_REP) {
+            if let Some(re) = e::find_cap_nth(e::CAP_ENDPOINT, 1) {
                 let _ = e::cap_copy(re as usize, target, e::CAP_RECV | e::CAP_GRANT);
             }
         }

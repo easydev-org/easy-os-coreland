@@ -85,10 +85,19 @@ fn load(name: &[u8]) -> Option<&'static [u8]> {
     Some(e::slice_at(p as usize, n))
 }
 
-/// Grant child `t` the endpoint cap for numeric `ep` with `rights`.
-fn grant_ep(t: usize, ep: u64, rights: u8) {
-    if let Some(slot) = e::cap_find(e::CAP_ENDPOINT, ep) {
-        let _ = e::cap_copy(slot as usize, t, rights);
+/// Bootstrap endpoint order (nth cap of kind Endpoint granted by the kernel).
+/// NO numeric endpoint ids are used for IPC; these indices only select which of
+/// the kernel-granted Endpoint OBJECT caps to forward.
+const EP_BLK_REQ: usize = 0;
+const EP_BLK_REP: usize = 1;
+const EP_FS_REQ: usize = 2;
+const EP_FS_REP: usize = 3;
+const EP_CTL: usize = 4;
+
+/// Grant child `t` the endpoint cap at bootstrap order `nth` with `rights`.
+fn grant_ep(t: usize, nth: usize, rights: u8) {
+    if let Some(slot) = e::find_cap_nth(e::CAP_ENDPOINT, nth) {
+        let _ = e::cap_copy(slot, t, rights);
     }
 }
 
@@ -177,15 +186,15 @@ pub extern "C" fn _start() -> ! {
                 if let Some(dev) = e::platform_device(bsl) { let _ = e::cap_copy(dev, t, e::CAP_READ | e::CAP_WRITE); }
                 let _ = e::cap_copy(q, t, e::CAP_READ | e::CAP_WRITE);
                 let _ = e::cap_copy(d, t, e::CAP_READ | e::CAP_WRITE);
-                grant_ep(t, 60, e::CAP_RECV);
-                grant_ep(t, 61, e::CAP_SEND);
+                grant_ep(t, EP_BLK_REQ, e::CAP_RECV);
+                grant_ep(t, EP_BLK_REP, e::CAP_SEND);
                 if let Some(fs_img) = load(b"bin/sqfs").or_else(|| load(b"/bin/sqfs")) {
                     if let Some(ft) = e::spawn(fs_img) {
                         let _ = e::cap_copy(d, ft, e::CAP_READ | e::CAP_WRITE);
-                        grant_ep(ft, 50, e::CAP_RECV);
-                        grant_ep(ft, 51, e::CAP_SEND);
-                        grant_ep(ft, 60, e::CAP_SEND);
-                        grant_ep(ft, 61, e::CAP_RECV);
+                        grant_ep(ft, EP_FS_REQ, e::CAP_RECV);
+                        grant_ep(ft, EP_FS_REP, e::CAP_SEND);
+                        grant_ep(ft, EP_BLK_REQ, e::CAP_SEND);
+                        grant_ep(ft, EP_BLK_REP, e::CAP_RECV);
                         fs_dpage = Some(d);
                         e::log(DONE); // bootstrap fs up
                         // NOTE: fstest is spawned by init (the sole owner of the fs
@@ -220,9 +229,9 @@ pub extern "C" fn _start() -> ! {
                         // the data page + endpoints to a serialized self-test client,
                         // so it needs GRANT on them (seL4 delegation rule).
                         if let Some(dp) = fs_dpage { let _ = e::cap_copy(dp, it, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
-                        grant_ep(it, 50, e::CAP_SEND | e::CAP_GRANT);
-                        grant_ep(it, 51, e::CAP_RECV | e::CAP_GRANT);
-                        grant_ep(it, 95, e::CAP_RECV); // init listens here for RECONCILE (switch)
+                        grant_ep(it, EP_FS_REQ, e::CAP_SEND | e::CAP_GRANT);
+                        grant_ep(it, EP_FS_REP, e::CAP_RECV | e::CAP_GRANT);
+                        grant_ep(it, EP_CTL, e::CAP_RECV); // init listens here for RECONCILE (switch)
                         e::log(0xB0D2);
                         switch_handle = Some((mva, mr, it, mlen));
                     }
@@ -271,7 +280,7 @@ pub extern "C" fn _start() -> ! {
             if let Some(cli) = load(b"bin/switchctl").or_else(|| load(b"/bin/switchctl")) {
                 if let Some(ct) = e::spawn(cli) {
                     let _ = e::cap_copy(ctl, ct, e::CAP_READ | e::CAP_WRITE);
-                    grant_ep(ct, 95, e::CAP_SEND);
+                    grant_ep(ct, EP_CTL, e::CAP_SEND);
                     e::log(0xB0D3); // switchctl (CLI) spawned
                 }
             }
