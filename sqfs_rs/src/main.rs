@@ -27,6 +27,7 @@ const P_DATA: usize = 512;
 const META_BS: usize = 8192;
 const FILE_MAX: usize = 65536;
 const NAME_MAX: usize = 256;
+const INODE_MAX: usize = 8192; // big enough for 32 + 4*nblk block-size tables (see inode())
 
 static mut WHOLE: [u8; FILE_MAX] = [0u8; FILE_MAX];
 // Single-file cache: PATH_OPEN decodes the whole file once into WHOLE; READ_CHUNK
@@ -36,9 +37,9 @@ static mut CACHE_PATH: [u8; 128] = [0u8; 128];
 static mut CACHE_PLEN: usize = 0;
 // Streaming read state (issue #8): the open file's inode + size, decoded per
 // block on demand in READ_CHUNK instead of buffering the whole file.
-static mut CUR_INODE: [u8; 256] = [0u8; 256];
+static mut CUR_INODE: [u8; INODE_MAX] = [0u8; INODE_MAX];
 static mut CUR_LEN: usize = 0;
-static mut IBUF: [u8; NAME_MAX] = [0u8; NAME_MAX];
+static mut IBUF: [u8; INODE_MAX] = [0u8; INODE_MAX];
 static mut CBUF: [u8; 16384] = [0u8; 16384];
 static mut FBUF: [u8; 16384] = [0u8; 16384];
 static mut DBUF: [u8; META_BS] = [0u8; META_BS];
@@ -185,7 +186,28 @@ impl Fs {
     }
 
     fn inode(&self, iref: u64, buf: &mut [u8]) -> Option<usize> {
-        self.meta_at(self.sb.inode_tbl, iref >> 16, (iref & 0xFFFF) as usize, 256, buf)
+        // Read the basic-file inode header (32 bytes) first, then the whole
+        // block-size table (4 bytes per block). A large file's table (32+4*nblk)
+        // far exceeds 256 bytes, so we must read the whole thing — otherwise the
+        // sizes for later blocks are garbage and inflate() panics (issue #8).
+        let blk = iref >> 16;
+        let off = (iref & 0xFFFF) as usize;
+        let mut hdr = [0u8; 32];
+        if self.meta_at(self.sb.inode_tbl, blk, off, 32, &mut hdr)? < 32 { return None; }
+        let itype = rd16(&hdr, 0);
+        if itype != 2 { // non basic-file (dir/symlink/etc): just return the 32-byte head
+            if buf.len() < 32 { return None; }
+            buf[..32].copy_from_slice(&hdr);
+            return Some(32);
+        }
+        let bs = self.sb.block_size as usize;
+        let file_size = rd32(&hdr, 28) as usize;
+        let frag_idx = rd32(&hdr, 20);
+        let nblk = if frag_idx == 0xFFFF_FFFF { (file_size + bs - 1) / bs } else { file_size / bs };
+        let need = core::cmp::min(32 + nblk * 4, buf.len());
+        if buf.len() < 32 { return None; }
+        let got = self.meta_at(self.sb.inode_tbl, blk, off, need, buf)?;
+        Some(got)
     }
 
     fn file_size(&self, inode: &[u8]) -> u64 {
@@ -328,6 +350,7 @@ impl Fs {
             let bsz = rd32(inode, sizes_at + i * 4);
             let sz = (bsz & 0xFFFFFF) as usize;
             let unc = bsz & (1 << 24) != 0;
+            // per-block: low16=i, next16=sz, next16=produced low
             if sz == 0 {
                 let n = core::cmp::min(bs, file_size - produced);
                 for k in 0..n { out[produced + k] = 0; }
@@ -549,7 +572,7 @@ pub extern "C" fn _start() -> ! {
             let cnt = core::cmp::min(4096 - P_DATA, n - off);
             // SAFETY: single-task inode static; read_range only reads it.
             let inode = core::ptr::addr_of!(CUR_INODE);
-            let inode_slice = unsafe { core::slice::from_raw_parts(inode as *const u8, 256) };
+            let inode_slice = unsafe { core::slice::from_raw_parts(inode as *const u8, INODE_MAX) };
             // Decode into the WHOLE scratch buffer, NOT the shared page: read_bytes'
             // bulk DMA writes into page[0..], so assembling output in the page would
             // race with the very reads that produce it. WHOLE (64 KiB) is scratch now.

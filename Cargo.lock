@@ -148,6 +148,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsver"
+version = "0.1.0"
+dependencies = [
+ "libeasyrt",
+]
+
+[[package]]
 name = "gptask_rs"
 version = "0.1.0"
 dependencies = [
@@ -191,7 +198,7 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=0b4254287a865ca9c0ddf0689c7a7bf69c012a90#0b4254287a865ca9c0ddf0689c7a7bf69c012a90"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=ffaa0b312db51cf16526ebf50def850ffe49b7ed#ffaa0b312db51cf16526ebf50def850ffe49b7ed"
 
 [[package]]
 name = "m2test_rs"
@@ -291,6 +298,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sbtest"
+version = "0.1.0"
+dependencies = [
+ "libeasyrt",
+]
+
+[[package]]
 name = "servman_rs"
 version = "0.1.0"
 dependencies = [
@@ -361,7 +375,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stdcompat"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-stdcompat.git?rev=d064ab6486ad9e1311b8b6a51e91d156b2bf97dc#d064ab6486ad9e1311b8b6a51e91d156b2bf97dc"
+source = "git+https://github.com/easydev-org/easy-os-stdcompat.git?rev=8aa8ea7cdcfc23756b748062a02b1fb84b9287c4#8aa8ea7cdcfc23756b748062a02b1fb84b9287c4"
 dependencies = [
  "libeasyrt",
 ]

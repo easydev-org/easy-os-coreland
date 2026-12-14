@@ -2,6 +2,7 @@
 exclude = ["easyemu_vmm_rs"]
 resolver = "2"
 members = [
+    "fsver",
     "asyncdemo",
     "badgecli_rs",
     "badgedsrv_rs",
@@ -64,8 +65,8 @@ opt-level = 2
 [workspace.dependencies]
 # All shared crates are pinned by git so the workspace builds from any checkout
 # (no requirement that sibling repos be checked out at particular relative paths).
-libeasyrt = { git = "https://github.com/easydev-org/easy-os-libeasyrt.git", rev = "0b4254287a865ca9c0ddf0689c7a7bf69c012a90" }
-stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", rev = "d064ab6486ad9e1311b8b6a51e91d156b2bf97dc" }
+libeasyrt = { git = "https://github.com/easydev-org/easy-os-libeasyrt.git", rev = "ffaa0b312db51cf16526ebf50def850ffe49b7ed" }
+stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", rev = "8aa8ea7cdcfc23756b748062a02b1fb84b9287c4" }
 manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "fe11ce8f6082560c139e9830286f4a3520f830d4" }
 wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "fe11ce8f6082560c139e9830286f4a3520f830d4" }
 smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
