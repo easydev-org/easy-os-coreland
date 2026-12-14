@@ -5,6 +5,7 @@
 //! Uses libeasyrt's SharedPage + safe LE codecs (no raw pointers / unsafe).
 #![no_std]
 #![no_main]
+#![deny(unsafe_code)] // enforced: no unsafe in this server (entry-point no_mangle excepted)
 use libeasyrt as e;
 
 const FS_REQ: u64 = 50;
@@ -40,6 +41,7 @@ fn read_file(page: &mut e::SharedPage, path: &[u8]) -> Option<(u32, u64)> {
     Some((len as u32, h))
 }
 
+#[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD | (1<<16)); e::exit(1); } };

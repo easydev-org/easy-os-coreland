@@ -32,19 +32,19 @@ const UP: u64 = 0xA000;
 const COMMITTED: u64 = 0xA001;
 const ERR: u64 = 0xA0FF;
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code)] // scoped: only the #[no_mangle] entry symbol
 #[no_mangle]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start() -> ! { server_main() }
+
+fn server_main() -> ! {
     e::log(UP);
     let fbslot = e::find_region().unwrap_or(FB_SLOT);
     let fbbase = match e::region_map(fbslot) {
         Some(v) => v,
         None => { e::log(ERR); e::exit(1); }
     };
-    // SAFETY: the kernel guarantees FB_SLOT maps a region of >= FB_W*FB_H*4 bytes.
-    let px: &mut [u32] = unsafe {
-        core::slice::from_raw_parts_mut(fbbase as *mut u32, (FB_W * FB_H) as usize)
-    };
+    // The kernel guarantees FB_SLOT maps a region of >= FB_W*FB_H*4 bytes.
+    let px: &mut [u32] = e::u32_slice_at_mut(fbbase, (FB_W * FB_H) as usize);
     let fb = match Framebuffer::new(FB_W, FB_H, FB_W, px) {
         Some(fb) => fb,
         None => { e::log(ERR); e::exit(1); }
@@ -77,8 +77,7 @@ pub extern "C" fn _start() -> ! {
     const MAX_INPUT_DEV: usize = 8;
     let mut last_seq = [0u64; MAX_INPUT_DEV];
     for i in 0..MAX_INPUT_DEV {
-        // SAFETY: volatile MMIO access to a kernel-mapped device register window.
-        last_seq[i] = unsafe { core::ptr::read_volatile((ev + i * 64) as *const u64) };
+        last_seq[i] = e::volatile_read_u64(ev, i * 64);
     }
     let in_notif = e::find_cap_nth(e::CAP_NOTIFICATION, 0).unwrap_or(INPUT_NOTIF_SLOT);
     let mut client_open = true;
@@ -111,19 +110,15 @@ pub extern "C" fn _start() -> ! {
         // device driver owns a 64-byte slot; react to any slot whose seq advanced.
         let mut ev_ready: Option<(u64, u64, u32)> = None;
         for i in 0..MAX_INPUT_DEV {
-            let p = (ev + i * 64) as *const u64;
-            // SAFETY: volatile MMIO access to a kernel-mapped device register window.
-            let seq = unsafe { core::ptr::read_volatile(p) };
+            let seq = e::volatile_read_u64(ev, i * 64);
             if seq != last_seq[i] {
                 last_seq[i] = seq;
+                let etype = e::volatile_read_u32(ev, i * 64 + 8);
+                let ecode = e::volatile_read_u32(ev, i * 64 + 16);
                 // SAFETY: volatile MMIO access to a kernel-mapped device register window.
-                let etype = unsafe { core::ptr::read_volatile(p.add(1)) };
-                // SAFETY: volatile MMIO access to a kernel-mapped device register window.
-                let ecode = unsafe { core::ptr::read_volatile(p.add(2)) };
-                // SAFETY: volatile MMIO access to a kernel-mapped device register window.
-                let eval = unsafe { core::ptr::read_volatile(p.add(3)) };
+                let eval = e::volatile_read_u32(ev, i * 64 + 24);
                 if etype != 0 {
-                    ev_ready = Some((etype, ecode, eval as u32));
+                    ev_ready = Some((etype as u64, ecode as u64, eval));
                     break;
                 }
             }

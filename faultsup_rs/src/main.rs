@@ -17,20 +17,25 @@ const CHILD_REGION_SLOT: usize = 1;
 const FIXED_ADDR: usize = 0x81_2000_0000;
 const BAD_ADDR: usize = 0x81_4000_0000;
 
+#[allow(unsafe_code)] // scoped: only the #[no_mangle] entry symbol
 #[no_mangle]
-#[allow(unsafe_code)]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start() -> ! { server_main() }
+
+fn server_main() -> ! {
     e::log(0xF601); // SUP_START
 
     // Read the child ELF image from the region the kernel gave us: [u64 len][img].
-    let base = match e::region_map(CHILD_REGION_SLOT) {
-        Some(va) => va,
+    // The first word of the region is the image length; the image follows.
+    let hdr = match e::region_read(CHILD_REGION_SLOT, 8) {
+        Some(v) => v,
         None => { e::log(0xF6B0); e::exit(1) }
     };
-    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-    let len = unsafe { *(base as *const u64) } as usize;
-    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-    let img = unsafe { core::slice::from_raw_parts((base + 8) as *const u8, len) };
+    let len = e::rd_u64(hdr, 0) as usize;
+    let whole = match e::region_read(CHILD_REGION_SLOT, 8 + len) {
+        Some(v) => v,
+        None => { e::log(0xF6B0); e::exit(1) }
+    };
+    let img = &whole[8..8 + len];
 
     // Create the fault Notification and spawn the child.
     let notif = match e::create_notification(0x08) {

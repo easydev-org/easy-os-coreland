@@ -11,6 +11,7 @@ use libeasyrt as e;
 const REQ_EP: u64 = 126;
 const REPLY_EP: u64 = 127;
 
+#[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn _start() -> ! {

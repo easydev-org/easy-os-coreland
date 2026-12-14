@@ -14,9 +14,11 @@ const WINDOW: u64 = 40;
 const STEP_WORK: u64 = 30_000;
 const MAX_STEPS: u64 = 100_000_000; // effectively unbounded; window ends it
 
+#[allow(unsafe_code)] // scoped: only the #[no_mangle] entry symbol
 #[no_mangle]
-#[allow(unsafe_code)]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start() -> ! { server_main() }
+
+fn server_main() -> ! {
     let cfg_slot = match e::cap_find(e::CAP_SHAREDPAGE, u64::MAX) {
         Some(s) => s as usize,
         None => { e::log(0xEBB0); e::exit(1) }
@@ -25,13 +27,10 @@ pub extern "C" fn _start() -> ! {
         Some(p) => p,
         None => { e::log(0xEBB1); e::exit(1) }
     };
-    let ticks = (CLOCK_VA as *const u64).wrapping_add(1);
-    // SAFETY: dereference of a program-lifetime static/temp the caller exclusively owns.
-    let start = unsafe { *ticks };
+    let start = e::clock_ticks();
     let mut acc: u64 = 0;
     let mut steps: u64 = 0;
-    // SAFETY: dereference of a program-lifetime static/temp the caller exclusively owns.
-    while steps < MAX_STEPS && unsafe { *ticks }.wrapping_sub(start) < WINDOW {
+    while steps < MAX_STEPS && e::clock_ticks().wrapping_sub(start) < WINDOW {
         let mut k = 0u64;
         while k < STEP_WORK { acc = acc.wrapping_add(k ^ acc); k += 1; }
         steps += 1;

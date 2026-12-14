@@ -17,7 +17,7 @@
 
 #![no_std]
 #![no_main]
-#![allow(unsafe_code)]
+#![deny(unsafe_code)] // enforced: no unsafe in this server (entry-point no_mangle excepted)
 
 use libeasyrt as e;
 
@@ -29,6 +29,7 @@ const ROLLBACK: u64 = 1003;
 const UP: u64 = 0xC501;
 const DONE: u64 = 0xC5D0;
 
+#[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);

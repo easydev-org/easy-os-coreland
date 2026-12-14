@@ -13,6 +13,7 @@ const QUERY_EP: u64 = 93;
 const REPLY_EP: u64 = 94;
 const TICKS: usize = 5;
 
+#[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 #[allow(unsafe_code)] // entry symbol only
 pub extern "C" fn _start() -> ! {

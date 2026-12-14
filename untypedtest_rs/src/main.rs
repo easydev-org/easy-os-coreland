@@ -9,9 +9,11 @@
 
 use libeasyrt as e;
 
+#[allow(unsafe_code)] // scoped: only the #[no_mangle] entry symbol
 #[no_mangle]
-#[allow(unsafe_code)]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start() -> ! { server_main() }
+
+fn server_main() -> ! {
     let untyped = match e::untyped_create(4) {
         Some(s) => s,
         None => { e::log(0xEAB0); e::exit(1) }
@@ -33,14 +35,11 @@ pub extern "C" fn _start() -> ! {
         e::exit(1)
     }
     // Write distinct patterns and read them back (proves real, separate memory).
-    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-    let map_ok = unsafe {
-        *(va0 as *mut u64) = 0xAAAA_0000_0000_AAAA;
-        *(va1 as *mut u64) = 0xBBBB_1111_1111_BBBB;
-        let r0 = *(va0 as *const u64);
-        let r1 = *(va1 as *const u64);
-        r0 == 0xAAAA_0000_0000_AAAA && r1 == 0xBBBB_1111_1111_BBBB
-    };
+    e::wr_u64(e::slice_at_mut(va0, 8), 0, 0xAAAA_0000_0000_AAAA);
+    e::wr_u64(e::slice_at_mut(va1, 8), 0, 0xBBBB_1111_1111_BBBB);
+    let r0 = e::rd_u64(e::slice_at(va0, 8), 0);
+    let r1 = e::rd_u64(e::slice_at(va1, 8), 0);
+    let map_ok = r0 == 0xAAAA_0000_0000_AAAA && r1 == 0xBBBB_1111_1111_BBBB;
     // VSpace unmap: unmap f1 and confirm its mapping is gone (no longer present).
     let unmap_ok = {
         let cleared = e::unmap_frame(f1);
@@ -58,11 +57,8 @@ pub extern "C" fn _start() -> ! {
         Some(v) => v,
         None => { e::log(0xEAB8); e::exit(1) }
     };
-    // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-    let content_ok = unsafe {
-        *(rva as *mut u64) = 0xC0DE_1234_5678_9ABC;
-        *(rva as *const u64) == 0xC0DE_1234_5678_9ABC
-    };
+    e::wr_u64(e::slice_at_mut(rva, 8), 0, 0xC0DE_1234_5678_9ABC);
+    let content_ok = e::rd_u64(e::slice_at(rva, 8), 0) == 0xC0DE_1234_5678_9ABC;
 
     // Retype-on-demand semantics: re-retyping an already-subdivided page (offset 0
     // and 0x2000 are used) MUST fail — no overlapping typed objects.

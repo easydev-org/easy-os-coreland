@@ -3,6 +3,7 @@
 //! Sleep future, and a cooperative Mutex.
 #![no_std]
 #![no_main]
+#![deny(unsafe_code)] // enforced: no unsafe in this server (entry-point no_mangle excepted)
 
 use libeasyrt as e;
 use stdcompat::{Mutex, Instant, Duration, Sleep};
@@ -18,6 +19,7 @@ async fn worker(n: u32) -> u32 {
 
 static COUNTER: Mutex<u64> = Mutex::new(0);
 
+#[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::console_write(b"[asyncdemo] starting async executor (no POSIX)\n");

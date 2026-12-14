@@ -4,6 +4,7 @@
 //! impossible with the old new-address-space spawn.
 #![no_std]
 #![no_main]
+#![deny(unsafe_code)] // enforced: no unsafe in this program (entry no_mangle excepted)
 
 use libeasyrt as e;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -34,6 +35,7 @@ fn stack_top(s: *const Stack) -> u64 {
     (s as u64) + core::mem::size_of::<Stack>() as u64
 }
 
+#[allow(unsafe_code)] // scoped: only the #[no_mangle] entry symbol
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::console_write(b"[threaddemo] spawning 2 shared-vspace threads\n");

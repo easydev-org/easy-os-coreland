@@ -12,25 +12,27 @@ const SRV_EP: u64 = 140;
 // The kernel tells us (word 0 on our reply ep) which reply ep / badge is ours.
 // Simpler: each instance is spawned with a distinct reply ep chosen by the
 // launcher via the shared page; here we derive it from the badge we were given.
+#[allow(unsafe_code)] // scoped: only the #[no_mangle] entry symbol
 #[no_mangle]
-#[allow(unsafe_code)]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start() -> ! { server_main() }
+
+fn server_main() -> ! {
     // The launcher wrote our reply ep and expected badge into the clock-shared
     // config page? Instead we read them from args passed through the reply ep
     // handshake: the kernel sets last_badge on the FIRST recv, but that is the
     // server's reply. Keep it simple: both clients use env constants via separate
     // ELF instances built with different REPLY values is overkill — instead the
     // launcher hands us a 2-word config via a shared page at slot 1.
-    let cfg = match e::cap_find(e::CAP_REGION, u64::MAX)
-        .and_then(|s| e::region_map(s as usize))
-    {
-        Some(va) => va,
+    let cfg_slot = match e::cap_find(e::CAP_REGION, u64::MAX) {
+        Some(s) => s as usize,
         None => { e::log(0xEBB1); e::exit(1) }
     };
-    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-    let reply_ep = unsafe { *(cfg as *const u64) };
-    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-    let my_badge = unsafe { *((cfg as *const u64).add(1)) };
+    let cfg = match e::region_read(cfg_slot, 16) {
+        Some(v) => v,
+        None => { e::log(0xEBB1); e::exit(1) }
+    };
+    let reply_ep = e::rd_u64(cfg, 0);
+    let my_badge = e::rd_u64(cfg, 8);
     let req = 0x100;
     e::send(SRV_EP, req);
     let reply = e::recv(reply_ep);

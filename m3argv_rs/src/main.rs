@@ -3,13 +3,14 @@
 //! a checkable tag: M3_ARGV(0xDE30) if argv[0] == "hello-argv", else M3_BAD.
 #![no_std]
 #![no_main]
-#![allow(unsafe_code)]
+#![deny(unsafe_code)] // enforced: no unsafe in this server (entry-point no_mangle excepted)
 
 use libeasyrt as e;
 
 const OK: u64 = 0xDE30;
 const BAD: u64 = 0xDE3F;
 
+#[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     if !e::has_startup() {

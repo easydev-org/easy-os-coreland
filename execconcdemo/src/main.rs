@@ -3,6 +3,7 @@
 //! threads, sharing data through a Mutex + the heap.
 #![no_std]
 #![no_main]
+#![deny(unsafe_code)] // enforced: no unsafe in this program (entry no_mangle excepted)
 
 extern crate alloc;
 use alloc::boxed::Box;
@@ -45,6 +46,7 @@ static mut STACK_A: Stack = Stack([0; 32768]);
 static mut STACK_B: Stack = Stack([0; 32768]);
 fn top(s: *const Stack) -> u64 { (s as u64) + core::mem::size_of::<Stack>() as u64 }
 
+#[allow(unsafe_code)] // scoped: only the #[no_mangle] entry symbol
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::console_write(b"[execconcdemo] allocator + park-based block_on, 2 threads\n");

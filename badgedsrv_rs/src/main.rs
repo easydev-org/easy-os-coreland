@@ -14,6 +14,7 @@ const REPLY_B: u64 = 142;    // client B's reply endpoint
 const BADGE_A: u64 = 0xA11CE;
 const BADGE_B: u64 = 0xB0B;
 
+#[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn _start() -> ! {

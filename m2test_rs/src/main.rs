@@ -14,6 +14,7 @@
 
 #![no_std]
 #![no_main]
+#![deny(unsafe_code)] // enforced: no unsafe in this server (entry-point no_mangle excepted)
 
 use libeasyrt as e;
 
@@ -31,6 +32,7 @@ const P_WDATA: usize = 1536; // client write payload
 const OK: u64 = 0xDE20;
 const BAD: u64 = 0xDE2F;
 
+#[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
