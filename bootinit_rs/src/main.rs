@@ -1,6 +1,6 @@
 //! bootinit_rs — the ROOT TASK (seL4 "rootserver" model).
 //!
-//! The kernel spawns exactly ONE task: this one. It hands over the boot cpio
+//! The kernel spawns exactly ONE task: this one. It hands over the boot easyfs
 //! archive as a SharedRegion and gets out of the way. This root task does the
 //! MINIMAL bootstrap needed to reach a filesystem, then hands control to the
 //! DECLARATIVE init (bin/init), which reads /etc/manifest and spawns the rest of
@@ -10,7 +10,7 @@
 //!   kernel -> root task (this): mount storage + fs  [bootstrap, unavoidable]
 //!   root task -> init:  declarative services from manifest [configuration-driven]
 //!
-//! Cap layout: SharedRegion#0 = the boot cpio archive (granted by the kernel).
+//! Cap layout: SharedRegion#0 = the boot easyfs archive (granted by the kernel).
 //! Everything else this task mints itself.
 
 #![no_std]
@@ -37,36 +37,50 @@ fn hex8(d: &[u8], o: usize) -> Option<usize> {
     }
     Some(v)
 }
-fn align4(n: usize) -> usize { (n + 3) & !3 }
+/// easyfs v3 geometry (see easyfs_rs / mkfs.py): magic@0, count@8, then 64-byte
+/// entries { name[48], data_sector@48, length@56 (bit63=dir) }. data_sector is
+/// relative to the archive start. The boot initramfs is an easyfs image.
+const FS_NAME: usize = 48;
+const FS_DSEC: usize = 48;
+const FS_LEN: usize = 56;
+const FS_ENTRY: usize = 64;
+const FS_TABLE: usize = 16;
+const FS_DIR: u64 = 1 << 63;
 
-/// Find a regular file by exact name in the mapped cpio archive. Walks the whole
-/// archive each call (small archives); bounds-checked.
-fn cpio_find(want: &[u8]) -> Option<(*const u8, usize)> {
+/// Find a regular file by exact path in the mapped easyfs archive.
+fn fs_find(want: &[u8]) -> Option<(*const u8, usize)> {
     let d = arch();
-    let mut off = 0usize;
-    loop {
-        if off + 110 > d.len() { return None; }
-        if &d[off..off + 6] != b"070701" && &d[off..off + 6] != b"070702" { return None; }
-        let name_size = hex8(d, off + 94)?;
-        let file_size = hex8(d, off + 54)?;
-        let name_off = off + 110;
-        if name_off + name_size > d.len() { return None; }
-        let mut k = name_size;
-        while k > 0 && d[name_off + k - 1] == 0 { k -= 1; }
-        let name = &d[name_off..name_off + k];
-        if name == b"TRAILER!!!" { return None; }
-        let data_off = align4(name_off + name_size);
-        if data_off + file_size > d.len() { return None; }
-        let mode = hex8(d, off + 14).unwrap_or(0);
-        if mode & 0o170000 == 0o100000 && name == want {
-            return Some((unsafe { d.as_ptr().add(data_off) }, file_size));
+    if d.len() < 512 || &d[0..8] != b"EASYFS03" { return None; }
+    let count = r64(d.as_ptr(), 8) as usize;
+    let mut i = 0usize;
+    while i < count {
+        let off = FS_TABLE + i * FS_ENTRY;
+        if off + FS_ENTRY > d.len() { return None; }
+        let mut nl = 0usize;
+        while nl < FS_NAME && d[off + nl] != 0 { nl += 1; }
+        if nl == want.len() && &d[off..off + nl] == want {
+            let dsec = r64(d.as_ptr(), off + FS_DSEC);
+            let flen = r64(d.as_ptr(), off + FS_LEN);
+            if flen & FS_DIR != 0 { return None; }
+            let dlen = (flen & !FS_DIR) as usize;
+            let doff = (dsec as usize) * 512;
+            if doff + dlen > d.len() { return None; }
+            return Some((unsafe { d.as_ptr().add(doff) }, dlen));
         }
-        off = align4(data_off + file_size);
+        i += 1;
     }
+    None
+}
+
+#[inline]
+fn r64(p: *const u8, off: usize) -> u64 {
+    let mut v = 0u64; let mut i = 7i32;
+    while i >= 0 { v = (v << 8) | unsafe { *p.add(off + i as usize) } as u64; i -= 1; }
+    v
 }
 
 fn load(name: &[u8]) -> Option<&'static [u8]> {
-    let (p, n) = cpio_find(name)?;
+    let (p, n) = fs_find(name)?;
     Some(unsafe { core::slice::from_raw_parts(p, n) })
 }
 

@@ -136,7 +136,7 @@ pub extern "C" fn _start() -> ! {
         }
         // Resolve the image: inline ELF, or load from the VFS by path.
         let image: &[u8] = if svc.is_path {
-            match load_from_fs(svc.name) {
+            match load_from_fs(if svc.path.is_empty() { svc.name } else { svc.path }) {
                 Some(img) => { e::log(0xEF10); img } // INIT_RS_LOADED_FROM_VFS
                 None => { e::log(0xEFB4); return; }
             }
@@ -282,8 +282,10 @@ fn reconcile(
 ) -> usize {
     use manifest::Service;
     // Build the desired set.
-    let mut dna = [[0u8; 40]; manifest::MAX_SERVICES];
+    let mut dna = [[0u8; 40]; manifest::MAX_SERVICES];   // logical NAMEs (identity)
     let mut dlen = [0usize; manifest::MAX_SERVICES];
+    let mut dpath = [[0u8; 40]; manifest::MAX_SERVICES];  // fs PATHs (location)
+    let mut dplen = [0usize; manifest::MAX_SERVICES];
     let mut drole = [0u32; manifest::MAX_SERVICES];
     let mut dpersist = [false; manifest::MAX_SERVICES];
     let mut dnd = 0usize;
@@ -292,6 +294,11 @@ fn reconcile(
         let n = core::cmp::min(svc.name.len(), 40);
         for k in 0..n { dna[dnd][k] = svc.name[k]; }
         dlen[dnd] = n;
+        // path (falls back to name for legacy manifests)
+        let p = if svc.path.is_empty() { svc.name } else { svc.path };
+        let pl = core::cmp::min(p.len(), 40);
+        for k in 0..pl { dpath[dnd][k] = p[k]; }
+        dplen[dnd] = pl;
         drole[dnd] = svc.role;
         dpersist[dnd] = svc.persist;
         dnd += 1;
@@ -328,7 +335,7 @@ fn reconcile(
         if running || nalive >= manifest::MAX_SERVICES {
             continue;
         }
-        let path = &dna[d][..dlen[d]];
+        let path = &dpath[d][..dplen[d]];
         if let Some(img) = load_from_fs(path) {
             if let Some(t) = e::spawn(img) {
                 let _ = e::set_supervisor(t, notif);
