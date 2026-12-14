@@ -196,24 +196,76 @@ pub extern "C" fn _start() -> ! {
     });
 
     const CTL_EP: u64 = 95;
-    const RECONCILE: u64 = 1001;
+    const RECONCILE: u64 = 1001; // re-read the manifest region and converge
+    const SWITCH: u64 = 1002;    // apply a staged manifest (from the control page)
+    const ROLLBACK: u64 = 1003;  // restore the previous generation, then converge
+
+    // Generation store: init owns the generations (it owns the manifest region).
+    // gen1 = the boot manifest, saved now; the control page (SharedPage#1, if
+    // granted) carries a NEW manifest staged by a `switch` CLI for SWITCH.
+    const GENMAX: usize = 4096;
+    let mut gen1 = [0u8; GENMAX];
+    let mut gen1_len = 0usize;
+    let mbase0 = match e::region_map(manifest_slot) { Some(v) => v, None => 0 };
+    if mbase0 != 0 {
+        let l = manifest_len_at(mbase0);
+        gen1_len = core::cmp::min(l, GENMAX);
+        unsafe { core::ptr::copy_nonoverlapping(mbase0 as *const u8, gen1.as_mut_ptr(), gen1_len) };
+    }
+    let ctl_page = e::find_cap_nth(e::CAP_SHAREDPAGE, 1).and_then(|s| e::map_shared(s)); // staged manifest
+
     loop {
-        // Block waiting for a reconcile request on the control endpoint. A 
-        // writes a new manifest into the region then sends RECONCILE here.
         let sig = e::recv(CTL_EP);
-        if sig == RECONCILE {
-            // Re-read the (possibly rewritten) manifest region and converge.
-            let mbase = match e::region_map(manifest_slot) { Some(v) => v, None => 0 };
-            if mbase != 0 {
-                let mbuf = unsafe { core::slice::from_raw_parts(mbase as *const u8, 65536) };
-                nalive = reconcile(mbuf, &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
-                e::log(0xEF04 | ((nalive as u64) << 16)); // reconciled: n alive
+        match sig {
+            RECONCILE => {
+                if let Some(mb) = e::region_map(manifest_slot) {
+                    nalive = reconcile(unsafe { core::slice::from_raw_parts(mb as *const u8, 65536) }, &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                    e::log(0xEF04 | ((nalive as u64) << 16));
+                }
             }
+            SWITCH => {
+                // Copy the staged manifest from the control page into the live
+                // manifest region, then converge.
+                if let (Some(mb), Some(cp)) = (e::region_map(manifest_slot), ctl_page) {
+                    let l = manifest_len_at(cp);
+                    unsafe { core::ptr::copy_nonoverlapping(cp as *const u8, mb as *mut u8, l) };
+                    nalive = reconcile(unsafe { core::slice::from_raw_parts(mb as *const u8, 65536) }, &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                    e::log(0xEF05 | ((nalive as u64) << 16)); // switched
+                }
+            }
+            ROLLBACK => {
+                if let Some(mb) = e::region_map(manifest_slot) {
+                    unsafe { core::ptr::copy_nonoverlapping(gen1.as_ptr(), mb as *mut u8, gen1_len); }
+                    nalive = reconcile(unsafe { core::slice::from_raw_parts(mb as *const u8, 65536) }, &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                    e::log(0xEF06 | ((nalive as u64) << 16)); // rolled back
+                }
+            }
+            _ => {}
         }
-        // Reap any dead non-persistent task without tearing down the resident set.
-        // (Persistent services stay; a fuller impl would respawn crashes here.)
     }
 }
+
+/// Byte length of a manifest buffer at `base` (walks the records).
+fn manifest_len_at(base: usize) -> usize {
+    let p = base as *const u8;
+    let cnt = unsafe { r64m(p, 16) } as usize;
+    let mut off = 24usize;
+    for _ in 0..cnt {
+        let nl = unsafe { r64m(p, off) } as usize; off += 8;
+        off += (nl + 7) & !7;
+        off += 16; // need + flags
+        let el = unsafe { r64m(p, off) }; off += 8;
+        if el != u64::MAX { off += ((el as usize) + 7) & !7; }
+    }
+    off
+}
+#[inline]
+fn r64m(p: *const u8, off: usize) -> u64 {
+    let mut v = 0u64; let mut i = 7i32;
+    while i >= 0 { v = (v << 8) | unsafe { *p.add(off + i as usize) } as u64; i -= 1; }
+    v
+}
+
 
 /// Converge the running set to the manifest's desired set:
 ///   - service in manifest but not running  -> load from VFS + spawn + grant

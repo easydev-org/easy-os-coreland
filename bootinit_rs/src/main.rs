@@ -192,48 +192,47 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // 3b) SWITCH + ROLLBACK demo (NixOS `nixos-rebuild switch` / `--rollback`):
-    //   gen 1  = the boot manifest (4 desktop services)
-    //   switch = write gen 2 (gen 1 + an extra /bin/hello service) + RECONCILE
-    //   rollback = restore gen 1 bytes + RECONCILE (hello is then killed)
-    // Generation identity is the manifest content itself (like a Nix store path);
-    // "rollback" restores the previous generation's bytes. All hot — no reboot.
-    if let Some((mva, _mr, _it)) = switch_handle {
-        // Save gen 1 bytes so we can roll back to them.
+    // 3b) The `switch` CLI: stage a NEW generation (gen 2 = gen 1 + /bin/hello)
+    // into a control SharedPage, then run the switchctl CLI which drives the
+    // resident init via the control protocol (SWITCH then ROLLBACK on ep95). init
+    // owns the generation store and applies/rolls back hot — no reboot. This is the
+    // NixOS `nixos-rebuild switch` / `--rollback` flow as an external tool.
+    if let Some((mva, _mr, it)) = switch_handle {
         let gen1_len = manifest_scan_len(mva);
-        const MAXGEN: usize = 4096;
-        let mut gen1 = [0u8; MAXGEN];
-        let save = core::cmp::min(gen1_len, MAXGEN);
-        unsafe { core::ptr::copy_nonoverlapping(mva as *const u8, gen1.as_mut_ptr(), save); }
-
-        // Let init finish the initial bring-up.
-        // ---- switch to gen 2 (append /bin/hello) ----
-        let newname = b"/bin/hello";
-        let npad = (newname.len() + 7) & !7usize;
-        let mut rec = [0u8; 64];
-        let mut rl = 0usize;
-        w64(&mut rec, 0, newname.len() as u64); rl += 8;
-        for (k, &b) in newname.iter().enumerate() { rec[rl + k] = b; }
-        rl += npad;
-        w64(&mut rec, rl, 1); rl += 8;                 // need: CLOCK
-        w64(&mut rec, rl, 0); rl += 8;                 // flags
-        w64(&mut rec, rl, u64::MAX); rl += 8;          // elf_len = PATH_MARKER
-        unsafe {
-            let p = mva as *mut u8;
-            core::ptr::copy_nonoverlapping(rec.as_ptr(), p.add(gen1_len), rl);
-            let cnt = rd64(p, 16) + 1;
-            w64_unsafe(p, 16, cnt);
+        // Control page carrying the staged gen-2 manifest.
+        let ctl = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
+        if let Some(ctl) = ctl {
+            if let Some(cva) = e::map_shared(ctl) {
+                // Copy gen1 into the control page, then append the /bin/hello service.
+                unsafe { core::ptr::copy_nonoverlapping(mva as *const u8, cva as *mut u8, gen1_len); }
+                let newname = b"/bin/hello";
+                let npad = (newname.len() + 7) & !7usize;
+                let mut rec = [0u8; 64];
+                let mut rl = 0usize;
+                w64(&mut rec, 0, newname.len() as u64); rl += 8;
+                for (k, &b) in newname.iter().enumerate() { rec[rl + k] = b; }
+                rl += npad;
+                w64(&mut rec, rl, 1); rl += 8;
+                w64(&mut rec, rl, 0); rl += 8;
+                w64(&mut rec, rl, u64::MAX); rl += 8;
+                let cp = cva as *mut u8;
+                unsafe {
+                    core::ptr::copy_nonoverlapping(rec.as_ptr(), cp.add(gen1_len), rl);
+                    let cnt = rd64(cp, 16) + 1;
+                    w64_unsafe(cp, 16, cnt);
+                }
+            }
+            // Give init the control page as its SP#1 (so it can stage on SWITCH).
+            let _ = e::cap_copy(ctl, it, e::CAP_READ | e::CAP_WRITE);
+            // Spawn the switchctl CLI: it needs ep95 SEND + the control page (SP#0).
+            if let Some(cli) = load(b"bin/switchctl").or_else(|| load(b"/bin/switchctl")) {
+                if let Some(ct) = e::spawn(cli) {
+                    let _ = e::cap_copy(ctl, ct, e::CAP_READ | e::CAP_WRITE);
+                    grant_ep(ct, 95, e::CAP_SEND);
+                    e::log(0xB0D3); // switchctl (CLI) spawned
+                }
+            }
         }
-        e::log(0xB0D3); // gen2 written
-        e::send(95, 1001); // RECONCILE -> adds /bin/hello
-        e::log(0xB0D4); // gen2 switch signaled
-
-        // Let init reconcile and run the new service.
-        // ---- rollback to gen 1 (restore original bytes, remove /bin/hello) ----
-        unsafe { core::ptr::copy_nonoverlapping(gen1.as_ptr(), mva as *mut u8, save); }
-        e::log(0xB0D5); // rolled back to gen1
-        e::send(95, 1001); // RECONCILE -> kills /bin/hello
-        e::log(0xB0D6); // rollback signaled
     }
 
     e::log(0xB0D1); // root task bring-up done
