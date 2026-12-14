@@ -374,19 +374,18 @@ pub extern "C" fn _start() -> ! {
     // We present each signaled frame. To keep the boot round terminating we stop
     // after the first presented frame (a real session loops forever). The setup
     // already did one initial present above; this proves the notification path.
+    // Live desktop service: block until the compositor signals a new frame, then
+    // present it — forever. (The kernel marks the system persistent, so an idle gpu
+    // driver waiting on its notification is a live service, not a deadlock.)
     let mut frames = 0u64;
-    let mut guard = 0u32;
     let notif = e::find_notification().unwrap_or(0);
-    while guard < 8 {
-        guard += 1;
+    loop {
         let bits = if notif != 0 { e::wait_notify(notif) } else { 1 };
         if bits & 1 != 0 {
             if gpu.present(gx, gy) {
                 frames += 1;
+                if frames <= 4 { e::log(0xB0F2 | ((frames & 0xffff) << 16)); }
             }
-            break; // presented the signaled frame; done for this round
         }
     }
-    e::log(0xB0F2 | (frames << 16)); // GPU_FRAMES: frames presented on notification
-    e::exit(0);
 }

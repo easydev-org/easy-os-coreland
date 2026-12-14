@@ -46,7 +46,7 @@ const MAX_SVC: usize = manifest::MAX_SERVICES;
 /// image; and the fs endpoints init must borrow. Set in `_start` before parsing.
 static mut VFS_PAGE: usize = 0;
 /// Cap slot of the shared client<->compositor endpoint (created once, passed to both).
-static mut CLIENT_EP: usize = 0;
+static mut CLIENT_EP: isize = -1; // -1 = not created (slot 0 is valid!)
 const FS_REQ: u64 = 50;
 const FS_REP: u64 = 51;
 
@@ -125,8 +125,8 @@ pub extern "C" fn _start() -> ! {
 
     // Shared client<->compositor endpoint: create ONE and pass RECV to the
     // compositor, SEND to the client (capability-native, no global id).
-    if let Some(ep) = e::create_endpoint(0x0f | e::CAP_GRANT) {
-        unsafe { CLIENT_EP = ep; }
+    if let Some(ep) = e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_SEND | e::CAP_RECV) {
+        unsafe { CLIENT_EP = ep as isize; }
     }
 
     // Pass 1: spawn everything, granting caps per need.
@@ -312,11 +312,11 @@ fn grant_role(role: u32, target: usize) {
             let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV);
             let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND);
             let ep = unsafe { CLIENT_EP };
-            if ep != 0 { let _ = e::cap_copy(ep, target, e::CAP_RECV); }
+            if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_RECV); }
         }
         role::CLIENT => {
             let ep = unsafe { CLIENT_EP };
-            if ep != 0 { let _ = e::cap_copy(ep, target, e::CAP_SEND); }
+            if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
         }
         _ => {}
     }
@@ -425,10 +425,23 @@ fn grant(svc: Service, target: usize) {
             // device, qpage/evpage/cfg (sp#0,1,2), ring (sp#3), irq notif (notif#0 RECV),
             // input notif (notif#1 SEND).
             let _ = e::cap_copy(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE); // device
-            for _ in 0..3 {
-                if let Some(p) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
-                    let _ = e::cap_copy(p, target, e::CAP_READ | e::CAP_WRITE);
+            // qpage, evpage: full RW; cfg: set persistent=1 (offset 8) and this
+            // device's input-ring slot index (offset 16) so the driver runs resident.
+            if let Some(p) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                let _ = e::cap_copy(p, target, e::CAP_READ | e::CAP_WRITE); // sp#0 qpage
+            }
+            if let Some(p) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                let _ = e::cap_copy(p, target, e::CAP_READ | e::CAP_WRITE); // sp#1 evpage
+            }
+            if let Some(cfg) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                if let Some(cv) = e::map_shared(cfg) {
+                    let f = cv as *mut u8;
+                    // cfg[8] = 1 (persistent), cfg[16] = slot index (keyboard => 0).
+                    for k in 0..8 { unsafe { *f.add(8 + k) = 0; } }
+                    unsafe { *f.add(8) = 1; }
+                    for k in 0..8 { unsafe { *f.add(16 + k) = 0; } }
                 }
+                let _ = e::cap_copy(cfg, target, e::CAP_READ); // sp#2 cfg
             }
             let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE); // ring
             if let Some(irq) = e::create_notification(0x0f | e::CAP_GRANT) {
@@ -445,12 +458,12 @@ fn grant(svc: Service, target: usize) {
             let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV);                // input notif
             let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND);                // disp notif
             let ep = unsafe { CLIENT_EP };
-            if ep != 0 { let _ = e::cap_copy(ep, target, e::CAP_RECV); }
+            if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_RECV); }
             return;
         }
         role::CLIENT => {
             let ep = unsafe { CLIENT_EP };
-            if ep != 0 { let _ = e::cap_copy(ep, target, e::CAP_SEND); }
+            if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); }
             return;
         }
         _ => {}
