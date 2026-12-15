@@ -51,6 +51,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "desklaunch_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+ "manifest",
+]
+
+[[package]]
 name = "easyrt"
 version = "0.1.0"
 source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=84823c8b0067fff484a089aec1bce2292a73745e#84823c8b0067fff484a089aec1bce2292a73745e"
@@ -99,6 +107,13 @@ checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
 dependencies = [
  "hash32",
  "stable_deref_trait",
+]
+
+[[package]]
+name = "hello_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
 ]
 
 [[package]]
@@ -237,12 +252,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqboot"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
+
+[[package]]
 name = "sqfs_rs"
 version = "0.1.0"
 dependencies = [
  "easyrt",
  "manifest",
  "miniz_oxide",
+]
+
+[[package]]
+name = "sqtest_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
 ]
 
 [[package]]
@@ -273,4 +302,47 @@ version = "0.1.0"
 dependencies = [
  "easyrt",
  "manifest",
+]
+
+[[package]]
+name = "virtio_gpu_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
+
+[[package]]
+name = "virtio_input_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
+
+[[package]]
+name = "vmm_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+ "manifest",
+]
+
+[[package]]
+name = "wayland"
+version = "0.1.0"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=731728c83bc27ade704efc92d177d274ec5d05a8#731728c83bc27ade704efc92d177d274ec5d05a8"
+
+[[package]]
+name = "wayland_client_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+ "wayland",
+]
+
+[[package]]
+name = "wayland_compositor_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+ "wayland",
 ]

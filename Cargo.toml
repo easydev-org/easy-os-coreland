@@ -1,5 +1,5 @@
 [workspace]
-exclude = ["easyemu_vmm_rs", "hello_rs", "virtio_gpu_rs", "virtio_input_rs", "vmm_rs", "wayland_compositor_rs", "wayland_client_rs", "desklaunch_rs", "sqboot", "sqtest_rs"]
+exclude = ["easyemu_vmm_rs"]
 resolver = "2"
 members = [
 
@@ -26,6 +26,15 @@ members = [
     "sqfs_rs",
     "switchctl_rs",
     "virtio_blk_rs",
+    "hello_rs",
+    "virtio_gpu_rs",
+    "virtio_input_rs",
+    "vmm_rs",
+    "wayland_compositor_rs",
+    "wayland_client_rs",
+    "desklaunch_rs",
+    "sqboot",
+    "sqtest_rs",
 ]
 
 [profile.release]
