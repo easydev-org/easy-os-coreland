@@ -43,6 +43,9 @@ jobs:
           - arch: riscv64
             runs_on: ubuntu-latest
             target: riscv64gc-unknown-linux-gnu
+          - arch: aarch64-qemu
+            runs_on: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
     env:
       EASY_LINUX_TARGET: ${{ matrix.target }}
       CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: riscv64-linux-gnu-gcc
@@ -63,17 +66,21 @@ jobs:
           repository: ${{ env.ORG }}/easy-os-easyrt
           path: userland/build/deps/easy-os-easyrt
 
-      - name: Set up QEMU user-mode (for riscv64 foreign binaries)
-        if: matrix.arch == 'riscv64'
+      - name: Set up QEMU user-mode (for riscv64 / qemu-aarch64 foreign binaries)
+        if: matrix.arch == 'riscv64' || matrix.arch == 'aarch64-qemu'
         uses: docker/setup-qemu-action@v3
         with:
-          platforms: riscv64
+          platforms: ${{ matrix.arch == 'riscv64' && 'riscv64' || 'arm64' }}
 
-      - name: Install riscv64 cross toolchain (host tools for riscv build)
-        if: matrix.arch == 'riscv64'
+      - name: Install cross toolchain (riscv64 / aarch64-qemu)
+        if: matrix.arch == 'riscv64' || matrix.arch == 'aarch64-qemu'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-riscv64-linux-gnu qemu-user qemu-user-binfmt
+          if [ "${{ matrix.arch }}" = "riscv64" ]; then
+            sudo apt-get install -y --no-install-recommends gcc-riscv64-linux-gnu qemu-user qemu-user-binfmt
+          else
+            sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu qemu-user qemu-user-binfmt
+          fi
 
       - name: Install Rust + linux-gnu target
         run: |
