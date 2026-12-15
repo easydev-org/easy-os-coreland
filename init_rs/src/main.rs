@@ -258,6 +258,7 @@ pub extern "C" fn _start() -> ! {
             manifest::ParseError::BadVersion => 3,
             manifest::ParseError::TooManyServices => 4,
             manifest::ParseError::BadLength => 5,
+            manifest::ParseError::UnknownIface => 6,
         };
         e::log(0xEFB5 | (code << 16));
         e::exit(1);

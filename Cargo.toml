@@ -36,7 +36,7 @@ opt-level = 2
 # (no requirement that sibling repos be checked out at particular relative paths).
 easyrt = { git = "https://github.com/easydev-org/easy-os-easyrt.git", rev = "f56459b59139a6700aa0633e2246eeacce715ed3" }
 stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", rev = "d2249245d92d3c2a955a2e47a69d872f5258acec" }
-manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "91247584a8c75a014a94582c7df4fd174c74905b" }
-wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "91247584a8c75a014a94582c7df4fd174c74905b" }
+manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "a6815b40281be4f897dcf2615d3a8b2e76e532e6" }
+wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "a6815b40281be4f897dcf2615d3a8b2e76e532e6" }
 smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
 miniz_oxide = { git = "https://github.com/Frommi/miniz_oxide.git", tag = "0.8.9", default-features = false, package = "miniz_oxide" }

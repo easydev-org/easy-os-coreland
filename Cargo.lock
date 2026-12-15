@@ -129,7 +129,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=91247584a8c75a014a94582c7df4fd174c74905b#91247584a8c75a014a94582c7df4fd174c74905b"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=a6815b40281be4f897dcf2615d3a8b2e76e532e6#a6815b40281be4f897dcf2615d3a8b2e76e532e6"
 
 [[package]]
 name = "minixfs_rs"
