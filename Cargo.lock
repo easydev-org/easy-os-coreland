@@ -111,7 +111,7 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=81ab484c1f952ef3c9e0e3499f02e7ca5472fb30#81ab484c1f952ef3c9e0e3499f02e7ca5472fb30"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=9a51af2aaf0030485a3bf1fb5b73791c55300eeb#9a51af2aaf0030485a3bf1fb5b73791c55300eeb"
 
 [[package]]
 name = "managed"
@@ -146,6 +146,13 @@ version = "0.8.9"
 source = "git+https://github.com/Frommi/miniz_oxide.git?tag=0.8.9#44e43c7786e379b2b1a7fde4aa0e63be719e583d"
 dependencies = [
  "adler2",
+]
+
+[[package]]
+name = "namever"
+version = "0.1.0"
+dependencies = [
+ "libeasyrt",
 ]
 
 [[package]]
