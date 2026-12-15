@@ -57,6 +57,15 @@ jobs:
           mkdir -p userland/build/deps
           ln -sfn "$PWD" userland/build/deps/easy-os-servers
 
+      - name: Fetch + build miniz_oxide for linux-gnu (sqfs gzip dep)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          # cargo fetch materialises all git deps (incl. the foreign miniz_oxide);
+          # then build it for linux-gnu so the sqfs test reuses its rlib.
+          cargo fetch 2>&1 | tail -3 || true
+          cargo build --target x86_64-unknown-linux-gnu --offline -p miniz_oxide 2>&1 | tail -3
+
       - name: Download mkmanifest.py from the kernel Release (for the manifest)
         run: |
           set -euo pipefail
