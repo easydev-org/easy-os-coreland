@@ -1,0 +1,15 @@
+[package]
+name = "routever"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "echosrv"
+path = "src/srv.rs"
+
+[[bin]]
+name = "echocli"
+path = "src/cli.rs"
+
+[dependencies]
+easyrt = { workspace = true }

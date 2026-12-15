@@ -53,7 +53,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=f56459b59139a6700aa0633e2246eeacce715ed3#f56459b59139a6700aa0633e2246eeacce715ed3"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=96500cb3dcce909b584461494121ac0b7d444168#96500cb3dcce909b584461494121ac0b7d444168"
 
 [[package]]
 name = "fsconcver"
@@ -129,7 +129,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=a6815b40281be4f897dcf2615d3a8b2e76e532e6#a6815b40281be4f897dcf2615d3a8b2e76e532e6"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=2d18ccf0053cf32849c991e5060b03f6e38c263f#2d18ccf0053cf32849c991e5060b03f6e38c263f"
 
 [[package]]
 name = "minixfs_rs"
@@ -180,6 +180,13 @@ dependencies = [
 
 [[package]]
 name = "resolverver"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
+
+[[package]]
+name = "routever"
 version = "0.1.0"
 dependencies = [
  "easyrt",

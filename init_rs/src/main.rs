@@ -207,6 +207,8 @@ pub extern "C" fn _start() -> ! {
 
     let mut tids = [0usize; MAX_SVC];
     let mut persist = [false; MAX_SVC];
+    let mut snames = [[0u8; 32]; MAX_SVC]; // logical name per tid slot (for name routing)
+    let mut slens = [0usize; MAX_SVC];
     let mut idx = 0usize;
 
     // Shared client<->compositor endpoint: create ONE and pass RECV to the
@@ -237,10 +239,14 @@ pub extern "C" fn _start() -> ! {
         } else {
             svc.elf
         };
-        match e::spawn(image) {
+        match e::spawn_suspended(image) {
             Some(t) => {
                 tids[idx] = t;
                 persist[idx] = svc.persist;
+                // Record the logical name for later name-based routing.
+                let nl = core::cmp::min(svc.name.len(), 32);
+                snames[idx][..nl].copy_from_slice(&svc.name[..nl]);
+                slens[idx] = nl;
                 let _ = e::set_supervisor(t, notif);
                 grant(svc, t);
                 idx += 1;
@@ -264,6 +270,23 @@ pub extern "C" fn _start() -> ! {
         e::exit(1);
     }
     e::log(0xEF02 | ((idx as u64) << 16)); // INIT_RS_SPAWNED n
+
+    // ---- Pass 1b: NAMED service-session routing (manifest v5, B-class) ----------
+    // This is the Genode <provides>/<route> model. init NEVER interprets the
+    // protocol between two services — it only mints a session endpoint pair for each
+    // provided name and hands the endpoints around by NAME. Two components written
+    // by different people at different times interconnect purely by the shared name.
+    //
+    // Provide side: for each `provides` name of service S, mint an Endpoint (S holds
+    // RECV; it is the session server), and record name -> (ep_objid). Then grant S
+    // the endpoint as its "provided session" capability (RECV|GRANT).
+    // Want side: for each `wants` name of service C, find the provider's endpoint and
+    // grant C a SEND cap to it (in wants order) so C can call it.
+    route_provides_wants(buf, &tids, &snames, &slens, idx);
+    e::log(0xEF07); // INIT_RS_ROUTED_NAME_SESSIONS
+    // Now that every child is wired (A-class caps + named sessions), release them.
+    for s in 0..idx { let _ = e::start_task(tids[s]); }
+    e::log(0xEF08); // INIT_RS_STARTED_ALL
 
     // Pass 2: init becomes a RESIDENT reconcile supervisor (NixOS-switch style):
     // it keeps the declared services alive and, on a RECONCILE signal on the control
@@ -578,10 +601,14 @@ fn reconcile(
         }
         let path = &dpath[d][..dplen[d]];
         if let Some(img) = load_from_fs(path) {
-            if let Some(t) = e::spawn(img) {
+            if let Some(t) = e::spawn_suspended(img) {
                 let _ = e::set_supervisor(t, notif);
-                // Grant exactly the explicit interfaces this service declared.
+                // Grant exactly the explicit interfaces this service declared, THEN
+                // release it (no run-before-wired race). NOTE: named-session (v5
+                // provides/wants) rewiring on restart is a follow-up; A-class caps
+                // are re-applied here.
                 for k in 0..difn[d] { wire_iface(difaces[d][k].ty, difaces[d][k].arg, t); }
+                let _ = e::start_task(t);
                 // Reuse a dead slot for the SAME name (a restarted service) instead
                 // of appending a duplicate; otherwise append.
                 let mut slot = None;
@@ -734,6 +761,70 @@ fn wire_ifaces(ifaces: manifest::Ifaces, target: usize) -> bool {
         any = true;
     }
     any
+}
+
+/// init-side name registry entry for a provided service session (B-class).
+struct NamedSess { name: [u8; 32], len: usize, ep: usize } // ep = endpoint cap slot (provider RECV)
+const EMPTY_NS: NamedSess = NamedSess { name: [0u8; 32], len: 0, ep: usize::MAX };
+
+/// Pass 1b: mint and route NAMED service sessions (manifest v5 `provides`/`wants`).
+/// init does NOT understand the protocol; it only connects endpoints BY NAME.
+fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32]; MAX_SVC], slens: &[usize; MAX_SVC], idx: usize) {
+    let mut reg = [EMPTY_NS; manifest::MAX_SERVICES];
+    let mut nreg = 0usize;
+
+    // (a) PROVIDES: for each provider, mint one endpoint pair per provided name.
+    // The provider gets the RECV side (it serves); init keeps the cap to forward.
+    let _ = manifest::parse(buf, |svc: manifest::Service| {
+        let t = match find_tid_by_name(&svc.name, tids, snames, slens, idx) { Some(t) => t, None => return };
+        for k in 0..svc.provides.len() {
+            let nm = match svc.provides.get(k) { Some(x) => x, None => continue };
+            if nreg >= reg.len() || nm.len() > 32 { continue; }
+            let ep_slot = match e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
+                Some(s) => s, None => continue,
+            };
+            // Provider serves: give it RECV|GRANT on the shared endpoint cap.
+            let _ = e::cap_copy(ep_slot, t, e::CAP_RECV | e::CAP_GRANT);
+            let mut name = [0u8; 32];
+            name[..nm.len()].copy_from_slice(nm);
+            reg[nreg] = NamedSess { name, len: nm.len(), ep: ep_slot };
+            nreg += 1;
+        }
+    });
+
+    // (b) WANTS: for each consumer, grant it a SEND cap to each wanted provider's
+    // endpoint, in `wants` order (so find_endpoint_nth sees them in order).
+    let _ = manifest::parse(buf, |svc: manifest::Service| {
+        if svc.wants.is_empty() { return; }
+        let tid = match find_tid_by_name(&svc.name, tids, snames, slens, idx) { Some(t) => t, None => return };
+        for k in 0..svc.wants.len() {
+            let want = match svc.wants.get(k) { Some(x) => x, None => continue };
+            let mut found = None;
+            for r in 0..nreg {
+                if reg[r].len == want.len() && &reg[r].name[..reg[r].len] == want {
+                    found = Some(reg[r].ep); break;
+                }
+            }
+            match found {
+                Some(ep) => { let _ = e::cap_copy(ep, tid, e::CAP_SEND); }
+                None => { e::log(0xEF2F | ((k as u64 & 0xffff) << 16)); } // WANT_UNRESOLVED k
+            }
+        }
+    });
+}
+
+/// Find a spawned service's tid by its logical name (linear scan of the running
+/// set recorded in Pass 1). Only spawned services are in it, so name routing
+/// never targets a service that failed to start.
+fn find_tid_by_name(want: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32]; MAX_SVC], slens: &[usize; MAX_SVC], idx: usize) -> Option<usize> {
+    let mut i = 0usize;
+    while i < idx {
+        if slens[i] == want.len() && &snames[i][..slens[i]] == want {
+            return Some(tids[i]);
+        }
+        i += 1;
+    }
+    None
 }
 
 fn grant(svc: Service, target: usize) {
