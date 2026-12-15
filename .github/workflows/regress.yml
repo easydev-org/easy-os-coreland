@@ -55,8 +55,13 @@ jobs:
             echo "::error::/dev/kvm not available — KVM required, refusing to fall back to TCG."
             exit 1
           fi
+          # GitHub-hosted runners expose /dev/kvm as root:kvm 660; the runner user
+          # is not in the kvm group. Grant access explicitly (KVM accelerators may
+          # still be poked via chmod; this is the documented workflow for e.g.
+          # nested-virtualization CI).
+          sudo chmod 666 /dev/kvm
           ls -l /dev/kvm
-          test -w /dev/kvm || { echo "::error::/dev/kvm not writable"; exit 1; }
+          test -w /dev/kvm || { echo "::error::/dev/kvm not writable even after chmod"; exit 1; }
 
       - name: Install tools
         run: |
