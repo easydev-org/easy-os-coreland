@@ -265,7 +265,7 @@ pub extern "C" fn _start() -> ! {
                 let npad = (newname.len() + 7) & !7usize;
                 let mut rec = [0u8; 96];
                 let mut rl = 0usize;
-                // v3 record: [name_len][name pad8][path_len][path pad8][need][flags]
+                // manifest record (v0.1): [name_len][name pad8][path_len][path pad8][need][flags]
                 // [n_ifaces=0][elf_len=PATH_MARKER]  (explicit empty iface list).
                 w64(&mut rec, 0, newname.len() as u64); rl += 8;
                 for (k, &b) in newname.iter().enumerate() { rec[rl + k] = b; }

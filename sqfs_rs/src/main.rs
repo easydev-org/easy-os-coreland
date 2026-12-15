@@ -26,10 +26,8 @@ static DRV_REP_EP: AtomicU64 = AtomicU64::new(0);
 #[inline] fn drv_req() -> u64 { DRV_REQ_EP.load(core::sync::atomic::Ordering::Relaxed) }
 #[inline] fn drv_rep() -> u64 { DRV_REP_EP.load(core::sync::atomic::Ordering::Relaxed) }
 
-const P_PATH: usize = 1024;
 const P_TOKEN: usize = 1280;
 const P_CHUNK: usize = 1288;
-const P_DATA: usize = 512;
 
 const META_BS: usize = 8192;
 const FILE_MAX: usize = 65536;
@@ -486,14 +484,6 @@ impl<'a> Iterator for SplitPath<'a> {
     }
 }
 
-fn read_path() -> &'static [u8] {
-    let p = page();
-    // Return a slice of the page starting at P_PATH up to the first NUL. Borrowing
-    // from page()'s 'static slice is fine (the page lives for the process).
-    let mut n = 0usize;
-    while n < 255 && p[P_PATH + n] != 0 { n += 1; }
-    e::slice_at(p.as_ptr() as usize + P_PATH, n)
-}
 
 // ---- per-client SESSION server (Genode File_system session) ----------------
 // sqfs is READ-ONLY: reads are whole-file (path in the client's own buffer) so no

@@ -21,7 +21,7 @@ pub extern "C" fn _start() -> ! {
         if tries > 5_000_000 { e::log(0x6373); e::exit(1); }
     };
     let sess = match e::FsSession::open(open_ep) { Some(s)=>s, None=>{e::log(0x6374);e::exit(1)} };
-    let mut ctl = match e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0).unwrap_or(0), 4096) {
+    let _ctl = match e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0).unwrap_or(0), 4096) {
         Some(p)=>p, None=>{e::log(0x6375);e::exit(1)}
     };
 

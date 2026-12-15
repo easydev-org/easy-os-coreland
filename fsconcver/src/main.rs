@@ -25,7 +25,7 @@ pub extern "C" fn _start() -> ! {
 
     // Sanity: the fs must be alive (a single read must succeed) before we race.
     {
-        let mut ctl = match e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0).unwrap_or(0), 4096) {
+        let _ctl = match e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0).unwrap_or(0), 4096) {
             Some(p)=>p, None=>{e::log(0x6354);e::exit(1)}
         };
         match e::FsSession::open(open_ep).and_then(|sess| sess.read_all(b"/small.txt")) {

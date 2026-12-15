@@ -29,10 +29,8 @@ use easyrt as e;
 #[inline] fn fs_open() -> u64 { e::find_endpoint_nth(manifest::endpoint::REQ).unwrap_or(u64::MAX) }
 
 // easyfs page layout (match easyfs_rs)
-const FS_P_PATH: usize = 1024;
 const FS_P_TOKEN: usize = 1280;
 const FS_P_CHUNK: usize = 1288;
-const FS_P_DATA: usize = 512;
 const ELF_BASE: usize = 1536;
 
 // virtio-mmio register offsets

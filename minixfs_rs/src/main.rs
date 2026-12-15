@@ -33,11 +33,9 @@ static DRV_REP: AtomicU64 = AtomicU64::new(0);
 #[inline] fn drv_req() -> u64 { DRV_REQ.load(core::sync::atomic::Ordering::Relaxed) }
 #[inline] fn drv_rep() -> u64 { DRV_REP.load(core::sync::atomic::Ordering::Relaxed) }
 
-const P_PATH: usize = 1024;
 const P_TOKEN: usize = 1280;
 const P_CHUNK: usize = 1288;
 const P_FLAGS: usize = 1296;
-const P_DATA: usize = 512;
 const P_WDATA: usize = 1536;
 
 const BS: usize = 1024;
@@ -54,7 +52,7 @@ const MAX_INODES: usize = 256;
 const UP: u64 = 0x7F01;
 const BAD: u64 = 0x7FAD;
 
-// Single-sector block I/O (legacy; kept for any small one-off access).
+// Single-sector block I/O (for any small one-off access).
 #[allow(dead_code)]
 fn drv_read(sector: u64, slot: u64) -> u64 { e::send(drv_req(), sector * 8 + slot); e::recv(drv_rep()) }
 #[allow(dead_code)]
@@ -91,8 +89,6 @@ fn page() -> &'static mut [u8] {
 #[inline] fn wr16(b: &mut [u8], o: usize, v: u16) { b[o..o+2].copy_from_slice(&v.to_le_bytes()); }
 #[inline] fn wr32(b: &mut [u8], o: usize, v: u32) { b[o..o+4].copy_from_slice(&v.to_le_bytes()); }
 
-/// Read `n` bytes at byte offset `off` into dst via bulk multi-sector reads
-/// (<= 8 sectors = 4 KiB per blk IPC round-trip). Mirrors sqfs's proven path.
 /// Read `n` bytes at byte offset `off` into dst via bulk multi-sector reads
 /// (<= 8 sectors = 4 KiB per blk IPC round-trip), the same proven pattern sqfs uses.
 fn read_bytes(off: u64, dst: &mut [u8]) -> bool {
@@ -664,16 +660,6 @@ impl<'a> Iterator for SplitPath<'a> {
 // block-I/O DMA into the page (read_bytes/write_bytes_at use the whole 4 KiB page
 // as the transfer window) cannot clobber it mid-lookup.
 static mut PATHBUF: [u8; 256] = [0u8; 256];
-fn read_path() -> &'static [u8] {
-    let p = page();
-    let mut n = 0usize;
-    while n < 255 && p[P_PATH + n] != 0 { n += 1; }
-    // SAFETY: single-threaded server; PATHBUF is private and copied before use.
-    unsafe {
-        for k in 0..n { PATHBUF[k] = p[P_PATH + k]; }
-        core::slice::from_raw_parts(core::ptr::addr_of!(PATHBUF) as *const u8, n)
-    }
-}
 
 // ---- per-client SESSION server (Genode File_system session) ----------------
 

@@ -271,7 +271,7 @@ pub extern "C" fn _start() -> ! {
     }
     e::log(0xEF02 | ((idx as u64) << 16)); // INIT_RS_SPAWNED n
 
-    // ---- Pass 1b: NAMED service-session routing (manifest v5, B-class) ----------
+    // ---- Pass 1b: NAMED service-session routing (v0.1, B-class) ----------
     // This is the Genode <provides>/<route> model. init NEVER interprets the
     // protocol between two services — it only mints a session endpoint pair for each
     // provided name and hands the endpoints around by NAME. Two components written
@@ -489,7 +489,7 @@ fn manifest_len_at(base: usize) -> usize {
     let cnt = unsafe { r64m(p, 16) } as usize;
     let mut off = 24usize;
     for _ in 0..cnt {
-        // v3 record layout:
+        // record layout (v0.1):
         //   [name_len][name pad8][path_len][path pad8]
         //   [need u32][flags u64][n_ifaces][n_ifaces x u64 iface]
         //   [elf_len][elf pad8]   (elf_len == PATH_MARKER => no elf bytes)
@@ -500,7 +500,7 @@ fn manifest_len_at(base: usize) -> usize {
         let pl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (pl + 7) & !7;
         off += 16; // need + flags
-        // v3: explicit interface list between flags and elf_len.
+        // v0.1: explicit interface list between flags and elf_len.
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let nif = unsafe { r64m(p, off) } as usize; off += 8;
         off += nif * 8;
@@ -604,7 +604,7 @@ fn reconcile(
             if let Some(t) = e::spawn_suspended(img) {
                 let _ = e::set_supervisor(t, notif);
                 // Grant exactly the explicit interfaces this service declared, THEN
-                // release it (no run-before-wired race). NOTE: named-session (v5
+                // release it (no run-before-wired race). NOTE: named-session (v0.1
                 // provides/wants) rewiring on restart is a follow-up; A-class caps
                 // are re-applied here.
                 for k in 0..difn[d] { wire_iface(difaces[d][k].ty, difaces[d][k].arg, t); }
@@ -645,10 +645,7 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     // per-chunk READ_CHUNK loop, no 1 MiB cap, no offset constants to drift.
     // Use the fs control page captured at startup (NOT find_cap_nth here — init's
     // own SharedPages would shadow SharedPage#0).
-    // SAFETY: single-task static, set once at startup.
-    let slot = { let s = unsafe { FS_PAGE_SLOT }; if s < 0 { return None; } s as usize };
-    let mut ctl = e::SharedPage::map(slot, 4096)?;
-    // Lenient: open a session lazily (once) and reuse it.
+    // Open one fs session (lazily, once) and reuse it to load every image.
     let r = {
         let sess = unsafe {
             if FS_SESSION.is_none() {
@@ -767,7 +764,7 @@ fn wire_ifaces(ifaces: manifest::Ifaces, target: usize) -> bool {
 struct NamedSess { name: [u8; 32], len: usize, ep: usize } // ep = endpoint cap slot (provider RECV)
 const EMPTY_NS: NamedSess = NamedSess { name: [0u8; 32], len: 0, ep: usize::MAX };
 
-/// Pass 1b: mint and route NAMED service sessions (manifest v5 `provides`/`wants`).
+/// Pass 1b: mint and route NAMED service sessions (v0.1 `provides`/`wants`).
 /// init does NOT understand the protocol; it only connects endpoints BY NAME.
 fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32]; MAX_SVC], slens: &[usize; MAX_SVC], idx: usize) {
     let mut reg = [EMPTY_NS; manifest::MAX_SERVICES];

@@ -49,7 +49,7 @@ while m<len(src):
     m+=1
 impl_fs=src[k:m+1]
 stat_scratch="\n".join(l for l in src.splitlines() if l.startswith("static mut WHOLE") or l.startswith("static mut DIRSCRATCH"))+"\n"
-split=grab("struct SplitPath<'a>","fn read_path")
+split=grab("struct SplitPath<'a>", "struct MinixSrv")
 h=r'''
 use std::fs::{File,read};
 use std::os::unix::fs::FileExt;

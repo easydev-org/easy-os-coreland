@@ -53,7 +53,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=129ea171ba5f55178378bf7b3710de3d43fd9a24#129ea171ba5f55178378bf7b3710de3d43fd9a24"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=002f7bd5c3b6037684802a4157017ba9255d6406#002f7bd5c3b6037684802a4157017ba9255d6406"
 
 [[package]]
 name = "fsconcver"
@@ -129,7 +129,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=2d18ccf0053cf32849c991e5060b03f6e38c263f#2d18ccf0053cf32849c991e5060b03f6e38c263f"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=a91fa9ac2a1c4c3dd54c277b99486bb95c924c43#a91fa9ac2a1c4c3dd54c277b99486bb95c924c43"
 
 [[package]]
 name = "minixfs_rs"

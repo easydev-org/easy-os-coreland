@@ -37,7 +37,7 @@ while m<len(src):
     m+=1
 impl_fs=src[k:m+1]
 stat_scratch="\n".join(l for l in src.splitlines() if l.startswith("static mut WHOLE") or l.startswith("static mut DIRSCRATCH") or l.startswith("static mut FS_STATIC") or l.startswith("static mut LAST_ALLOC") or l.startswith("static mut CACHE_LEN") or l.startswith("static mut CACHE_VALID"))+"\n"
-split=grab("struct SplitPath<'a>","fn read_path")
+split=grab("struct SplitPath<'a>", "struct MinixSrv")
 h=r'''
 mod e { pub fn log(_v:u64){} }
 use std::fs::File;

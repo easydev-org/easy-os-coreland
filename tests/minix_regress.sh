@@ -42,7 +42,7 @@ while m<len(src):
 impl_fs=src[k:m+1]
 # server .bss scratch the extracted impl references (WHOLE/DIRSCRATCH)
 stat_scratch="\n".join(l for l in src.splitlines() if l.startswith("static mut WHOLE") or l.startswith("static mut DIRSCRATCH") or l.startswith("static mut FS_STATIC") or l.startswith("static mut LAST_ALLOC") or l.startswith("static mut CACHE_LEN") or l.startswith("static mut CACHE_VALID"))+"\n"
-splitpath = grab("struct SplitPath<'a>", "fn read_path")
+splitpath = grab("struct SplitPath<'a>", "struct MinixSrv")
 harness = r'''
 use std::fs::File;
 use std::os::unix::fs::FileExt;

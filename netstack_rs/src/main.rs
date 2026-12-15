@@ -281,7 +281,7 @@ pub extern "C" fn _start() -> ! {
     let req_ep = e::find_endpoint_nth(manifest::ep_nth(manifest::preset::NET, manifest::iface::TCP_REQ_RECV));
     let rep_ep = e::find_endpoint_nth(manifest::ep_nth(manifest::preset::NET, manifest::iface::TCP_REP_SEND));
     e::log(0xF030 | ((if req_ep.is_some() {1u64} else {0}) << 16) | ((if rep_ep.is_some() {1u64} else {0}) << 20));
-    // If no service endpoints were granted, fall back to the legacy echo on port 7.
+    // If no service endpoints were granted, fall back to the built-in echo on port 7.
     if req_ep.is_none() { let _ = sockets.get_mut::<TcpSocket>(tcp_handle).listen(7); }
 
     e::log(READY);
