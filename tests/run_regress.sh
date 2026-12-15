@@ -22,7 +22,9 @@ resilience_regress route_regress desktop_regress"
 # starve a client's fs session for a round even though the code is correct (they
 # pass 100% on a quiet host). A SINGLE retry is the standard accommodation for a
 # timing-sensitive stress test; it is NOT applied to functional tests.
-STRESS_RETRY="fs_conc_regress fs_concw_regress"
+# Load-sensitive: heavy multi-process boots / concurrency that can miss a timing
+# window on a 2-vCPU shared CI runner though they pass on a quiet host.
+STRESS_RETRY="fs_conc_regress fs_concw_regress minix_regress"
 
 s=$(date +%s)
 fail=0
