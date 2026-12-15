@@ -18,8 +18,7 @@ enum Echo { Shout(u64), Shutdown }
 
 fn msg(w: u64) -> Echo { if w == 0 { Echo::Shutdown } else { Echo::Shout(w) } }
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x7160); // ECHOSRV_UP
     let echo = match e::endpoint_named(b"echo") { Some(x) => x, None => { e::log(0x7161); e::exit(1) } };
     let mut served = 0u64;
@@ -32,3 +31,5 @@ pub extern "C" fn _start() -> ! {
     e::log(0x7162 | ((served & 0xffff) << 16)); // SRV_SERVED n
     e::exit(0)
 }
+
+e::easy_entry!(main);

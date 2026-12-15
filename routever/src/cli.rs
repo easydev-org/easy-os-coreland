@@ -14,8 +14,7 @@ const DECLARED: &[&[u8]] = &[b"echo"]; // the names we WANT, in manifest order
 enum Echo { Shout(u64), Shutdown }
 impl Echo { fn wire(self) -> u64 { match self { Echo::Shout(w) => w, Echo::Shutdown => 0 } } }
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x7170); // ECHOCLI_UP
     let echo = match e::endpoint_named(b"echo") { Some(x) => x, None => { e::log(0x7171); e::exit(1) } };
     let rep_slot = match e::create_endpoint(e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT) {
@@ -32,3 +31,5 @@ pub extern "C" fn _start() -> ! {
         e::exit(1)
     }
 }
+
+e::easy_entry!(main);

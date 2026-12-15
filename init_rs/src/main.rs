@@ -103,9 +103,8 @@ static FS_OPEN_EP: AtomicU64 = AtomicU64::new(0);
 // init opens ONE fs session at startup and reuses it to load service images.
 static mut FS_SESSION: Option<e::FsSession> = None;
 
-#[no_mangle]
 #[allow(unsafe_code)]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0xEF01);
     // Resolve fs + ctl endpoints from capability order (no numeric ids).
     {
@@ -197,7 +196,12 @@ pub extern "C" fn _start() -> ! {
     // declared service count from the manifest header and walk it. We pass the
     // whole mapped region (page-rounded) to the parser; it bounds by counts.
     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-    let buf = e::slice_at(base, 65536);
+    // Size the manifest buffer to the WHOLE region (page-rounded), not a fixed
+    // 64 KiB: inline-ELF manifests (initramfs-style, no fs) can exceed that. Fall
+    // back to 64 KiB if the region size is unknown.
+    let mlen = { let pg = e::region_pages(manifest_slot); if pg > 0 { pg * 4096 } else { 65536 } };
+    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
+    let buf = e::slice_at(base, mlen);
 
     // Fault supervision: one notification for all services.
     let notif = match e::create_notification(0x08) {
@@ -876,3 +880,4 @@ fn grant(svc: Service, target: usize) {
     if n.has(CapNeed::DEVICE_NET) { let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE); }
 }
 
+easyrt::easy_entry!(main);

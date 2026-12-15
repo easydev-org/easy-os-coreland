@@ -6,3 +6,4 @@
 # the IDL generator; build.sh regenerates them (deterministically) before cargo.
 /build/*
 !/build/*.rs
+core.*
