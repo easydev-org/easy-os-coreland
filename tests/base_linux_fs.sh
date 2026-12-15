@@ -4,8 +4,8 @@ case "$TGT" in *aarch64*) TGT_LINKER=aarch64-linux-gnu-gcc;; *riscv64*) TGT_LINK
 HOST_ARCH=$(uname -m)
 EMU_PREFIX=""
 case "$TGT" in
-  *aarch64*) [ "$HOST_ARCH" = aarch64 ] || EMU_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu";;
-  *riscv64*) [ "$HOST_ARCH" = riscv64 ] || EMU_PREFIX="qemu-riscv64 -L /usr/riscv64-linux-gnu";;
+  *aarch64*) [ "$HOST_ARCH" = aarch64 ] || EMU_PREFIX="qemu-aarch64 -s 67108864 -L /usr/aarch64-linux-gnu";;
+  *riscv64*) [ "$HOST_ARCH" = riscv64 ] || EMU_PREFIX="qemu-riscv64 -s 67108864 -L /usr/riscv64-linux-gnu";;
 esac
 # base_linux_fs.sh — run the REAL minix filesystem server NATIVELY on Linux, backed
 # by a HOST FILE through a host-block driver (no virtio, no VM, no KVM).
