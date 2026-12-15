@@ -345,15 +345,21 @@ fn manifest_len_at(base: usize) -> usize {
     let cnt = unsafe { r64m(p, 16) } as usize;
     let mut off = 24usize;
     for _ in 0..cnt {
+        // v3 record layout:
+        //   [name_len][name pad8][path_len][path pad8]
+        //   [need u32][flags u64][n_ifaces][n_ifaces x u64 iface]
+        //   [elf_len][elf pad8]   (elf_len == PATH_MARKER => no elf bytes)
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let nl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (nl + 7) & !7;
-        // v2: path_len + path follow the name. (v1 lacked this; a v1-layout walk
-        // misreads every record after the first and returns a bogus huge length.)
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let pl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (pl + 7) & !7;
         off += 16; // need + flags
+        // v3: explicit interface list between flags and elf_len.
+        // SAFETY: single-threaded no_std static or kernel-mapped memory access.
+        let nif = unsafe { r64m(p, off) } as usize; off += 8;
+        off += nif * 8;
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let el = unsafe { r64m(p, off) }; off += 8;
         if el != u64::MAX { off += ((el as usize) + 7) & !7; }
