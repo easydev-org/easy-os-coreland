@@ -84,6 +84,14 @@ timeout 40 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu hos
   -device virtio-gpu-device -device virtio-keyboard-device \
   -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf" > "$W/serial.log" 2>&1 || true
 
+# Strict fsck gate: the guest-written disk MUST be fully clean (no i_nlinks /
+# counted / bitmap warnings). fsck.minix prints fixed issues to stdout even with
+# rc 0, so we fail on any such diagnostic line.
+FSCK_OUT=$(fsck.minix -f "$K/build/disk.img" 2>&1 || true)
+if echo "$FSCK_OUT" | grep -qiE "i_nlinks|counted=|bitmap|corrupt|differs|wrong|not clean"; then
+  echo "FAIL: disk not fsck-clean after guest write:"; echo "$FSCK_OUT" | head; exit 1
+fi
+echo "fsck: clean"
 python3 - "$K/build/disk.img" "$W/serial.log" <<'PY'
 import sys, struct
 img=sys.argv[1]; d=open(sys.argv[2],"rb").read().decode("latin1")

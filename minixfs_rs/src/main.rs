@@ -760,6 +760,7 @@ pub extern "C" fn _start() -> ! {
                                 if nino == 0 { rep(0); continue; }
                                 let mut ib = [0u8; INO_SIZE];
                                 wr16(&mut ib, 0, 0o100644);
+                                ib[13] = 1; // nlinks: a fresh file is linked once
                                 fs.write_inode(nino, &ib);
                                 if let Some((parent, noff, nlen)) = fs.lookup_parent(path) {
                                     fs.dir_add(parent, &path[noff..noff+nlen], nino);
@@ -867,6 +868,7 @@ pub extern "C" fn _start() -> ! {
                         if nino == 0 { rep(0); continue; }
                         let mut ib = [0u8; INO_SIZE];
                         wr16(&mut ib, 0, 0o100644); wr32(&mut ib, 4, 0);
+                        ib[13] = 1; // nlinks
                         ib[14..14+18].copy_from_slice(&[0u8;18]);
                         fs.write_inode(nino, &ib);
                         if let Some((parent, noff, nlen)) = fs.lookup_parent(path) {

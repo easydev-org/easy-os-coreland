@@ -13,10 +13,10 @@
 //! Cap layout (by kind+order, discovered):
 //!   SharedPage#0 = VFS data page (shared with the easyfs server)
 //!   SharedPage#1 = this launcher's startup/scratch page (unused here)
-//! Endpoints (by id): fs ep50/51.
+//! Endpoints: fs req/rep discovered by capability order (find_endpoint_nth).
 //!
 //! Usage: booted as the bootstrap (PVH module) or spawned by init; assumes the
-//! easyfs+blk servers are up (ep50/51) so /bin/{gpu,input,compositor,client}
+//! easyfs+blk servers are up so /bin/{gpu,input,compositor,client}
 //! can be loaded. If a device is absent, that service is skipped.
 
 #![no_std]
@@ -25,8 +25,9 @@
 
 use libeasyrt as e;
 
-const FS_REQ: u64 = 50;
-const FS_REP: u64 = 51;
+// fs endpoints discovered by capability order (no numeric ids): EP#0=req, EP#1=rep.
+#[inline] fn fs_req() -> u64 { e::find_endpoint_nth(0).unwrap_or(u64::MAX) }
+#[inline] fn fs_rep() -> u64 { e::find_endpoint_nth(1).unwrap_or(u64::MAX) }
 
 // easyfs page layout (match easyfs_rs)
 const FS_P_PATH: usize = 1024;
@@ -159,7 +160,7 @@ pub extern "C" fn _start() -> ! {
 fn load(fsp: &mut e::SharedPage, path: &[u8]) -> Option<&'static [u8]> {
     // Dataspace model: fs decodes the whole file straight into a shared buffer we
     // pass it (one IPC for control, one for the data) — no per-chunk loop.
-    let (buf, len) = e::fs_read_all(FS_REQ, FS_REP, fsp, path)?;
+    let (buf, len) = e::fs_read_all(fs_req(), fs_rep(), fsp, path)?;
     let base = buf.base();
     core::mem::forget(buf);
     Some(e::slice_at(base, len))

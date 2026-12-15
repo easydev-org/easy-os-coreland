@@ -14,7 +14,6 @@
 use libeasyrt as e;
 use wayland::client::Connection;
 
-const COMP_EP: u64 = 100;
 const DONE: u64 = 0xC0DE;
 
 #[allow(unsafe_code)]
@@ -41,7 +40,7 @@ pub extern "C" fn _start() -> ! {
 
     // Ship the whole message stream to the compositor in <=8-word IPC chunks.
     c.flush(|words| {
-        e::sendv(e::find_endpoint().unwrap_or(COMP_EP), words);
+        e::sendv(e::find_endpoint().unwrap_or(u64::MAX), words);
     });
 
     e::log(DONE);

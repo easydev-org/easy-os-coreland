@@ -19,7 +19,6 @@ use wayland::session::{OutEvent, Session};
 //   EP 100      client connection (RECV)
 //   FB_SLOT     shared REGION: scanout framebuffer (READ|WRITE), FB_W*FB_H*4
 //               bytes — the SAME region the virtio-gpu driver scans out.
-const CLIENT_EP: u64 = 100;
 const FB_SLOT: usize = 1;
 // Notification (SEND) to signal the GPU/display driver that a new frame is ready.
 const FB_NOTIF_SLOT: usize = 2;
@@ -88,7 +87,7 @@ fn server_main() -> ! {
         // 8 words of the wire stream, then decode any complete frames.
         if client_open {
             let mut words = [0u64; 8];
-            let n = e::recvv_nb(e::find_endpoint().unwrap_or(CLIENT_EP), &mut words);
+            let n = e::recvv_nb(e::find_endpoint().unwrap_or(u64::MAX), &mut words);
             if n == 0 {
                 // No client message pending this instant. If the client has gone
                 // away we will simply never see more; keep serving input below.
