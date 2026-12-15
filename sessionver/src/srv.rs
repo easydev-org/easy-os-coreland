@@ -19,9 +19,10 @@ impl e::Server for CounterSrv {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x6301); // SESSION_SRV_UP
     let open_ep = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x63B0); e::exit(1) } };
     e::serve_server_session(open_ep, CounterSrv { counter: [0; e::MAX_SESSIONS] })
 }
+
+e::easy_entry!(main);

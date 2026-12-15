@@ -187,6 +187,22 @@ jobs:
           export EASY_KERNEL="$PWD/kernel-layout"
           bash -c 'source run_test.sh; run_test tests/base_linux_name.sh base_linux_name.log'
 
+      - name: Per-client session isolation (base-linux session)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          export EASY_KERNEL="$PWD/kernel-layout"
+          bash -c 'source run_test.sh; run_test tests/base_linux_session.sh base_linux_session.log'
+
+      - name: Crashed-client session reaping (base-linux reap)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          export EASY_KERNEL="$PWD/kernel-layout"
+          bash -c 'source run_test.sh; run_test tests/base_linux_reap.sh base_linux_reap.log'
+
       - name: WHOLE product system in one boot (base-linux product)
         run: |
           set -o pipefail
@@ -209,6 +225,8 @@ jobs:
             base_linux_desktop.log
             base_linux_sqfs.log
             base_linux_name.log
+            base_linux_session.log
+            base_linux_reap.log
             base_linux_product.log
           if-no-files-found: ignore
 

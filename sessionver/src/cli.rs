@@ -11,8 +11,7 @@
 #![no_main]
 use easyrt as e;
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     // The server's OPEN endpoint is the launcher-granted Endpoint cap #0.
     let open_ep = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x6311); e::exit(1) } };
 
@@ -38,3 +37,5 @@ pub extern "C" fn _start() -> ! {
     let ok = v1 == 1 && v2 == 2 && v3 == 3 && v4 == 2 && v5 == 2;
     if ok { e::log(0x6330); e::exit(0) } else { e::log(0x633F | (v5 << 16)); e::exit(1) }
 }
+
+e::easy_entry!(main);

@@ -23,8 +23,9 @@ impl e::Server for Srv {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     let open_ep = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x71B1); e::exit(1) } };
     e::serve_server_session(open_ep, Srv { ctr: [0; e::MAX_SESSIONS] })
 }
+
+e::easy_entry!(main);

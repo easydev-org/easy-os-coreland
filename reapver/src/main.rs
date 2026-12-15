@@ -20,8 +20,7 @@ const CLI: &[u8] = include_bytes!("cli.elf");
 // 20 > MAX_SESSIONS (16): without reaping, opens #17+ would fail.
 const N: usize = 20;
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x71C0); // LAUNCH
     let open_slot = match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x71C1); e::exit(1) }
@@ -46,3 +45,5 @@ pub extern "C" fn _start() -> ! {
     e::log(0x71A0 | ((failed & 0xffff) << 16)); // REAPED cycles: failed=<n>
     if failed == 0 { e::log(0x71A9); e::exit(0) } else { e::log(0x71AF | ((failed & 0xf) << 16)); e::exit(1) }
 }
+
+e::easy_entry!(main);

@@ -12,7 +12,7 @@ arm" when a given scenario is only covered on x86.
 | Suite | Environment | Kernel? |
 |---|---|---|
 | `run_regress.sh` (15 tests) | x86_64 + QEMU/KVM microvm | real easyos microkernel + ring-3 services |
-| `base_linux_*.sh` (9 tests) | native Linux, incl. arm64; and `qemu-aarch64`/`qemu-riscv64` | **no** — services are host processes (easyrt base-linux backend) |
+| `base_linux_*.sh` (11 tests) | native Linux, incl. arm64; and `qemu-aarch64`/`qemu-riscv64` | **no** — services are host processes (easyrt base-linux backend) |
 
 The microkernel suite exercises the **kernel mechanisms** (vspace, faults,
 scheduling, IPC rendezvous under the real kernel). The base-linux suite exercises
@@ -20,8 +20,8 @@ the **same service binaries and their IPC/RPC/session/name-registry logic** but 
 Linux mechanisms (memfd/socketpair/eventfd/SCM_RIGHTS), not the microkernel.
 
 Where the very same verifier binaries can compile for both worlds (namever,
-routever, etc.), the base-linux test builds and runs the **identical source** —
-so it is the same logic, not a re-implementation.
+sessionver, reapver, routever, …), the base-linux test builds and runs the
+**identical source** — so it is the same logic, not a re-implementation.
 
 ## Test-by-test mapping
 
@@ -35,48 +35,50 @@ so it is the same logic, not a re-implementation.
 | 6 | `fs_concw_regress` | concurrent multi-client minix write | — | ❌ **x86 only** |
 | 7 | `net_regress` | netstack TCP over virtio-net | `base_linux_net` (netstack over host TCP) | ✅ |
 | 8 | `simplefetch_regress` | real public HTTPS fetch | — (needs real net; arm base uses host sockets) | ⚠️ logical `base_linux_net`, not real fetch |
-| 9 | `session_regress` | per-client Session framework | — (Session is a microkernel-lib construct; boot/product exercise sessions indirectly) | ⚠️ partial |
-| 10 | `name_regress` | named-service registry (resolve by name) | **`base_linux_name`** — runs the SAME namever (nameserver+provider+resolver); resolver gets the echo cap BY NAME and calls it | ✅ |
-| 11 | `live_regress` | liveness / crash-resilience | — | ❌ **x86 only** |
-| 12 | `reap_regress` | crashed-client session reaping | — | ❌ **x86 only** |
-| 13 | `resilience_regress` | fault-supervision auto-restart | — | ❌ **x86 only** |
+| 9 | `session_regress` | per-client Session framework (2 clients, isolated counters) | **`base_linux_session`** — runs the SAME sessionver (1 server + 2 concurrent clients) | ✅ |
+| 10 | `name_regress` | named-service registry (resolve by name) | **`base_linux_name`** — runs the SAME namever (nameserver+provider+resolver) | ✅ |
+| 11 | `live_regress` | liveness (CALL_PEER_DIED / CALL_TIMEOUT) | — (needs fault-kill + call deadline semantics) | ❌ **x86 only** |
+| 12 | `reap_regress` | crashed-client session reaping (>MAX_SESSIONS) | **`base_linux_reap`** — runs the SAME reapver (20 crash-and-open cycles) | ✅ |
+| 13 | `resilience_regress` | fault-supervision auto-restart | — (needs ST_FAULTED + supervisor + kill/respawn) | ❌ **x86 only** |
 | 14 | `route_regress` | named service-session routing (manifest v5) | — (init routing exercised by `base_linux_boot`/`base_linux_product` via manifest, but not the named-route test) | ⚠️ partial |
 | 15 | `desktop_regress` | compositor + client frame + scanout | `base_linux_desktop` (compositor + frame) + `base_linux_product` | ✅ |
 
-Legend: ✅ covered by an arm/riscv base-linux test (ideally the same verifier
-source); ⚠️ partially / logically covered; ❌ only runs on x86 KVM (microkernel-
-specific kernel mechanism or a service the base-linux subset does not boot).
+Legend: ✅ covered by an arm/riscv base-linux test (same verifier source);
+⚠️ partially / logically covered; ❌ only runs on x86 KVM (microkernel-specific
+kernel mechanism or a service the base-linux subset does not boot).
 
-## Two real bugs found while building `base_linux_name`
+## Real bugs found while building these base-linux tests
 
-Running the actual name-registry verifier on the base-linux backend exposed two
-genuine bugs, both fixed (so this is coverage, not just a new test):
+Running the actual verifiers on the base-linux backend exposed genuine bugs, all
+fixed (so this is coverage, not just more tests):
 
-1. **easyrt base-linux capability end selection.** `grant_hash` chose the end of an
-   endpoint socketpair by a per-slot grant counter, which is only correct for one
-   server + one client. With one receiver + N senders (ns ← provider + resolver)
-   the second sender received the receiver's own end and blocked forever. Fixed to
-   select by the capability's RIGHTS (RECV→server end, SEND→peer end).
-2. **easyos kernel `SYS_SPAWN_SUSPEND` did not set `child.parent`.** `SYS_SPAWN`
-   links the child to its spawner (so `wait()` works) but the suspended variant did
-   not, so any suspend→grant→start→`wait` child (the name verifier, and init
-   services that later wait) hung. Fixed with `spawn_child_suspended`.
+1. **easyrt base-linux capability end selection** (`0707bf5`). `grant_hash` chose
+   the end of an endpoint socketpair by a per-slot grant counter — correct only for
+   one server + one client. With one receiver + N senders (name registry; session
+   server + 2 clients) the 2nd sender blocked forever. Fixed to select by the
+   capability's RIGHTS (RECV→server end, SEND→peer end).
+2. **easyos kernel `SYS_SPAWN_SUSPEND` did not set `child.parent`** (`34bad98`).
+   `SYS_SPAWN` links the child to its spawner (so `wait()` works) but the suspended
+   variant did not, so any suspend→grant→start→`wait` child (name/session verifiers,
+   and init services that later wait) hung. Fixed with `spawn_child_suspended`.
+3. **CI retry wrapper masked failures** (`fb3f737`). `bash test | tee` returned
+   tee's status, so failing tests looked green. Added `set -o pipefail`.
 
 ## Honest summary
 
-- **Covered on arm/riscv (base-linux):** fs read/write (sqfs, minixfs), typed
-  IDL RPC, netstack TCP, desktop compositing, whole-product boot (fs+net+desktop
-  under real init), and **name-based service discovery** (`base_linux_name`, the
-  same namever source) — i.e. the substrate for #1–#4, #7, #10, #15.
-- **Not covered on arm/riscv:** #5, #6 (concurrency), #11 (live), #12 (reap),
-  #13 (resilience), and fully #9 (Session framework) / #14 (named routing). These
-  assert microkernel-runtime behaviour or boot services the base-linux subset does
-  not include.
+- **Covered on arm/riscv (base-linux):** fs read/write (sqfs, minixfs), typed IDL
+  RPC, netstack TCP, desktop compositing, whole-product boot, **name-based service
+  discovery**, **per-client Session isolation**, and **crashed-client reaping** —
+  i.e. the substrate for #1–#4, #7, #9, #10, #12, #15.
+- **Not covered on arm/riscv:** #5, #6 (concurrency with shared buffer), #11 (live:
+  CALL_PEER_DIED/CALL_TIMEOUT), #13 (resilience: ST_FAULTED supervisor + kill/
+  respawn), and fully #14 (named routing test) / #8 (real public fetch).
 
-**Therefore "the exact 15-test microkernel suite passes on qemu-aarch64/riscv"
-is NOT true today.** Running it on arm/riscv requires porting the full
-microkernel boot (EL0 svc→dispatch, paging/context-switch, virtio-blk, init from
-initrd) so the real kernel boots init+services there — tracked as the remaining
-gap. What IS true and CI-verified: the base-linux suite (fs/idl/net/desktop/
-name/product) passes on aarch64 and riscv64 under qemu, and x86 runs the full
-15-test regress green.
+**"The exact 15-test microkernel suite passes on qemu-aarch64/riscv" is NOT true
+today.** Closing the rest requires either porting the full microkernel boot
+(EL0 svc→dispatch, paging/context-switch, virtio-blk, init from initrd) so the real
+kernel boots init+services on arm/riscv under qemu-system — OR extending the
+base-linux backend with fault/kill/deadline semantics (live) and a fault-supervisor
+(resilience) plus shared-buffer concurrency (fs_conc). What IS CI-verified: the
+base-linux suite (a4/boot/fs/fs_init/net/desktop/sqfs/name/session/reap/product)
+passes on aarch64 + riscv64 under qemu, and x86 runs the full 15-test regress green.
