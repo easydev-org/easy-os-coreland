@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
 case "$TGT" in *aarch64*) TGT_LINKER=aarch64-linux-gnu-gcc;; *riscv64*) TGT_LINKER=riscv64-linux-gnu-gcc;; *) TGT_LINKER=cc;; esac
+HOST_ARCH=$(uname -m)
+EMU_PREFIX=""
+case "$TGT" in
+  *aarch64*) [ "$HOST_ARCH" = aarch64 ] || EMU_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu";;
+  *riscv64*) [ "$HOST_ARCH" = riscv64 ] || EMU_PREFIX="qemu-riscv64 -L /usr/riscv64-linux-gnu";;
+esac
 # base_linux_boot.sh — boot the REAL easyos system (init_rs + /etc/manifest)
 # NATIVELY on Linux (direction 2). No VM, no QEMU, no KVM.
 #
@@ -81,7 +87,7 @@ build "$OUT/embed/bl_launch.rs" "$OUT/bl_launch"
 
 echo "[boot] booting the real system (native, no VM)"
 set +e
-timeout 25 "$OUT/bl_launch" >"$OUT/bl.out" 2>&1
+timeout 25 $EMU_PREFIX "$OUT/bl_launch" >"$OUT/bl.out" 2>&1
 rc=$?
 set -e
 tags=$(grep -oE "rdi=[0-9]+" "$OUT/bl.out" | sed 's/rdi=//' | while read n; do printf "0x%x\n" $((n & 0xffff)); done | sort -u | tr '\n' ' ')

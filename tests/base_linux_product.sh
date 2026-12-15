@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
 case "$TGT" in *aarch64*) TGT_LINKER=aarch64-linux-gnu-gcc;; *riscv64*) TGT_LINKER=riscv64-linux-gnu-gcc;; *) TGT_LINKER=cc;; esac
+HOST_ARCH=$(uname -m)
+EMU_PREFIX=""
+case "$TGT" in
+  *aarch64*) [ "$HOST_ARCH" = aarch64 ] || EMU_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu";;
+  *riscv64*) [ "$HOST_ARCH" = riscv64 ] || EMU_PREFIX="qemu-riscv64 -L /usr/riscv64-linux-gnu";;
+esac
 # base_linux_product.sh — ONE boot of the WHOLE easyos product system natively:
 # fs (minixfs) + net (hostnet over host sockets) + desktop (compositor + client +
 # host-fb) all spawned by the REAL init from a single /etc/manifest, and ONE client
@@ -112,7 +118,7 @@ sleep 1
 
 echo "[product] booting the WHOLE product system under real init (native, no VM)"
 set +e
-( setsid "$OUT/launch" > "$OUT/run.out" 2>&1 & echo $! > "$OUT/pid" )
+( setsid $EMU_PREFIX "$OUT/launch" > "$OUT/run.out" 2>&1 & echo $! > "$OUT/pid" )
 sleep 26
 kill -9 -"$(cat "$OUT/pid")" 2>/dev/null
 kill -9 "$ECHO_PID" 2>/dev/null

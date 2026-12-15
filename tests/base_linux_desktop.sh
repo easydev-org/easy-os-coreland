@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
 case "$TGT" in *aarch64*) TGT_LINKER=aarch64-linux-gnu-gcc;; *riscv64*) TGT_LINKER=riscv64-linux-gnu-gcc;; *) TGT_LINKER=cc;; esac
+HOST_ARCH=$(uname -m)
+EMU_PREFIX=""
+case "$TGT" in
+  *aarch64*) [ "$HOST_ARCH" = aarch64 ] || EMU_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu";;
+  *riscv64*) [ "$HOST_ARCH" = riscv64 ] || EMU_PREFIX="qemu-riscv64 -L /usr/riscv64-linux-gnu";;
+esac
 # base_linux_desktop.sh — the REAL desktop chain over HOST FACILITIES, booted by the
 # REAL init from /etc/manifest. No VM, no virtio, no DRM (a host framebuffer FILE is
 # the display sink stand-in).
@@ -96,7 +102,7 @@ build "$OUT/embed/launch.rs" "$OUT/launch"
 
 echo "[desktop] booting REAL init -> hostfb + compositor + client (native, no VM)"
 set +e
-( setsid "$OUT/launch" > "$OUT/run.out" 2>&1 & echo $! > "$OUT/pid" )
+( setsid $EMU_PREFIX "$OUT/launch" > "$OUT/run.out" 2>&1 & echo $! > "$OUT/pid" )
 sleep 22
 kill -9 -"$(cat "$OUT/pid")" 2>/dev/null
 set -e

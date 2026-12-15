@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
 case "$TGT" in *aarch64*) TGT_LINKER=aarch64-linux-gnu-gcc;; *riscv64*) TGT_LINKER=riscv64-linux-gnu-gcc;; *) TGT_LINKER=cc;; esac
+HOST_ARCH=$(uname -m)
+EMU_PREFIX=""
+case "$TGT" in
+  *aarch64*) [ "$HOST_ARCH" = aarch64 ] || EMU_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu";;
+  *riscv64*) [ "$HOST_ARCH" = riscv64 ] || EMU_PREFIX="qemu-riscv64 -L /usr/riscv64-linux-gnu";;
+esac
 # base_linux_a4.sh — run the REAL calcserver NATIVELY on Linux (base-linux A4).
 #
 # Builds the actual, unmodified calcserver_rs source for $TGT
@@ -79,7 +85,7 @@ rustc --edition 2021 --target $TGT -C linker=$TGT_LINKER -O \
 
 echo "[A4] running (real calcserver as a native Linux process)"
 set +e
-timeout 20 "$OUT/a4" >"$OUT/a4.out" 2>&1
+timeout 20 $EMU_PREFIX "$OUT/a4" >"$OUT/a4.out" 2>&1
 rc=$?
 set -e
 # pass tag = 0xA00008 = 10485768
