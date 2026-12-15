@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
+case "$TGT" in *aarch64*) TGT_LINKER=aarch64-linux-gnu-gcc;; *riscv64*) TGT_LINKER=riscv64-linux-gnu-gcc;; *) TGT_LINKER=cc;; esac
 # base_linux_product.sh — ONE boot of the WHOLE easyos product system natively:
 # fs (minixfs) + net (hostnet over host sockets) + desktop (compositor + client +
 # host-fb) all spawned by the REAL init from a single /etc/manifest, and ONE client
@@ -55,7 +56,7 @@ PYFB
 cp "$HERE/base_linux_hostfb.rs" "$OUT/src/hostfb.rs"
 
 build() { local src="$1" out="$2"; shift 2
-  rustc --edition 2021 --target $TGT -O \
+  rustc --edition 2021 --target $TGT -C linker=$TGT_LINKER -O \
     -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
     --extern easyrt="$LIB" "$@" -o "$out" "$src"
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
+case "$TGT" in *aarch64*) TGT_LINKER=aarch64-linux-gnu-gcc;; *riscv64*) TGT_LINKER=riscv64-linux-gnu-gcc;; *) TGT_LINKER=cc;; esac
 # base_linux_fs.sh — run the REAL minix filesystem server NATIVELY on Linux, backed
 # by a HOST FILE through a host-block driver (no virtio, no VM, no KVM).
 #
@@ -47,7 +48,7 @@ PY
 cp "$HERE/base_linux_hostblk.rs" "$OUT/src/hostblk.rs"
 
 build() { local src="$1" out="$2"; shift 2
-  rustc --edition 2021 --target $TGT -O \
+  rustc --edition 2021 --target $TGT -C linker=$TGT_LINKER -O \
     -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
     --extern easyrt="$LIB" "$@" -o "$out" "$src"
 }

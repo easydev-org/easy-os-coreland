@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
+case "$TGT" in *aarch64*) TGT_LINKER=aarch64-linux-gnu-gcc;; *riscv64*) TGT_LINKER=riscv64-linux-gnu-gcc;; *) TGT_LINKER=cc;; esac
 # base_linux_fs_init.sh — boot the REAL easyos init (/etc/manifest) that SPAWNS the
 # block driver + minix filesystem server + a client, all natively on Linux, then the
 # client WRITES and READS BACK a file. This is the reviewer's requirement: the fs
@@ -45,7 +46,7 @@ PY
 cp "$HERE/base_linux_hostblk.rs" "$OUT/src/hostblk.rs"
 
 build() { local src="$1" out="$2"; shift 2
-  rustc --edition 2021 --target $TGT -O \
+  rustc --edition 2021 --target $TGT -C linker=$TGT_LINKER -O \
     -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
     --extern easyrt="$LIB" "$@" -o "$out" "$src"
 }

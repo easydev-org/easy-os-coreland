@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
+case "$TGT" in *aarch64*) TGT_LINKER=aarch64-linux-gnu-gcc;; *riscv64*) TGT_LINKER=riscv64-linux-gnu-gcc;; *) TGT_LINKER=cc;; esac
 # base_linux_a4.sh — run the REAL calcserver NATIVELY on Linux (base-linux A4).
 #
 # Builds the actual, unmodified calcserver_rs source for $TGT
@@ -60,7 +61,7 @@ cp "$S/build/calc_rpc.rs" "$OUT/calc/build/calc_rpc.rs"
 cp "$S/calcserver_rs/src/main.rs" "$OUT/calc/calcserver_rs/src/main.rs"
 
 echo "[A4] building the REAL calcserver for linux-gnu"
-rustc --edition 2021 --target $TGT -O \
+rustc --edition 2021 --target $TGT -C linker=$TGT_LINKER -O \
   -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
   --extern easyrt="$LIB" --extern manifest="$MRLIB" \
   -o "$OUT/calcserver_linux" "$OUT/calc/calcserver_rs/src/main.rs"
@@ -72,7 +73,7 @@ d = open(sys.argv[1], "rb").read()
 open(sys.argv[2], "w").write("const CALC_SERVER: &[u8] = &[" + ",".join(str(b) for b in d) + "];\n")
 PY
 cp "$HERE/base_linux_a4_launch.rs" "$OUT/a4_launch.rs"
-rustc --edition 2021 --target $TGT -O \
+rustc --edition 2021 --target $TGT -C linker=$TGT_LINKER -O \
   -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
   --extern easyrt="$LIB" -o "$OUT/a4" "$OUT/a4_launch.rs"
 
