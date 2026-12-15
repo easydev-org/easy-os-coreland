@@ -38,24 +38,24 @@ fn main() -> ! {
     // 3) Spawn hostblk (host-file block driver), grant: blk-data page, blk-req(RECV),
     //    blk-rep(SEND). Name them exactly as the driver looks them up.
     let bpid = match linux::spawn_suspended(HOSTBLK) { Some(p) => p, None => { e::log(FAIL | (3 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(bpid, dpage, e::name_hash(b"blk-data"));
-    let _ = linux::grant_hash(bpid, blk_req, e::name_hash(b"blk-req"));
-    let _ = linux::grant_hash(bpid, blk_rep, e::name_hash(b"blk-rep"));
+    let _ = linux::grant_hash(bpid, dpage, e::name_hash(b"blk-data"), 0);
+    let _ = linux::grant_hash(bpid, blk_req, e::name_hash(b"blk-req"), 0);
+    let _ = linux::grant_hash(bpid, blk_rep, e::name_hash(b"blk-rep"), 0);
     let _ = linux::release_child(bpid);
 
     // 4) Spawn the REAL minixfs_rs, grant: blk-data page, fs-open(RECV),
     //    blk-req(SEND), blk-rep(RECV). Names match minixfs's lookups.
     let fpid = match linux::spawn_suspended(MINIXFS) { Some(p) => p, None => { e::log(FAIL | (4 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(fpid, dpage, e::name_hash(b"blk-data"));
-    let _ = linux::grant_hash(fpid, fs_open, e::name_hash(b"fs-open"));
-    let _ = linux::grant_hash(fpid, blk_req, e::name_hash(b"blk-req"));
-    let _ = linux::grant_hash(fpid, blk_rep, e::name_hash(b"blk-rep"));
+    let _ = linux::grant_hash(fpid, dpage, e::name_hash(b"blk-data"), 0);
+    let _ = linux::grant_hash(fpid, fs_open, e::name_hash(b"fs-open"), 0);
+    let _ = linux::grant_hash(fpid, blk_req, e::name_hash(b"blk-req"), 0);
+    let _ = linux::grant_hash(fpid, blk_rep, e::name_hash(b"blk-rep"), 0);
     let _ = linux::release_child(fpid);
     e::sleep(5000); // let blk+fs come up and mount
 
     // 5) Spawn a REAL fs client, grant it the fs-open endpoint (== INIT_FS_REQ).
     let cpid = match linux::spawn_suspended(CLIENT) { Some(p) => p, None => { e::log(FAIL | (5 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(cpid, fs_open, e::name_hash(b"fs-open"));
+    let _ = linux::grant_hash(cpid, fs_open, e::name_hash(b"fs-open"), 0);
     let _ = linux::release_child(cpid);
 
     let code = linux::wait_child(cpid as isize);

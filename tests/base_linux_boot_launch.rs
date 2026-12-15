@@ -41,9 +41,9 @@ fn main() -> ! {
     let init_tid = match linux::spawn_suspended(INIT_IMG) {
         Some(t) => t, None => { e::log(0xA0_00F3); e::exit(1) }
     };
-    let _ = linux::grant_hash(init_tid, mreg, e::name_hash(b"manifest-region"));
-    let _ = linux::grant_hash(init_tid, fs_open, e::name_hash(b"fs-open"));
-    let _ = linux::grant_hash(init_tid, ctl, e::name_hash(b"init-ctl"));
+    let _ = linux::grant_hash(init_tid, mreg, e::name_hash(b"manifest-region"), 0);
+    let _ = linux::grant_hash(init_tid, fs_open, e::name_hash(b"fs-open"), 0);
+    let _ = linux::grant_hash(init_tid, ctl, e::name_hash(b"init-ctl"), 0);
     if !linux::release_child(init_tid) { e::log(0xA0_00F4); e::exit(1) }
 
     // 4) init is the RESIDENT supervisor; it spawns + routes the services itself.
