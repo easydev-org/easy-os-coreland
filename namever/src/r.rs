@@ -7,6 +7,7 @@ use easyrt as e;
 
 const NS_RESOLVE: u64 = 0x7202;
 const NS_OK: u64 = 1;
+const NS_ERR: u64 = 0;
 
 fn main() -> ! {
     e::log(0x6370); // RESOLVER_UP
@@ -17,9 +18,19 @@ fn main() -> ! {
     };
     let rep_ep = match e::cap_objid(rep_slot) { Some(x) => x, None => { e::log(0x6373); e::exit(1) } };
     let name: u64 = u64::from_le_bytes(*b"echo\0\0\0\0");
-    // Ask the registry to send us a cap to "echo" on our reply ep.
-    e::send_cap(ns_ep, NS_RESOLVE | (name << 16), rep_slot);
-    let tag = e::recv(rep_ep);
+    // Ask the registry to send us a cap to "echo" on our reply ep. The provider
+    // may not have REGISTERed yet (independent child start order), so retry a
+    // bounded number of times until the name resolves — a name registry client
+    // waits for its provider instead of racing it.
+    let mut tag = NS_ERR;
+    let mut tries = 0u32;
+    while tries < 2000 {
+        e::send_cap(ns_ep, NS_RESOLVE | (name << 16), rep_slot);
+        tag = e::recv(rep_ep);
+        if tag == NS_OK { break; }
+        tries += 1;
+        e::sleep(2);
+    }
     if tag != NS_OK { e::log(0x6374); e::exit(1); }
     let echo_cap = e::last_cap_slot();
     if echo_cap < 0 { e::log(0x6375); e::exit(1); }

@@ -115,6 +115,7 @@ jobs:
         run: |
           cat > run_test.sh <<'SH'
           run_test() {
+            set -o pipefail
             local script="$1" log="$2"
             if bash "$script" 2>&1 | tee "$log"; then return 0; fi
             echo "::warning::$script failed once (load/qemu flake); retrying once"
