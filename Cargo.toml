@@ -32,7 +32,6 @@ members = [
     "vmm_rs",
     "wayland_compositor_rs",
     "wayland_client_rs",
-    "desklaunch_rs",
     "sqboot",
     "sqtest_rs",
 ]
