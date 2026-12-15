@@ -5,8 +5,7 @@
 #![no_main]
 use easyrt as e;
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     // The request endpoint is the caller-granted Endpoint cap #0.
     let req = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x63B1); e::exit(1) } };
     // The launcher grants us a Notification cap so we can signal "I owe a reply".
@@ -16,3 +15,5 @@ pub extern "C" fn _start() -> ! {
     e::log(0x6395);            // SRV_RECEIVED
     loop { e::sleep(1000); }   // wedge forever (never reply)
 }
+
+e::easy_entry!(main);
