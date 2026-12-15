@@ -203,6 +203,22 @@ jobs:
           export EASY_KERNEL="$PWD/kernel-layout"
           bash -c 'source run_test.sh; run_test tests/base_linux_reap.sh base_linux_reap.log'
 
+      - name: Concurrent multi-client reads over sqfs (base-linux fsconc)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          export EASY_KERNEL="$PWD/kernel-layout"
+          bash -c 'source run_test.sh; run_test tests/base_linux_fsconc.sh base_linux_fsconc.log'
+
+      - name: Concurrent multi-client writes over minixfs (base-linux fsconcw)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          export EASY_KERNEL="$PWD/kernel-layout"
+          bash -c 'source run_test.sh; run_test tests/base_linux_fsconcw.sh base_linux_fsconcw.log'
+
       - name: WHOLE product system in one boot (base-linux product)
         run: |
           set -o pipefail
@@ -227,6 +243,8 @@ jobs:
             base_linux_name.log
             base_linux_session.log
             base_linux_reap.log
+            base_linux_fsconc.log
+            base_linux_fsconcw.log
             base_linux_product.log
           if-no-files-found: ignore
 

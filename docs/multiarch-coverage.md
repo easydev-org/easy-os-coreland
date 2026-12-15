@@ -12,7 +12,7 @@ arm" when a given scenario is only covered on x86.
 | Suite | Environment | Kernel? |
 |---|---|---|
 | `run_regress.sh` (15 tests) | x86_64 + QEMU/KVM microvm | real easyos microkernel + ring-3 services |
-| `base_linux_*.sh` (11 tests) | native Linux, incl. arm64; and `qemu-aarch64`/`qemu-riscv64` | **no** — services are host processes (easyrt base-linux backend) |
+| `base_linux_*.sh` (13 tests) | native Linux, incl. arm64; and `qemu-aarch64`/`qemu-riscv64` | **no** — services are host processes (easyrt base-linux backend) |
 
 The microkernel suite exercises the **kernel mechanisms** (vspace, faults,
 scheduling, IPC rendezvous under the real kernel). The base-linux suite exercises
@@ -31,8 +31,8 @@ sessionver, reapver, routever, …), the base-linux test builds and runs the
 | 2 | `minix_regress` | minixfs dataspace read | `base_linux_fs` (minixfs mount + read) | ✅ |
 | 3 | `minix_write` | minixfs write | `base_linux_fs` (client WROTE + READ BACK) | ✅ |
 | 4 | `idl_regress` | typed IDL RPC wire transport | `base_linux_a4` (typed IDL RPC add/mul) | ✅ |
-| 5 | `fs_conc_regress` | concurrent multi-client sqfs | — | ❌ **x86 only** |
-| 6 | `fs_concw_regress` | concurrent multi-client minix write | — | ❌ **x86 only** |
+| 5 | `fs_conc_regress` | concurrent multi-client sqfs | **`base_linux_fsconc`** — 2 clients over real sqfs, each re-reads 25x byte-identically | ✅ |
+| 6 | `fs_concw_regress` | concurrent multi-client minix write | **`base_linux_fsconcw`** — 2 clients over real minixfs, each 15 rounds write+readback | ✅ |
 | 7 | `net_regress` | netstack TCP over virtio-net | `base_linux_net` (netstack over host TCP) | ✅ |
 | 8 | `simplefetch_regress` | real public HTTPS fetch | — (needs real net; arm base uses host sockets) | ⚠️ logical `base_linux_net`, not real fetch |
 | 9 | `session_regress` | per-client Session framework (2 clients, isolated counters) | **`base_linux_session`** — runs the SAME sessionver (1 server + 2 concurrent clients) | ✅ |
@@ -68,11 +68,14 @@ fixed (so this is coverage, not just more tests):
 
 - **Covered on arm/riscv (base-linux):** fs read/write (sqfs, minixfs), typed IDL
   RPC, netstack TCP, desktop compositing, whole-product boot, **name-based service
-  discovery**, **per-client Session isolation**, and **crashed-client reaping** —
-  i.e. the substrate for #1–#4, #7, #9, #10, #12, #15.
-- **Not covered on arm/riscv:** #5, #6 (concurrency with shared buffer), #11 (live:
-  CALL_PEER_DIED/CALL_TIMEOUT), #13 (resilience: ST_FAULTED supervisor + kill/
-  respawn), and fully #14 (named routing test) / #8 (real public fetch).
+  discovery**, **per-client Session isolation**, **crashed-client reaping**, and
+  **concurrent multi-client read+write** — i.e. #1–#4, #5, #6, #7, #9, #10, #12,
+  #15 (13 of 15 scenarios).
+- **Not covered on arm/riscv:** #11 (`live`: the peer-death half needs a fault/kill
+  channel base-linux cannot fake because the spawner retains both endpoint fds; the
+  CALL_TIMEOUT half is emulated), #13 (`resilience`: needs ST_FAULTED + a supervisor
+  fault channel), and fully #14 (`route_regress` named-routing test) / #8 (real
+  public fetch — `base_linux_net` covers the netstack logically).
 
 **"The exact 15-test microkernel suite passes on qemu-aarch64/riscv" is NOT true
 today.** Closing the rest requires either porting the full microkernel boot
