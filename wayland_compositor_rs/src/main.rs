@@ -31,9 +31,9 @@ const UP: u64 = 0xA000;
 const COMMITTED: u64 = 0xA001;
 const ERR: u64 = 0xA0FF;
 
-#[allow(unsafe_code)] // scoped: only the #[no_mangle] entry symbol
-#[no_mangle]
-pub extern "C" fn _start() -> ! { server_main() }
+fn main() -> ! { server_main() }
+
+easyrt::easy_entry!(main);
 
 fn server_main() -> ! {
     e::log(UP);

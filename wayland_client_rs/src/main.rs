@@ -16,9 +16,7 @@ use wayland::client::Connection;
 
 const DONE: u64 = 0xC0DE;
 
-#[allow(unsafe_code)]
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     let mut c = Connection::new();
 
     // Standard bring-up sequence.
@@ -46,3 +44,5 @@ pub extern "C" fn _start() -> ! {
     e::log(DONE);
     e::exit(0);
 }
+
+easyrt::easy_entry!(main);
