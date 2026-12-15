@@ -34,16 +34,14 @@ cp -f "$M/Cargo.toml" "$MB/Cargo.toml"; cp -rf "$M/src" "$MB/src"
 if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
 ( cd "$MB" && cargo build --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
 MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
-# wayland is a git dep of the compositor/client. Build ONLY the lib for linux-gnu
-# (cargo --lib; no bin link) so the rlib is produced even if the bins can't link,
-# then pass it to rustc for the -nostdlib compositor/client.
-( cd "$S" && cargo build --target x86_64-unknown-linux-gnu --offline -p wayland --lib 2>/dev/null || true )
-WLIB=$(find "$S/target/x86_64-unknown-linux-gnu" -name "libwayland-*.rlib" -o -name "libwayland.rlib" 2>/dev/null | head -1)
-if [ -z "$WLIB" ]; then
-  # fall back to any wayland rlib anywhere in the cargo target dir
-  WLIB=$(find "$S/target" "$HOME/.cargo" -name "libwayland*.rlib" 2>/dev/null | head -1)
-fi
-[ -n "$WLIB" ] || { echo "wayland rlib not found"; exit 1; }
+# wayland is a git dep of the compositor/client. Build ONLY the lib for linux-gnu to
+# a DEDICATED target dir (so we know exactly where the rlib lands, regardless of the
+# workspace's own target dir), then hand it to rustc for the -nostdlib link.
+WLTGT="$OUT/wl-target"
+( cd "$S" && CARGO_TARGET_DIR="$WLTGT" cargo build --target x86_64-unknown-linux-gnu --offline -p wayland --lib 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+WLIB=$(find "$WLTGT" -name "libwayland*.rlib" 2>/dev/null | head -1)
+[ -n "$WLIB" ] || { echo "wayland rlib not found in $WLTGT"; exit 1; }
+echo "[desktop] wayland rlib: $WLIB"
 echo "[desktop] wayland rlib: $WLIB"
 
 # hostfb writes the composed frame into this host file (the "display").
