@@ -305,6 +305,7 @@ jobs:
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           cd kernel-src
+          mkdir -p "$GITHUB_WORKSPACE/kernel-layout/build"
           bash scripts/build-full-arch.sh aarch64 "$GITHUB_WORKSPACE/kernel-layout/build/kernel-aarch64.elf"
           ls -l "$GITHUB_WORKSPACE/kernel-layout/build/kernel-aarch64.elf"
 
