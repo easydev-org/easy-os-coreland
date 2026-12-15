@@ -80,12 +80,11 @@ kill -9 -"$(cat "$OUT/pid")" 2>/dev/null
 set -e
 tags=$(grep -aoE "rdi=[0-9]+" "$OUT/fs.out" | sed 's/rdi=//' | while read n; do printf "0x%x\n" $((n & 0xffff)); done | sort -u | tr '\n' ' ')
 echo "[fs] tags: $tags"
-# minixfs UP (0x7f01) with NO BAD (0x7fad) => it mounted over hostblk; AND the client
-# opened a session (0xb020). hostblk READY (0xd102) => driver up.
-if grep -qaE "rdi=32513\b" "$OUT/fs.out" && \
-   ! grep -qaE "rdi=32685\b" "$OUT/fs.out" && \
-   grep -qaE "rdi=45088\b" "$OUT/fs.out"; then
-  echo "BASE_LINUX_FS_PASS (minixfs mounted via host-file block device; client session opened)"
+# Assert the FULL round-trip: minixfs mounted (0x7f01, no 0x7fad BAD) over the
+# host-file block driver, the client opened a session, WROTE /nwrite.bin, and READ
+# it back byte-for-byte (0xb00f = OK). The disk is then fsck-checked offline.
+if grep -qaE "rdi=32513\b" "$OUT/fs.out" &&    ! grep -qaE "rdi=32685\b" "$OUT/fs.out" &&    grep -qaE "rdi=45071\b" "$OUT/fs.out"; then
+  echo "BASE_LINUX_FS_PASS (minixfs mounted via host-file block device; client WROTE + READ BACK a file)"
 else
   cat "$OUT/fs.out"; echo "BASE_LINUX_FS_FAIL"; exit 1
 fi
