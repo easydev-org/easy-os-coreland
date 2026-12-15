@@ -86,6 +86,12 @@ static mut NET_REQ: isize = -1; // TCP-terminal request endpoint (client SEND ->
 static mut NET_REP: isize = -1; // TCP-terminal reply endpoint (netstack SEND -> client RECV)
 // VMM role resources (created once at init startup, delegated in grant()):
 // region#0 = guest RAM (256 MiB, scatter-friendly), region#1 = disk (64 MiB).
+/// Guest RAM / disk sizes the init mints for a VMM (MiB). Guest RAM is a scatter
+/// region, so this can be large (bounded by host RAM, not by contiguity). The VMM
+/// derives its EPT size from the actual region (`region_pages`), so this value is
+/// a policy default, not a hard capability.
+const GUEST_RAM_MIB: u32 = 1024; // 1 GiB default
+const DISK_RAM_MIB: u32 = 64;    // 64 MiB disk
 static mut VMM_GUEST_REGION: isize = -1;
 static mut VMM_DISK_REGION: isize = -1;
 // Endpoints by cap order (no numeric ids). bootinit grants init, in order:
@@ -132,15 +138,19 @@ pub extern "C" fn _start() -> ! {
     let fb_slot = e::untyped_create(fb_pages)
         .and_then(|u| e::region_create_from_untyped(u, 0, fb_pages))
         .unwrap_or(SLOT_FB_REGION);
-    // VMM role: mint the guest-RAM and disk regions once (scatter regions so a
-    // fragmented host can still back 256 MiB / 64 MiB). grant() delegates them.
+    // VMM role: mint the guest-RAM and disk regions once. Scatter regions back
+    // them with INDIVIDUAL frames, so a guest RAM far larger than any single
+    // contiguous run (and far past the old 256 MiB) is fine — the kernel PMM now
+    // manages all host RAM. The size is one named constant so it scales with the
+    // host; the VMM sizes its EPT to the ACTUAL region (region_pages), not this
+    // number, so mismatches are harmless.
     {
-        let guest_pages: u64 = 256 * 1024 * 1024 / 4096;
+        let guest_pages: u64 = (GUEST_RAM_MIB as u64) * 1024 * 1024 / 4096;
         if let Some(r) = e::region_create_scatter(guest_pages) {
             // SAFETY: single-task statics, set once at startup.
             unsafe { VMM_GUEST_REGION = r as isize; }
         }
-        let disk_pages: u64 = 64 * 1024 * 1024 / 4096;
+        let disk_pages: u64 = (DISK_RAM_MIB as u64) * 1024 * 1024 / 4096;
         if let Some(r) = e::region_create_scatter(disk_pages) {
             // SAFETY: single-task statics, set once at startup.
             unsafe { VMM_DISK_REGION = r as isize; }
@@ -560,6 +570,7 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
         }
         I::FS_REQ_SEND => {
             if let Some(se) = e::find_cap_nth(e::CAP_ENDPOINT, 0) {
+                let oid = e::cap_objid(se).unwrap_or(0);
                 let _ = e::cap_copy(se as usize, target, e::CAP_SEND | e::CAP_GRANT);
             }
         }
