@@ -1,0 +1,102 @@
+name: regress
+
+# Full QEMU regression. Runs on a KVM-capable runner: the guest is a real ring-0
+# kernel booted `-machine microvm,accel=kvm -cpu host`. If /dev/kvm is missing we
+# FAIL LOUDLY (never fall back to TCG — the kernel assumes CPU/VMX features TCG
+# does not provide).
+#
+# Dependency strategy (per project rule): the server binaries' cross-repo deps are
+# GIT dependencies in Cargo.toml, so `cargo build` fetches easyrt/manifest/wayland/
+# smoltcp/miniz automatically — we do NOT hand-clone them. The only things fetched
+# outside cargo are:
+#   * kernel.elf + mkmanifest.py  -> downloaded as the `kernel-build` artifact
+#     produced by the kernel repo's `build` workflow (no kernel build here);
+#   * mkcpio.py                   -> from an easy-os-userland checkout (a file, not a crate).
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  ORG: easydev-org
+
+jobs:
+  regress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout servers (tests + this repo)
+        uses: actions/checkout@v4
+
+      - name: Checkout userland (for mkcpio.py only; cargo handles its crates)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-userland
+          path: userland
+
+      - name: Download prebuilt kernel artifact
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          workflow: build.yml
+          repo: ${{ env.ORG }}/easy-os-kernel
+          branch: main
+          name: kernel-build
+          path: kernel-artifact
+          if_no_artifact_found: fail
+
+      - name: Require KVM (NO TCG fallback)
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm not available — KVM required, refusing to fall back to TCG."
+            exit 1
+          fi
+          ls -l /dev/kvm
+          test -w /dev/kvm || { echo "::error::/dev/kvm not writable"; exit 1; }
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 squashfs-tools util-linux-extra cpio
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-unknown-none
+          qemu-system-x86_64 --version | head -1
+          cat kernel-artifact/PROVENANCE
+
+      - name: Build servers (cargo fetches all git deps)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --workspace --release --offline=false 2>/dev/null \
+            || cargo build --workspace --release
+
+      - name: Layout for tests (EASY_KERNEL / EASY_USERLAND, no defaults)
+        run: |
+          # Tests require these (fail-fast, no /root fallback).
+          mkdir -p kernel-layout/build kernel-layout/testprog
+          cp kernel-artifact/kernel.elf    kernel-layout/build/kernel.elf
+          cp kernel-artifact/mkmanifest.py kernel-layout/testprog/mkmanifest.py
+          # userland layout: tests expect $EASY_USERLAND/build/deps/easy-os-servers
+          # to be THIS repo, and $EASY_USERLAND/tools/mkcpio.py to exist.
+          mkdir -p userland/build/deps
+          ln -sfn "$PWD" userland/build/deps/easy-os-servers
+          ls userland/tools/mkcpio.py
+
+      - name: Run the regression suite
+        env:
+          EASY_KERNEL: ${{ github.workspace }}/kernel-layout
+          EASY_USERLAND: ${{ github.workspace }}/userland
+        run: |
+          set -o pipefail
+          cd userland/build/deps/easy-os-servers
+          bash tests/run_regress.sh | tee /tmp/regress.log
+
+      - name: Upload serial logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: serial-logs
+          path: /tmp/**/*.log
+          if-no-files-found: ignore
