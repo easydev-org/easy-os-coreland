@@ -45,6 +45,8 @@ jobs:
             target: riscv64gc-unknown-linux-gnu
     env:
       EASY_LINUX_TARGET: ${{ matrix.target }}
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: riscv64-linux-gnu-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
     steps:
       - name: Checkout servers
         uses: actions/checkout@v4
