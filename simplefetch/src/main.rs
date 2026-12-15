@@ -38,8 +38,9 @@ fn main_() -> ! {
     // fs req(SEND, ep50), fs rep(RECV, ep51). find_endpoint_nth returns ENDPOINT
     // caps by their table order, so:
     //   nth(0)=net req, nth(1)=net rep, nth(2)=fs req, nth(3)=fs rep.
-    let net_req = match e::find_endpoint_nth(0) { Some(x)=>x, None=>{e::log(0x7102);e::exit(1)} };
-    let net_rep = match e::find_endpoint_nth(1) { Some(x)=>x, None=>{e::log(0x7103);e::exit(1)} };
+    // net endpoint ordinals DERIVED from preset::FETCH — never hand-coded.
+    let net_req = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::TCP_REQ_SEND)) { Some(x)=>x, None=>{e::log(0x7102);e::exit(1)} };
+    let net_rep = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::TCP_REP_RECV)) { Some(x)=>x, None=>{e::log(0x7103);e::exit(1)} };
 
     // fs control page: init grants it as our SharedPage#0.
     let fs_page_slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s)=>s, None=>{e::log(0x7104);e::exit(1)} };
@@ -47,8 +48,8 @@ fn main_() -> ! {
     // fs endpoints are ENDPOINT caps #2 and #3 (granted after net). Use positional
     // discovery, not cap_find(50): the objid is opaque and cap_find matches internal
     // object ids, not the endpoint the minixfs listens on.
-    let fs_req = e::find_endpoint_nth(2);
-    let fs_rep = e::find_endpoint_nth(3);
+    let fs_req = e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::FS_REQ_SEND));
+    let fs_rep = e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::FS_REP_RECV));
     let (fs_req, fs_rep) = match (fs_req, fs_rep) {
         (Some(a), Some(b)) => (a, b),
         _ => { e::log(0x7106); e::exit(1) }

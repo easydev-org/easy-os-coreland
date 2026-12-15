@@ -116,7 +116,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=ca4b7320875f0c0491a3fcc1901be96ed4e9360d#ca4b7320875f0c0491a3fcc1901be96ed4e9360d"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=585f391a4e713e5afbee7f9a4ff534fd7206b383#585f391a4e713e5afbee7f9a4ff534fd7206b383"
 
 [[package]]
 name = "minixfs_rs"
@@ -145,6 +145,7 @@ name = "netstack_rs"
 version = "0.1.0"
 dependencies = [
  "libeasyrt",
+ "manifest",
  "smoltcp",
 ]
 
@@ -153,6 +154,7 @@ name = "simplefetch"
 version = "0.1.0"
 dependencies = [
  "libeasyrt",
+ "manifest",
 ]
 
 [[package]]
@@ -193,6 +195,7 @@ name = "tcpver"
 version = "0.1.0"
 dependencies = [
  "libeasyrt",
+ "manifest",
 ]
 
 [[package]]

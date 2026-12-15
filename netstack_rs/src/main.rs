@@ -276,8 +276,10 @@ pub extern "C" fn _start() -> ! {
     let mut sockets = SocketSet::new(&mut sockets_storage[..]);
     let tcp_handle = sockets.add(tcp_socket);
 
-    let req_ep = e::find_endpoint_nth(0);
-    let rep_ep = e::find_endpoint_nth(1);
+    // Endpoint ordinals are DERIVED from the preset (manifest::preset::NET), not
+    // hand-coded: the server side is TCP_REQ_RECV / TCP_REP_SEND.
+    let req_ep = e::find_endpoint_nth(manifest::ep_nth(manifest::preset::NET, manifest::iface::TCP_REQ_RECV));
+    let rep_ep = e::find_endpoint_nth(manifest::ep_nth(manifest::preset::NET, manifest::iface::TCP_REP_SEND));
     e::log(0xF030 | ((if req_ep.is_some() {1u64} else {0}) << 16) | ((if rep_ep.is_some() {1u64} else {0}) << 20));
     // If no service endpoints were granted, fall back to the legacy echo on port 7.
     if req_ep.is_none() { let _ = sockets.get_mut::<TcpSocket>(tcp_handle).listen(7); }

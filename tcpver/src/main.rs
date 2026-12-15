@@ -18,8 +18,9 @@ fn pat(i: usize) -> u8 { (i * 7 + 11) as u8 }
 
 fn server_main() -> ! {
     e::log(0x7101);
-    let req = match e::find_endpoint_nth(0) { Some(x)=>x, None=>{ e::log(0x7102); e::exit(1) } };
-    let rep = match e::find_endpoint_nth(1) { Some(x)=>x, None=>{ e::log(0x7103); e::exit(1) } };
+    // Derived from preset::NETCLIENT: client side is TCP_REQ_SEND / TCP_REP_RECV.
+    let req = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::NETCLIENT, manifest::iface::TCP_REQ_SEND)) { Some(x)=>x, None=>{ e::log(0x7102); e::exit(1) } };
+    let rep = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::NETCLIENT, manifest::iface::TCP_REP_RECV)) { Some(x)=>x, None=>{ e::log(0x7103); e::exit(1) } };
 
     let ok = e::tcp_open(req, rep, b"connect:10.0.2.2:9999");
     e::log(0x7104 | ((if ok {1u64} else {0}) << 16));
