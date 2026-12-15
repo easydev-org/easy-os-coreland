@@ -61,7 +61,7 @@ rc=$?
 set -e
 tags=$(grep -oE "rdi=[0-9]+" "$OUT/reap.out" | sed 's/rdi=//' | while read n; do printf "0x%x\n" $((n & 0xffff)); done | sort -u | tr '\n' ' ')
 echo "[reap] tags: $tags"
-if grep -qaE "rdi=29105\b" "$OUT/reap.out" && ! grep -qaE "rdi=29119\b" "$OUT/reap.out"; then
+if grep -qaE "rdi=29097\b" "$OUT/reap.out" && ! grep -qaE "rdi=29103\b" "$OUT/reap.out"; then
   cat "$OUT/reap.out"
   echo "BASE_LINUX_REAP_PASS (crashed clients reaped; >MAX_SESSIONS cycles all served)"
 else
