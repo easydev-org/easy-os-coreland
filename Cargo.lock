@@ -194,6 +194,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "skeletondemo"
+version = "0.1.0"
+dependencies = [
+ "libeasyrt",
+]
+
+[[package]]
 name = "smoltcp"
 version = "0.11.0"
 source = "git+https://github.com/smoltcp-rs/smoltcp.git?tag=v0.11.0#ce420118efff83b47767389500ef1562f5074b55"

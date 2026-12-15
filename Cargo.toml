@@ -18,6 +18,7 @@ members = [
     "namever",
     "livever",
     "reapver",
+    "skeletondemo",
     "minixfs_rs",
     "netstack_rs",
     "sqfs_rs",
