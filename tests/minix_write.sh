@@ -8,10 +8,12 @@
 #   * after QEMU exits the host reads /wtest straight off the disk image and
 #     requires fsck.minix -f to be clean.
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 S="$HERE/.."
-U=/root/easy-os-userland/build
-K=/root/easy-os-kernel
+U=${EASY_USERLAND}/build
+K=${EASY_KERNEL}
 W=/tmp/minixw
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W"
@@ -71,29 +73,28 @@ fsck.minix -f "$W/disk.img" >/dev/null 2>&1 || { echo "FAIL: base not fsck-clean
 for s in bootinit_rs virtio_blk_rs init_rs switchctl_rs; do strip -s -o "/tmp/fw_$s.elf" "$U/$s.elf"; done
 strip -s -o /tmp/fw_minixfs.elf "$S/target/x86_64-unknown-none/release/minixfs_rs"
 strip -s -o /tmp/fw_minixver.elf "$S/target/x86_64-unknown-none/release/minixver"
-python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true
-python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
+python3 ${EASY_KERNEL}/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true
+python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/fw_bootinit_rs.elf:/init /tmp/fw_virtio_blk_rs.elf:/bin/blk /tmp/fw_minixfs.elf:/bin/sqfs \
   /tmp/fw_minixver.elf:/bin/init /tmp/fw_switchctl_rs.elf:/bin/switchctl "$W/manifest.bin:/etc/manifest" \
   DIR:/bin DIR:/etc >/dev/null 2>&1
-cp "$W/disk.img" "$K/build/disk.img"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 40 "rdi=25599|rdi=25482" -- \
  -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
-  -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
+  -drive id=hd0,file="$W/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 
 # Strict fsck gate: the guest-written disk MUST be fully clean (no i_nlinks /
 # counted / bitmap warnings). fsck.minix prints fixed issues to stdout even with
 # rc 0, so we fail on any such diagnostic line.
-FSCK_OUT=$(fsck.minix -f "$K/build/disk.img" 2>&1 || true)
+FSCK_OUT=$(fsck.minix -f "$W/disk.img" 2>&1 || true)
 if echo "$FSCK_OUT" | grep -qiE "i_nlinks|counted=|bitmap|corrupt|differs|wrong|not clean"; then
   echo "FAIL: disk not fsck-clean after guest write:"; echo "$FSCK_OUT" | head; exit 1
 fi
 echo "fsck: clean"
-python3 - "$K/build/disk.img" "$W/serial.log" <<'PY'
+python3 - "$W/disk.img" "$W/serial.log" <<'PY'
 import sys, struct
 img=sys.argv[1]; d=open(sys.argv[2],"rb").read().decode("latin1")
 import re

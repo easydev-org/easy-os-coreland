@@ -7,8 +7,10 @@
 # Success = RESTART_OK (0x7190). Proves a crashed service is AUTOMATICALLY RESTARTED
 # (the self-healing property), not just observed as dead.
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-S="$HERE/.."; U=/root/easy-os-userland/build; K=/root/easy-os-kernel; W=/tmp/resolvereg
+S="$HERE/.."; U=${EASY_USERLAND}/build; K=${EASY_KERNEL}; W=/tmp/resolvereg
 TGT="$S/target/x86_64-unknown-none/release"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W"

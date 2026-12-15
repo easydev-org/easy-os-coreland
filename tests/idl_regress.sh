@@ -6,10 +6,12 @@
 # travels over a SHARED DATASPACE (zero-copy, 300 bytes) instead of inline words.
 # Success = idlver logs CALC_IDL_OK (0x6340); client exit code 0.
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 S="$HERE/.."
-U=/root/easy-os-userland/build
-K=/root/easy-os-kernel
+U=${EASY_USERLAND}/build
+K=${EASY_KERNEL}
 W=/tmp/idlreg
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W"

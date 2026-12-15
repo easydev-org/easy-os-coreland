@@ -14,9 +14,11 @@
 # Usage:
 #   bash tests/run_one.sh my_service
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 CRATE="${1:?usage: run_one.sh <crate>}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-S="$HERE/.."; U=/root/easy-os-userland/build; K=/root/easy-os-kernel; W="/tmp/runone_$CRATE"
+S="$HERE/.."; U=${EASY_USERLAND}/build; K=${EASY_KERNEL}; W="/tmp/runone_$CRATE"
 TGT="$S/target/x86_64-unknown-none/release"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W"

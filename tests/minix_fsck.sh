@@ -13,6 +13,8 @@
 # util-linux `mkfs.minix -1` defaults to that format, and the earlier 16-byte
 # entry model made fsck mis-parse every name and flag phantom orphans.
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/../minixfs_rs/src/main.rs"
 WORK="$(mktemp -d)"

@@ -9,10 +9,12 @@
 #   * host reads /download.html off the disk and checks it is the real example.org
 #     page (contains "<!doctype html" / "example").
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 S="$HERE/.."
-U=/root/easy-os-userland/build
-K=/root/easy-os-kernel
+U=${EASY_USERLAND}/build
+K=${EASY_KERNEL}
 W=/tmp/fetchreg
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W/root/bin"
@@ -27,7 +29,7 @@ printf '%s:80\nexample.org\n' "$IP" > "$W/fetch.cfg"
 cp "$S/target/x86_64-unknown-none/release/netstack_rs" "$W/root/bin/netstack"
 cp "$S/target/x86_64-unknown-none/release/simplefetch" "$W/root/bin/fetch"
 for f in "$W/root/bin/"*; do strip -s "$f" 2>/dev/null || true; done
-python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" \
+python3 ${EASY_KERNEL}/testprog/mkmanifest.py "$W/manifest.bin" \
   "name=net,path=/bin/netstack,need=0,persist=1,preset=net" \
   "name=fetch,path=/bin/fetch,need=0,persist=0,preset=fetch" >/dev/null
 
@@ -93,11 +95,10 @@ fsck.minix -f "$W/disk.img" >/dev/null 2>&1 || { echo "FAIL: populated disk not 
 
 for s in bootinit_rs virtio_blk_rs init_rs switchctl_rs; do strip -s -o "/tmp/ff_$s.elf" "$U/$s.elf"; done
 strip -s -o /tmp/ff_minixfs.elf "$S/target/x86_64-unknown-none/release/minixfs_rs"
-python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
+python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/ff_bootinit_rs.elf:/init /tmp/ff_virtio_blk_rs.elf:/bin/blk \
   /tmp/ff_minixfs.elf:/bin/sqfs /tmp/ff_init_rs.elf:/bin/init /tmp/ff_switchctl_rs.elf:/bin/switchctl \
   "$W/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
-cp "$W/disk.img" "$K/build/disk.img"
 
 # Reference: what does example.org actually return right now (body only)?
 python3 - "$IP" "$W/ref.html" <<'PY'
@@ -117,13 +118,13 @@ pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 120 "rdi=29183" -- \
  -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
-  -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
+  -drive id=hd0,file="$W/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 
 # 3) Verify: read /download.html off the disk, assert it's the real example.org page.
-python3 - "$K/build/disk.img" <<'PY'
+python3 - "$W/disk.img" <<'PY'
 import sys, struct
 img=sys.argv[1]; raw=open(img,"rb").read()
 sb=raw[1024:1056]; ninodes,nzones,imap,zmap,firstdata=struct.unpack_from("<5H",sb,0)

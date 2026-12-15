@@ -6,14 +6,16 @@
 # results each pass. A crossed reply between the two clients fails the check.
 # Success = FSCONC_OK (0x635A).
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-S=/root/easy-os-userland/build/deps/easy-os-servers
-U=/root/easy-os-userland/build
+S=${EASY_USERLAND}/build/deps/easy-os-servers
+U=${EASY_USERLAND}/build
 TGT=$S/target/x86_64-unknown-none/release
 # Rebuild the session server + embedded worker so the test never runs stale ELFs.
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 ( cd "$S" && cargo build --release --offline -p fsconcver --bin fsconc_worker >/dev/null 2>&1 && cp -f "$TGT/fsconc_worker" fsconcver/src/fsconc_worker.elf && cargo build --release --offline -p fsconcver --bin fsconcver >/dev/null 2>&1 && cp -f "$TGT/fsconcver" "$U/fsconcver.elf" )
-K=/root/easy-os-kernel
+K=${EASY_KERNEL}
 W=/tmp/fsconc
 for b in bootinit_rs sqfs_rs virtio_blk_rs switchctl_rs fsconcver; do
   [ -x "$TGT/$b" ] && cp -f "$TGT/$b" "$U/$b.elf"
@@ -31,17 +33,16 @@ PY
 mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
 for s in bootinit_rs sqfs_rs virtio_blk_rs switchctl_rs; do strip -s -o "/tmp/fc_$s.elf" "$U/$s.elf"; done
 strip -s -o /tmp/fc_fsconcver.elf "$U/fsconcver.elf"
-python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true
-python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
+python3 ${EASY_KERNEL}/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true
+python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/fc_bootinit_rs.elf:/init /tmp/fc_virtio_blk_rs.elf:/bin/blk /tmp/fc_sqfs_rs.elf:/bin/sqfs \
   /tmp/fc_fsconcver.elf:/bin/init /tmp/fc_switchctl_rs.elf:/bin/switchctl "$W/manifest.bin:/etc/manifest" \
   DIR:/bin DIR:/etc >/dev/null 2>&1
-cp "$W/disk.img" "$K/build/disk.img"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 150 "rdi=25434|rdi=25435" -- \
  -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
-  -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
+  -drive id=hd0,file="$W/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 python3 - "$W/serial.log" <<'PY'

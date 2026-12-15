@@ -4,8 +4,10 @@
 # MAX_SESSIONS would leak and eventually refuse new clients). Client B, opened
 # AFTER A died, must still be served. Success = REAP_PASS (0x71A9).
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-S="$HERE/.."; U=/root/easy-os-userland/build; K=/root/easy-os-kernel; W=/tmp/reapreg
+S="$HERE/.."; U=${EASY_USERLAND}/build; K=${EASY_KERNEL}; W=/tmp/reapreg
 TGT="$S/target/x86_64-unknown-none/release"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W"

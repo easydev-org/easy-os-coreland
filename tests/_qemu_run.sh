@@ -12,6 +12,8 @@
 # test's success/done marker), or after <max_secs> at worst. Returns QEMU's exit
 # status (SIGKILL by the watchdog counts as 0 — the caller parses the log).
 set -u
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 LOG="$1"; MAX="$2"; MARKER="$3"; shift 3
 [ "${1:-}" = "--" ] && shift
 

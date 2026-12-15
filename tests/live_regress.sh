@@ -7,8 +7,10 @@
 # Success = LIVE_OK (0x6390). Proves a crashed/hung service is a recoverable
 # error, not a permanent deadlock (the property downstream server devs rely on).
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-S="$HERE/.."; U=/root/easy-os-userland/build; K=/root/easy-os-kernel; W=/tmp/livereg
+S="$HERE/.."; U=${EASY_USERLAND}/build; K=${EASY_KERNEL}; W=/tmp/livereg
 TGT="$S/target/x86_64-unknown-none/release"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W"

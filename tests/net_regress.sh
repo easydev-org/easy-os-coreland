@@ -6,23 +6,24 @@
 # exercises the full Genode-style TCP terminal: only lengths cross the IPC
 # boundary; bulk bytes travel through the shared region.
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-S=/root/easy-os-userland/build/deps/easy-os-servers
-U=/root/easy-os-userland/build
-K=/root/easy-os-kernel
+S=${EASY_USERLAND}/build/deps/easy-os-servers
+U=${EASY_USERLAND}/build
+K=${EASY_KERNEL}
 rm -rf /tmp/netreg; mkdir -p /tmp/netreg/root/bin
 strip -s -o /tmp/netreg/root/bin/netstack "$S/target/x86_64-unknown-none/release/netstack_rs"
 strip -s -o /tmp/netreg/root/bin/tcpver   "$S/target/x86_64-unknown-none/release/tcpver"
 mksquashfs /tmp/netreg/root /tmp/netreg/disk.img -noappend -comp gzip -b 4096 >/dev/null 2>&1
-python3 /root/easy-os-kernel/testprog/mkmanifest.py /tmp/netreg/manifest.bin \
+python3 ${EASY_KERNEL}/testprog/mkmanifest.py /tmp/netreg/manifest.bin \
   "name=net,path=/bin/netstack,need=0,persist=1,preset=net" \
   "name=tcpver,path=/bin/tcpver,need=0,persist=0,preset=netclient" >/dev/null 2>&1
 for s in bootinit_rs sqfs_rs virtio_blk_rs init_rs switchctl_rs; do strip -s -o "/tmp/f_$s.elf" "$U/$s.elf"; done
-python3 /root/easy-os-userland/tools/mkcpio.py /tmp/netreg/boot.cpio \
+python3 ${EASY_USERLAND}/tools/mkcpio.py /tmp/netreg/boot.cpio \
   /tmp/f_bootinit_rs.elf:/init /tmp/f_virtio_blk_rs.elf:/bin/blk /tmp/f_sqfs_rs.elf:/bin/sqfs \
   /tmp/f_init_rs.elf:/bin/init /tmp/f_switchctl_rs.elf:/bin/switchctl /tmp/netreg/manifest.bin:/etc/manifest \
   DIR:/bin DIR:/etc >/dev/null 2>&1
-cp /tmp/netreg/disk.img "$K/build/disk.img"
 # Host echo server on 127.0.0.1:9999; slirp routes guest 10.0.2.2 -> host loopback.
 cat > /tmp/netreg/host.py <<'PY'
 import socket
@@ -52,7 +53,7 @@ pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" /tmp/netreg/serial.log 45 "rdi=29183" -- \
  -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
-  -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
+  -drive id=hd0,file="/tmp/netreg/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -initrd /tmp/netreg/boot.cpio -kernel "$K/build/kernel.elf"

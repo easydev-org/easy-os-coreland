@@ -7,8 +7,10 @@
 # without interpreting their protocol; they then speak an app protocol (41->42).
 # Success = ROUTE_ALL_PASS. Proves arbitrary services interconnect by name.
 set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-S="$HERE/.."; U=/root/easy-os-userland/build; K=/root/easy-os-kernel; W=/tmp/routereg
+S="$HERE/.."; U=${EASY_USERLAND}/build; K=${EASY_KERNEL}; W=/tmp/routereg
 TGT="$S/target/x86_64-unknown-none/release"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W"
@@ -37,9 +39,8 @@ cp "$W/echosrv" "$W/root/bin/echosrv"
 cp "$W/echocli" "$W/root/bin/echocli"
 printf "x\n" > "$W/root/placeholder.txt"
 mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
-cp "$W/disk.img" "$K/build/disk.img"
 # The cpio carries only the boot chain (kernel userland), not the services.
-python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
+python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/f_bootinit_rs.elf:/init /tmp/f_virtio_blk_rs.elf:/bin/blk /tmp/f_sqfs_rs.elf:/bin/sqfs \
   /tmp/f_init_rs.elf:/bin/init /tmp/f_switchctl_rs.elf:/bin/switchctl \
   "$W/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
@@ -47,7 +48,7 @@ pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 30 "rdi=29044|rdi=29074" -- \
  -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
-  -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
+  -drive id=hd0,file="/tmp/routereg/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 python3 - "$W/serial.log" <<'PY'
