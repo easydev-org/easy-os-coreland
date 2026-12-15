@@ -43,7 +43,7 @@ opt-level = 2
 [workspace.dependencies]
 # All shared crates are pinned by git so the workspace builds from any checkout
 # (no requirement that sibling repos be checked out at particular relative paths).
-easyrt = { git = "https://github.com/easydev-org/easy-os-easyrt.git", rev = "3c388d5" }
+easyrt = { git = "https://github.com/easydev-org/easy-os-easyrt.git", rev = "8c6e5fb" }
 stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", rev = "d2249245d92d3c2a955a2e47a69d872f5258acec" }
 manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "c6d1938cbee649fb73b8e5fe085f68abb19bcfae" }
 wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "c6d1938cbee649fb73b8e5fe085f68abb19bcfae" }

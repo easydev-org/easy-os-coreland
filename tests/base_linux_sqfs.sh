@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
 # base_linux_sqfs.sh — run the REAL sqfs_rs (read-only squashfs v4 server) natively
 # over the host-file block driver, booted by the REAL init from /etc/manifest, with a
 # client that opens the fs session and READS a file from the squashfs image.
@@ -23,19 +24,19 @@ export PATH="$HOME/.cargo/bin:$PATH"
 command -v mksquashfs >/dev/null || { echo "SKIP: mksquashfs missing"; exit 0; }
 
 echo "[sqfs] building easyrt + manifest (linux-gnu)"
-( cd /tmp && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --manifest-path "$RT/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-LIB="$RT/target/x86_64-unknown-linux-gnu/debug/libeasyrt.rlib"
+( cd /tmp && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --manifest-path "$RT/Cargo.toml" --target $TGT 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+LIB="$RT/target/$TGT/debug/libeasyrt.rlib"
 MB="$OUT/manifest-build"; rm -rf "$MB"; mkdir -p "$MB"
 cp -f "$M/Cargo.toml" "$MB/Cargo.toml"; cp -rf "$M/src" "$MB/src"
 if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
-( cd /tmp && cargo build --manifest-path "$MB/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
+( cd /tmp && cargo build --manifest-path "$MB/Cargo.toml" --target $TGT 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+MRLIB="$MB/target/$TGT/debug/libmanifest.rlib"
 # sqfs decompresses gzip via miniz_oxide (a foreign git dep). Prefer the rlib the
 # servers workspace build already produced for linux-gnu; else build the miniz_oxide
 # SUBCRATE standalone from its git checkout in a scratch dir (minimal Cargo.toml,
 # only the adler2 registry dep, which is in the local cargo cache).
-MZ=$(find "$S/target/x86_64-unknown-linux-gnu" -name "libminiz_oxide.rlib" 2>/dev/null | head -1)
-MZDEP=$(dirname "$(find "$S/target/x86_64-unknown-linux-gnu" -name "libadler2*.rlib" 2>/dev/null | head -1)")
+MZ=$(find "$S/target/$TGT" -name "libminiz_oxide.rlib" 2>/dev/null | head -1)
+MZDEP=$(dirname "$(find "$S/target/$TGT" -name "libadler2*.rlib" 2>/dev/null | head -1)")
 if [ -z "$MZ" ]; then
   MZSRC=$(ls -d "$HOME"/.cargo/git/checkouts/miniz_oxide-*/*/miniz_oxide 2>/dev/null | head -1)
   [ -n "$MZSRC" ] || { echo "miniz_oxide source not found"; exit 1; }
@@ -43,7 +44,7 @@ if [ -z "$MZ" ]; then
   cp -f "$MZSRC/Cargo.toml" "$MZB/Cargo.toml"; cp -rf "$MZSRC/src" "$MZB/src"
   python3 "$HERE/miniz_rlib.py" "$MZB/Cargo.toml"
   ( cd /tmp && RUSTFLAGS="-C panic=abort" CARGO_TARGET_DIR="$OUT/mz-target" \
-      cargo build --manifest-path "$MZB/Cargo.toml" --target x86_64-unknown-linux-gnu --offline 2>&1 | grep -iE "^error|error\\[" && exit 1 || true )
+      cargo build --manifest-path "$MZB/Cargo.toml" --target $TGT --offline 2>&1 | grep -iE "^error|error\\[" && exit 1 || true )
   MZ=$(find "$OUT/mz-target" -name "libminiz_oxide.rlib" 2>/dev/null | head -1)
   MZDEP=$(dirname "$(find "$OUT/mz-target" -name "libadler2*.rlib" 2>/dev/null | head -1)")
 fi
@@ -61,7 +62,7 @@ PY
 cp "$HERE/base_linux_hostblk.rs" "$OUT/src/hostblk.rs"
 
 build() { local src="$1" out="$2"; shift 2
-  rustc --edition 2021 --target x86_64-unknown-linux-gnu -O \
+  rustc --edition 2021 --target $TGT -O \
     -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
     --extern easyrt="$LIB" "$@" -o "$out" "$src"
 }

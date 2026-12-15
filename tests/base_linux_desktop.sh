@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
 # base_linux_desktop.sh — the REAL desktop chain over HOST FACILITIES, booted by the
 # REAL init from /etc/manifest. No VM, no virtio, no DRM (a host framebuffer FILE is
 # the display sink stand-in).
@@ -29,13 +30,13 @@ export PATH="$HOME/.cargo/bin:$PATH"
 echo "[desktop] building easyrt + manifest (linux-gnu)"
 # Build easyrt from /tmp via --manifest-path so cargo cannot walk up into an
 # enclosing workspace (the servers checkout) and try to build unrelated members.
-( cd /tmp && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --manifest-path "$RT/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-LIB="$RT/target/x86_64-unknown-linux-gnu/debug/libeasyrt.rlib"
+( cd /tmp && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --manifest-path "$RT/Cargo.toml" --target $TGT 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+LIB="$RT/target/$TGT/debug/libeasyrt.rlib"
 MB="$OUT/manifest-build"; rm -rf "$MB"; mkdir -p "$MB"
 cp -f "$M/Cargo.toml" "$MB/Cargo.toml"; cp -rf "$M/src" "$MB/src"
 if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
-( cd /tmp && cargo build --manifest-path "$MB/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
+( cd /tmp && cargo build --manifest-path "$MB/Cargo.toml" --target $TGT 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+MRLIB="$MB/target/$TGT/debug/libmanifest.rlib"
 # wayland is a git dep of the compositor/client. The userland checkout carries the
 # wayland crate at "$UL/wayland" (no enclosing workspace). Copy it to a scratch dir
 # with its own [workspace] and build the lib for linux-gnu there — fully standalone,
@@ -45,7 +46,7 @@ WLSRC="$OUT/wl-src"; rm -rf "$WLSRC"; mkdir -p "$WLSRC"
 cp -f "$UL/wayland/Cargo.toml" "$WLSRC/Cargo.toml"
 cp -rf "$UL/wayland/src" "$WLSRC/src"
 if ! grep -q "^\[workspace\]" "$WLSRC/Cargo.toml"; then printf "\n[workspace]\n" >> "$WLSRC/Cargo.toml"; fi
-( cd /tmp && RUSTFLAGS="-C panic=abort" CARGO_TARGET_DIR="$OUT/wl-target" cargo build --manifest-path "$WLSRC/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+( cd /tmp && RUSTFLAGS="-C panic=abort" CARGO_TARGET_DIR="$OUT/wl-target" cargo build --manifest-path "$WLSRC/Cargo.toml" --target $TGT 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
 WLIB=$(find "$OUT/wl-target" -name "libwayland*.rlib" 2>/dev/null | head -1)
 [ -n "$WLIB" ] || { echo "wayland rlib not built"; exit 1; }
 echo "[desktop] wayland rlib: $WLIB"
@@ -60,7 +61,7 @@ PY
 cp "$HERE/base_linux_hostfb.rs" "$OUT/src/hostfb.rs"
 
 build() { local src="$1" out="$2"; shift 2
-  rustc --edition 2021 --target x86_64-unknown-linux-gnu -O \
+  rustc --edition 2021 --target $TGT -O \
     -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
     --extern easyrt="$LIB" "$@" -o "$out" "$src"
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
+TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
 # base_linux_a4.sh — run the REAL calcserver NATIVELY on Linux (base-linux A4).
 #
-# Builds the actual, unmodified calcserver_rs source for x86_64-unknown-linux-gnu
+# Builds the actual, unmodified calcserver_rs source for $TGT
 # (it uses `easyrt::easy_entry!(main)`, a no-op on the kernel), spawns it as a
 # separate Linux process via easyrt's memfd+execveat `spawn`, and drives the REAL
 # typed IDL RPC (add(20,22)=42, mul(6,7)=42). No VM, no QEMU, no KVM.
@@ -29,9 +30,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "[A4] building easyrt (linux-gnu)"
 ( cd "$RT" && RUSTFLAGS="-C panic=abort -C opt-level=2" \
-    cargo build --target x86_64-unknown-linux-gnu --offline 2>&1 \
+    cargo build --target $TGT --offline 2>&1 \
     | grep -iE "^error|error\[" && exit 1 || true )
-LIB="$RT/target/x86_64-unknown-linux-gnu/debug/libeasyrt.rlib"
+LIB="$RT/target/$TGT/debug/libeasyrt.rlib"
 
 echo "[A4] building manifest (linux-gnu)"
 # Build manifest in isolation: in CI it lives under a checkout that has a
@@ -42,9 +43,9 @@ rm -rf "$MB"; mkdir -p "$MB"
 cp -f "$M/Cargo.toml" "$MB/Cargo.toml"
 cp -rf "$M/src" "$MB/src"
 if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
-( cd "$MB" && cargo build --target x86_64-unknown-linux-gnu 2>&1 \
+( cd "$MB" && cargo build --target $TGT 2>&1 \
     | grep -iE "^error|error\[" && exit 1 || true )
-MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
+MRLIB="$MB/target/$TGT/debug/libmanifest.rlib"
 [ -f "$MRLIB" ] || { echo "manifest rlib missing"; exit 1; }
 
 # calcserver includes "../../build/calc_rpc.rs"; mirror that layout in a temp dir.
@@ -59,7 +60,7 @@ cp "$S/build/calc_rpc.rs" "$OUT/calc/build/calc_rpc.rs"
 cp "$S/calcserver_rs/src/main.rs" "$OUT/calc/calcserver_rs/src/main.rs"
 
 echo "[A4] building the REAL calcserver for linux-gnu"
-rustc --edition 2021 --target x86_64-unknown-linux-gnu -O \
+rustc --edition 2021 --target $TGT -O \
   -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
   --extern easyrt="$LIB" --extern manifest="$MRLIB" \
   -o "$OUT/calcserver_linux" "$OUT/calc/calcserver_rs/src/main.rs"
@@ -71,7 +72,7 @@ d = open(sys.argv[1], "rb").read()
 open(sys.argv[2], "w").write("const CALC_SERVER: &[u8] = &[" + ",".join(str(b) for b in d) + "];\n")
 PY
 cp "$HERE/base_linux_a4_launch.rs" "$OUT/a4_launch.rs"
-rustc --edition 2021 --target x86_64-unknown-linux-gnu -O \
+rustc --edition 2021 --target $TGT -O \
   -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
   --extern easyrt="$LIB" -o "$OUT/a4" "$OUT/a4_launch.rs"
 

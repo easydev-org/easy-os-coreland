@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
 # base_linux_fs_init.sh — boot the REAL easyos init (/etc/manifest) that SPAWNS the
 # block driver + minix filesystem server + a client, all natively on Linux, then the
 # client WRITES and READS BACK a file. This is the reviewer's requirement: the fs
@@ -27,13 +28,13 @@ export PATH="$HOME/.cargo/bin:$PATH"
 command -v mkfs.minix >/dev/null || { echo "SKIP: mkfs.minix missing"; exit 0; }
 
 echo "[fsinit] building easyrt + manifest (linux-gnu)"
-( cd "$RT" && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-LIB="$RT/target/x86_64-unknown-linux-gnu/debug/libeasyrt.rlib"
+( cd "$RT" && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --target $TGT 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+LIB="$RT/target/$TGT/debug/libeasyrt.rlib"
 MB="$OUT/manifest-build"; rm -rf "$MB"; mkdir -p "$MB"
 cp -f "$M/Cargo.toml" "$MB/Cargo.toml"; cp -rf "$M/src" "$MB/src"
 if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
-( cd "$MB" && cargo build --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
+( cd "$MB" && cargo build --target $TGT 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+MRLIB="$MB/target/$TGT/debug/libmanifest.rlib"
 
 IMG="$OUT/disk.img"; rm -f "$IMG"; dd if=/dev/zero of="$IMG" bs=1M count=8 status=none; mkfs.minix -1 -n 30 "$IMG" >/dev/null 2>&1
 python3 - "$IMG" "$OUT/src/hostblk_image.rs" <<'PY'
@@ -44,7 +45,7 @@ PY
 cp "$HERE/base_linux_hostblk.rs" "$OUT/src/hostblk.rs"
 
 build() { local src="$1" out="$2"; shift 2
-  rustc --edition 2021 --target x86_64-unknown-linux-gnu -O \
+  rustc --edition 2021 --target $TGT -O \
     -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
     --extern easyrt="$LIB" "$@" -o "$out" "$src"
 }

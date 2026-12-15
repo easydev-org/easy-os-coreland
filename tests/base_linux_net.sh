@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+TGT="${EASY_LINUX_TARGET:-x86_64-unknown-linux-gnu}"
 # base_linux_net.sh — run the REAL easyos NETSTACK over HOST TCP SOCKETS, booted by
 # the REAL init from /etc/manifest, and prove a TCP client connects/sends/receives.
 #
@@ -27,16 +28,16 @@ mkdir -p "$OUT/src" "$OUT/embed"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "[net] building easyrt + manifest (linux-gnu)"
-( cd "$RT" && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-LIB="$RT/target/x86_64-unknown-linux-gnu/debug/libeasyrt.rlib"
+( cd "$RT" && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --target $TGT 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+LIB="$RT/target/$TGT/debug/libeasyrt.rlib"
 MB="$OUT/manifest-build"; rm -rf "$MB"; mkdir -p "$MB"
 cp -f "$M/Cargo.toml" "$MB/Cargo.toml"; cp -rf "$M/src" "$MB/src"
 if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
-( cd "$MB" && cargo build --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
+( cd "$MB" && cargo build --target $TGT 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+MRLIB="$MB/target/$TGT/debug/libmanifest.rlib"
 
 build() { local src="$1" out="$2"; shift 2
-  rustc --edition 2021 --target x86_64-unknown-linux-gnu -O \
+  rustc --edition 2021 --target $TGT -O \
     -C panic=abort -C link-arg=-nostdlib -C link-arg=-static -C link-arg=-no-pie \
     --extern easyrt="$LIB" "$@" -o "$out" "$src"
 }
