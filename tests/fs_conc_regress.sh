@@ -10,6 +10,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 S=/root/easy-os-userland/build/deps/easy-os-servers
 U=/root/easy-os-userland/build
 TGT=$S/target/x86_64-unknown-none/release
+# Rebuild the session server + embedded worker so the test never runs stale ELFs.
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+( cd "$S" && cargo build --release --offline -p fsconcver --bin fsconc_worker >/dev/null 2>&1 && cp -f "$TGT/fsconc_worker" fsconcver/src/fsconc_worker.elf && cargo build --release --offline -p fsconcver --bin fsconcver >/dev/null 2>&1 && cp -f "$TGT/fsconcver" "$U/fsconcver.elf" )
 K=/root/easy-os-kernel
 W=/tmp/fsconc
 for b in bootinit_rs sqfs_rs virtio_blk_rs switchctl_rs fsconcver; do

@@ -94,8 +94,7 @@ fn load(name: &[u8]) -> Option<&'static [u8]> {
 // a different index space. Keep bootinit's source order explicit and documented.
 const EP_BLK_REQ: usize = 0; // kernel bootstrap order: blk_req
 const EP_BLK_REP: usize = 1; //                         blk_rep
-const EP_FS_REQ: usize  = 2; //                         fs_req
-const EP_FS_REP: usize  = 3; //                         fs_rep
+const EP_FS_OPEN: usize = 2; //                         fs OPEN-session ep (per-client sessions)
 const EP_CTL: usize     = 4; //                         init ctl
 
 /// Grant child `t` the endpoint cap at bootstrap order `nth` with `rights`.
@@ -195,8 +194,7 @@ pub extern "C" fn _start() -> ! {
                 if let Some(fs_img) = load(b"bin/sqfs").or_else(|| load(b"/bin/sqfs")) {
                     if let Some(ft) = e::spawn(fs_img) {
                         let _ = e::cap_copy(d, ft, e::CAP_READ | e::CAP_WRITE);
-                        grant_ep(ft, EP_FS_REQ, e::CAP_RECV);
-                        grant_ep(ft, EP_FS_REP, e::CAP_SEND);
+                        grant_ep(ft, EP_FS_OPEN, e::CAP_RECV);
                         grant_ep(ft, EP_BLK_REQ, e::CAP_SEND);
                         grant_ep(ft, EP_BLK_REP, e::CAP_RECV);
                         fs_dpage = Some(d);
@@ -233,8 +231,7 @@ pub extern "C" fn _start() -> ! {
                         // the data page + endpoints to a serialized self-test client,
                         // so it needs GRANT on them (seL4 delegation rule).
                         if let Some(dp) = fs_dpage { let _ = e::cap_copy(dp, it, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
-                        grant_ep(it, EP_FS_REQ, e::CAP_SEND | e::CAP_GRANT);
-                        grant_ep(it, EP_FS_REP, e::CAP_RECV | e::CAP_GRANT);
+                        grant_ep(it, EP_FS_OPEN, e::CAP_SEND | e::CAP_GRANT);
                         grant_ep(it, EP_CTL, e::CAP_RECV); // init listens here for RECONCILE (switch)
                         e::log(0xB0D2);
                         switch_handle = Some((mva, mr, it, mlen));

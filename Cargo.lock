@@ -111,7 +111,7 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=3306d95540403600ff79a2ded4aa462e81d41d3c#3306d95540403600ff79a2ded4aa462e81d41d3c"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=c48292ba6aa45106b847da69f3ee9596d33a97c8#c48292ba6aa45106b847da69f3ee9596d33a97c8"
 
 [[package]]
 name = "managed"
@@ -122,7 +122,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=5ed2382cd1c1f99c3ff9fe5e3367d025bfff94e5#5ed2382cd1c1f99c3ff9fe5e3367d025bfff94e5"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=91247584a8c75a014a94582c7df4fd174c74905b#91247584a8c75a014a94582c7df4fd174c74905b"
 
 [[package]]
 name = "minixfs_rs"

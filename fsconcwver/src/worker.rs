@@ -15,12 +15,12 @@ pub extern "C" fn _start() -> ! {
     e::log(0x6372); // W_UP
     // The parent grants our fs endpoints right after spawn(); spin until present.
     let mut tries = 0u64;
-    let req = loop {
+    let open_ep = loop {
         if let Some(x) = e::find_endpoint_nth(manifest::endpoint::REQ) { break x; }
         e::yield_now(); tries += 1;
         if tries > 5_000_000 { e::log(0x6373); e::exit(1); }
     };
-    let rep = match e::find_endpoint_nth(manifest::endpoint::REP){Some(x)=>x,None=>{e::log(0x6374);e::exit(1)}};
+    let sess = match e::FsSession::open(open_ep) { Some(s)=>s, None=>{e::log(0x6374);e::exit(1)} };
     let mut ctl = match e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0).unwrap_or(0), 4096) {
         Some(p)=>p, None=>{e::log(0x6375);e::exit(1)}
     };
@@ -40,8 +40,8 @@ pub extern "C" fn _start() -> ! {
     let mut ok = 0u64;
     let mut bad = 0u64;
     while round < 15 {
-        if !e::fs_write_all(req, rep, &mut ctl, path, &buf) { bad += 1; }
-        match e::fs_read_all(req, rep, &mut ctl, path) {
+        if !sess.write_all(path, &buf) { bad += 1; }
+        match sess.read_all(path) {
             Some((got, len)) => {
                 if len == buf.len() && got.as_slice()[..len] == buf[..] { ok += 1; } else { bad += 1; }
             }

@@ -679,88 +679,86 @@ fn read_path() -> &'static [u8] {
 /// reply capability (Call/Reply), falling back to the reply endpoint for any
 /// legacy plain-send client. Concurrent Callers are thus demultiplexed correctly.
 #[inline]
-fn rep(word: u64) {
-    if !e::reply(word) { e::send(rep_ep(), word); }
-}
-
+// ---- per-client SESSION server (Genode File_system session) ----------------
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
     {
         use core::sync::atomic::Ordering;
         REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-        REP_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
         DRV_REQ.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
         DRV_REP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
     }
+    // The block driver DMAs into a shared page we own (SharedPage#0): the DISK I/O
+    // buffer, independent of per-client sessions.
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
     // SAFETY: single-task static written once at startup.
     unsafe { PG = page_va; }
+    // FS_STATIC is .bss-resident so the mount never lives on the (small) stack.
+    if !Fs::load_into(unsafe { &mut *core::ptr::addr_of_mut!(FS_STATIC) }) { e::log(BAD); e::exit(1); }
 
-    // Load into the .bss-resident Fs (see FS_STATIC) so the mount never lives on
-    // the stack where a deep write path can overwrite it.
-    {
-        // SAFETY: single-threaded server; populate the .bss-resident Fs in place.
-        if !Fs::load_into(unsafe { &mut *core::ptr::addr_of_mut!(FS_STATIC) }) { e::log(BAD); e::exit(1); }
-    }
-    let fs = unsafe { &*core::ptr::addr_of!(FS_STATIC) };
-
-    // 64 KiB whole-file scratch lives in .bss, not the (small) user stack.
-    let whole = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
-    let mut ibuf = [0u8; INO_SIZE];
-
-    loop {
-        // STATELESS protocol (Phase 3): a request carries [op, buflen] words plus
-        // the caller's OWN shared buffer capability. The path lives inside that
-        // buffer, so no client shares state with another. Reply via the one-shot
-        // reply capability (e::reply) so concurrent Callers are demultiplexed to
-        // the exact caller — a plain send(rep_ep) could wake the wrong one.
-        // Single packed word (op<<32 | buflen) + the caller cap (proven transport;
-        // multi-word callv mis-routed replies on this kernel build).
-        let word = e::recv(req_ep());
-        let op = (word >> 32) as u32;
-        let buflen = (word & 0xffff_ffff) as usize;
-        if op == (-1i32 as u32) { break; }
+    e::serve_session(req_ep(), |_idx, _sess, op, arg, buf| {
+        let fs = unsafe { &*core::ptr::addr_of!(FS_STATIC) };
+        let mut ibuf = [0u8; INO_SIZE];
         match op {
-            o if o == (-21i32 as u32) => { // OP_SIZE (stateless): path in buffer[0..]; reply = size.
-                let buflen2 = buflen;
-                let mut pbuf = [0u8; 256];
-                let (pl, size) = match e::fs_server_buf(buflen2) {
+            x if x == e::fs::SOP_SIZE => {
+                match buf {
                     Some(b) => {
+                        let mut pbuf = [0u8; 256];
                         let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                         pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
                         match fs.lookup(&pbuf[..pl]) {
                             Some(ino) => {
                                 if fs.read_inode(ino, &mut ibuf) && !fs.ino_is_dir(&ibuf) {
-                                    (pl, fs.ino_size(&ibuf) as u64)
-                                } else { (pl, 0) }
+                                    Some(fs.ino_size(&ibuf) as u64)
+                                } else { Some(0) }
                             }
-                            None => (pl, 0),
+                            None => Some(0),
                         }
                     }
-                    None => (0, 0),
-                };
-                let _ = pl;
-                rep(size as u64);
+                    None => Some(0),
+                }
             }
-            o if o == (-19i32 as u32) => { // WRITE_FROM (stateless): path@[0..], data@[PATH_MAX..]; reply=len.
-                let w = match e::fs_server_buf(buflen) {
+            x if x == e::fs::SOP_READ => {
+                match buf {
+                    Some(mut b) => {
+                        let mut pbuf = [0u8; 256];
+                        let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
+                        pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
+                        let got = match fs.lookup(&pbuf[..pl]) {
+                            Some(ino) => {
+                                if !fs.read_inode(ino, &mut ibuf) || fs.ino_is_dir(&ibuf) { 0 } else {
+                                    let mut copy = [0u8; INO_SIZE]; copy.copy_from_slice(&ibuf);
+                                    let hdr = e::fs::SESS_HDR;
+                                    let cap = core::cmp::min(b.len() - hdr, fs.ino_size(&copy));
+                                    fs.read_file(&copy, &mut b.as_mut_slice()[hdr..], cap)
+                                }
+                            }
+                            None => 0,
+                        };
+                        Some(got as u64)
+                    }
+                    None => Some(0),
+                }
+            }
+            x if x == e::fs::SOP_WRITE => {
+                match buf {
                     Some(b) => {
                         let mut pbuf = [0u8; 256];
                         let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                         pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
                         let path = &pbuf[..pl];
-                        let dstart = e::FS_BUF_PATH_MAX;
-                        let dlen = buflen.saturating_sub(dstart);
+                        let dstart = e::fs::SESS_HDR;
+                        let dlen = arg.saturating_sub(dstart as u32) as usize;
                         let ino = match fs.lookup(path) {
                             Some(i) => i,
                             None => {
                                 let nino = fs.alloc_inode();
-                                if nino == 0 { rep(0); continue; }
+                                if nino == 0 { return Some(0); }
                                 let mut ib = [0u8; INO_SIZE];
                                 wr16(&mut ib, 0, 0o100644);
-                                ib[13] = 1; // nlinks: a fresh file is linked once
+                                ib[13] = 1;
                                 fs.write_inode(nino, &ib);
                                 if let Some((parent, noff, nlen)) = fs.lookup_parent(path) {
                                     fs.dir_add(parent, &path[noff..noff+nlen], nino);
@@ -768,185 +766,36 @@ pub extern "C" fn _start() -> ! {
                                 nino
                             }
                         };
-                        fs.write_file(ino, &b.as_slice()[dstart..dstart + dlen])
+                        let w = fs.write_file(ino, &b.as_slice()[dstart..dstart + dlen]);
+                        Some(w as u64)
                     }
-                    None => 0,
-                };
-                rep(w as u64);
+                    None => Some(0),
+                }
             }
-            o if o == (-20i32 as u32) => { // READ_INTO (stateless): path@[0..]; file decoded into buffer; reply=size.
-                let got = match e::fs_server_buf(buflen) {
-                    Some(mut b) => {
+            x if x == e::fs::SOP_STAT => {
+                match buf {
+                    Some(b) => {
                         let mut pbuf = [0u8; 256];
                         let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                         pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
                         match fs.lookup(&pbuf[..pl]) {
                             Some(ino) => {
-                                if !fs.read_inode(ino, &mut ibuf) || fs.ino_is_dir(&ibuf) {
-                                    0
-                                } else {
-                                    let mut copy = [0u8; INO_SIZE];
-                                    copy.copy_from_slice(&ibuf);
-                                    let cap = core::cmp::min(buflen, fs.ino_size(&copy));
-                                    fs.read_file(&copy, b.as_mut_slice(), cap)
+                                if !fs.read_inode(ino, &mut ibuf) { Some(0) } else {
+                                    let isdir = fs.ino_is_dir(&ibuf);
+                                    let sz = fs.ino_size(&ibuf) as u64;
+                                    Some((if isdir {1u64<<63} else {0}) | (sz & 0x7fff_ffff_ffff))
                                 }
                             }
-                            None => 0,
+                            None => Some(0),
                         }
                     }
-                    None => 0,
-                };
-                rep(got as u64);
-            }
-            o if o == (-3i32 as u32) => { // mount
-                let nm = b"minix";
-                for (i, &b) in nm.iter().enumerate() { { let __p = page(); __p[i] = b; } }
-                { let __p = page(); let __l = nm.len(); __p[__l] = 0; }
-                rep(1);
-            }
-            o if o == (-10i32 as u32) => { // PATH_OPEN
-                let path = read_path();
-                match fs.lookup(path) {
-                    Some(ino) => {
-                        if !fs.read_inode(ino, &mut ibuf) { rep(0); continue; }
-                        let isdir = fs.ino_is_dir(&ibuf);
-                        if isdir { rep(1u64 << 63); }
-                        else {
-                            // Report the TRUE inode size (the dataspace READ_INTO path
-                            // re-reads into the client buffer independently), so files
-                            // larger than the legacy 64 KiB chunk cache are not truncated.
-                            let sz = fs.ino_size(&ibuf) as u64;
-                            let cap = whole.len();
-                            let n = fs.read_file(&ibuf, &mut whole[..], cap);
-                            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-                            unsafe { CACHE_LEN = n; CACHE_VALID = 1; }
-                            rep((sz << 16) | 1);
-                        }
-                    }
-                    None => rep(0),
+                    None => Some(0),
                 }
             }
-            o if o == (-11i32 as u32) => { // READ_CHUNK (P_CHUNK is a BYTE offset, protocol v2)
-                let off = e::rd_u32(page(), P_CHUNK) as usize;
-                // SAFETY: single-threaded no_std static or kernel-mapped memory access.
-                let n = unsafe { if CACHE_VALID != 0 { CACHE_LEN } else { 0 } };
-                if off >= n { rep(0); continue; }
-                // Return up to the rest of the page (issue #5): was 512 B/call.
-                let cnt = core::cmp::min(4096 - P_DATA, n - off);
-                {
-                    let __p = page();
-                    for k in 0..cnt { __p[P_DATA + k] = whole[off + k]; }
-                }
-                rep(cnt as u64);
-            }
-            o if o == (-17i32 as u32) => { // STAT
-                let path = read_path();
-                match fs.lookup(path) {
-                    Some(ino) => {
-                        if !fs.read_inode(ino, &mut ibuf) { rep(0); continue; }
-                        let isdir = fs.ino_is_dir(&ibuf);
-                        let sz = fs.ino_size(&ibuf) as u64;
-                        for k in 0..8 { { let __p = page(); __p[k] = ((sz >> (8*k)) & 0xff) as u8; } }
-                        { let __p = page(); __p[8] = if isdir {1} else {2}; }
-                        rep((1u64 << 63) | (sz & 0x7fff_ffff_ffff));
-                    }
-                    None => rep(0),
-                }
-            }
-            o if o == (-12i32 as u32) => { // OPEN (create if flags bit0, trunc bit1) -> (len<<16)|tok(ino)
-                let path = read_path();
-                let flags = e::rd_u32(page(), P_FLAGS) as u64;
-                let ino = match fs.lookup(path) {
-                    Some(ino) => {
-                        if flags & 2 != 0 { let _ = fs.write_file(ino, &[]); }
-                        ino
-                    }
-                    None => {
-                        if flags & 1 == 0 { rep(0); continue; }
-                        // create: allocate inode, zero it, insert dir entry
-                        let nino = fs.alloc_inode();
-                        if nino == 0 { rep(0); continue; }
-                        let mut ib = [0u8; INO_SIZE];
-                        wr16(&mut ib, 0, 0o100644); wr32(&mut ib, 4, 0);
-                        ib[13] = 1; // nlinks
-                        ib[14..14+18].copy_from_slice(&[0u8;18]);
-                        fs.write_inode(nino, &ib);
-                        if let Some((parent, noff, nlen)) = fs.lookup_parent(path) {
-                            let name = &path[noff..noff+nlen];
-                            fs.dir_add(parent, name, nino);
-                        }
-                        nino
-                    }
-                };
-                let mut ib = [0u8; INO_SIZE]; fs.read_inode(ino, &mut ib);
-                let sz = fs.ino_size(&ib) as u64;
-                rep((sz << 16) | (ino as u64 & 0xffff));
-            }
-            o if o == (-13i32 as u32) => { // WRITE_CHUNK: tok@1280(ino), chunk@1288, data@1536, 512B
-                let ino = e::rd_u32(page(), P_TOKEN) as usize;
-                let chunk = e::rd_u32(page(), P_CHUNK) as usize;
-                // Snapshot the 512 B payload out of the DMA window BEFORE read_file
-                // (which bulk-DMAs into the page and would overwrite P_WDATA).
-                let mut wdata = [0u8; 512];
-                { let p = page(); for k in 0..512 { wdata[k] = p[P_WDATA + k]; } }
-                if ino == 0 { rep(0); continue; }
-                // load existing file, splice chunk, rewrite (simple whole-file model)
-                let cur = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
-                let mut ib = [0u8; INO_SIZE]; fs.read_inode(ino, &mut ib);
-                let ccap = cur.len();
-                let curlen = fs.read_file(&ib, &mut cur[..], ccap);
-                let off = chunk * 512;
-                if off + 512 > cur.len() { rep(0); continue; }
-                for k in 0..512 { cur[off+k] = wdata[k]; }
-                let newlen = core::cmp::max(curlen, off + 512);
-                let w = fs.write_file(ino, &cur[..newlen]);
-                rep(if w >= newlen { 512 } else { 0 });
-            }
-            o if o == (-14i32 as u32) => { // MKDIR
-                let path = read_path();
-                if fs.lookup(path).is_some() { rep(1); continue; } // exists
-                let nino = fs.alloc_inode();
-                if nino == 0 { rep(0); continue; }
-                let mut ib = [0u8; INO_SIZE];
-                wr16(&mut ib, 0, 0o040755); wr32(&mut ib, 4, (2*DIR_ENTRY) as u32);
-                wr16(&mut ib, 0+26, 2); // nlinks at offset 22? recompute below
-                // nlinks u8 at offset 22? layout: mode0 uid2 size4 mtime8 gid12 nlinks13
-                ib[13] = 2;
-                fs.write_inode(nino, &ib);
-                // dir body: . and ..
-                let mut body = [0u8; 2*DIR_ENTRY];
-                wr16(&mut body, 0, nino as u16); body[2] = b'.';
-                let parent = fs.lookup_parent(path).map(|(p,_,_)| p).unwrap_or(1);
-                wr16(&mut body, DIR_ENTRY, parent as u16); body[DIR_ENTRY+2]=b'.'; body[DIR_ENTRY+3]=b'.';
-                fs.write_file(nino, &body);
-                if let Some((p, noff, nlen)) = fs.lookup_parent(path) {
-                    fs.dir_add(p, &path[noff..noff+nlen], nino);
-                    fs.bump_nlinks(p, 1); // the child's '..' adds a link to parent
-                }
-                rep(1);
-            }
-            o if o == (-16i32 as u32) => { // UNLINK
-                let path = read_path();
-                if let Some((parent, noff, nlen)) = fs.lookup_parent(path) {
-                    // Resolve the child before removing the dir entry.
-                    let child = fs.lookup(path);
-                    let ok = fs.dir_remove(parent, &path[noff..noff+nlen]);
-                    if ok {
-                        if let Some(c) = child {
-                            let mut cb = [0u8; INO_SIZE];
-                            let is_dir = fs.read_inode(c, &mut cb) && fs.ino_is_dir(&cb);
-                            fs.unlink_inode(c);
-                            if is_dir { fs.bump_nlinks(parent, -1); } // drop the child's '..'
-                        }
-                    }
-                        rep(if ok {1} else {0});
-                } else { rep(0); }
-            }
-            _ => { rep(0); }
+            x if x == e::fs::SOP_OPEN_READ => Some(1),
+            _ => Some(0),
         }
-        let _ = &fs;
-    }
-    e::exit(0);
+    })
 }
 
 static mut WHOLE: [u8; 65536] = [0u8; 65536];

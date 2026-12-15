@@ -17,15 +17,18 @@ const WB: &[u8] = include_bytes!("fsconc_worker.elf");
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(0x6351); // FSCONC_UP
-    let req = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0x6352);e::exit(1)}};
-    let rep = match e::find_endpoint_nth(manifest::endpoint::REP){Some(x)=>x,None=>{e::log(0x6353);e::exit(1)}};
+    let open_ep = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0x6352);e::exit(1)}};
+    // Capture the OPEN endpoint's CAP SLOT now, before we open our own session
+    // (opening adds a reply + session endpoint to our table, which would shift
+    // find_cap_nth(CAP_ENDPOINT, 0)).
+    let open_slot = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REQ);
 
     // Sanity: the fs must be alive (a single read must succeed) before we race.
     {
         let mut ctl = match e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0).unwrap_or(0), 4096) {
             Some(p)=>p, None=>{e::log(0x6354);e::exit(1)}
         };
-        match e::fs_read_all(req, rep, &mut ctl, b"/small.txt") {
+        match e::FsSession::open(open_ep).and_then(|sess| sess.read_all(b"/small.txt")) {
             Some(_) => e::log(0x6356),
             None => { e::log(0x6355); e::exit(1); }
         }
@@ -38,14 +41,12 @@ pub extern "C" fn _start() -> ! {
     let b = e::spawn(WB);
     if let Some(a) = a {
         // req SEND, rep RECV, ctl SharedPage.
-        if let Some(reqslot) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REQ) { let _ = e::cap_copy(reqslot, a, e::CAP_SEND | e::CAP_GRANT); }
-        if let Some(repslot) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REP) { let _ = e::cap_copy(repslot, a, e::CAP_RECV | e::CAP_GRANT); }
+        if let Some(es) = open_slot { let _ = e::cap_copy(es, a, e::CAP_SEND | e::CAP_GRANT); }
         if let Some(pslot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(pslot, a, e::CAP_READ | e::CAP_WRITE); }
         ca = e::wait(a) as i64;
     }
     if let Some(b) = b {
-        if let Some(reqslot) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REQ) { let _ = e::cap_copy(reqslot, b, e::CAP_SEND | e::CAP_GRANT); }
-        if let Some(repslot) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REP) { let _ = e::cap_copy(repslot, b, e::CAP_RECV | e::CAP_GRANT); }
+        if let Some(es) = open_slot { let _ = e::cap_copy(es, b, e::CAP_SEND | e::CAP_GRANT); }
         if let Some(pslot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(pslot, b, e::CAP_READ | e::CAP_WRITE); }
         cb = e::wait(b) as i64;
     }

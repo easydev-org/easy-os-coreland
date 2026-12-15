@@ -42,25 +42,18 @@ fn main_() -> ! {
     let net_req = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::TCP_REQ_SEND)) { Some(x)=>x, None=>{e::log(0x7102);e::exit(1)} };
     let net_rep = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::TCP_REP_RECV)) { Some(x)=>x, None=>{e::log(0x7103);e::exit(1)} };
 
-    // fs control page: init grants it as our SharedPage#0.
-    let fs_page_slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s)=>s, None=>{e::log(0x7104);e::exit(1)} };
-    let mut fs_ctl = match e::SharedPage::map(fs_page_slot, 4096) { Some(p)=>p, None=>{e::log(0x7105);e::exit(1)} };
-    // fs endpoints are ENDPOINT caps #2 and #3 (granted after net). Use positional
-    // discovery, not cap_find(50): the objid is opaque and cap_find matches internal
-    // object ids, not the endpoint the minixfs listens on.
-    let fs_req = e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::FS_REQ_SEND));
-    let fs_rep = e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::FS_REP_RECV));
-    let (fs_req, fs_rep) = match (fs_req, fs_rep) {
-        (Some(a), Some(b)) => (a, b),
-        _ => { e::log(0x7106); e::exit(1) }
+    // Open a per-client fs SESSION on the fs server's OPEN endpoint (FETCH: nth 2).
+    let fs_open = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::FS_OPEN_SEND)) {
+        Some(a) => a, None => { e::log(0x7106); e::exit(1) }
     };
-    e::log(0x7107 | ((((fs_req&0xff) as u64))<<16) | ((((fs_rep&0xff) as u64))<<24));
+    let fs_sess = match e::FsSession::open(fs_open) { Some(s)=>s, None=>{e::log(0x7106); e::exit(1) } };
+    e::log(0x7107 | (((fs_open&0xff) as u64))<<16);
     e::log(0x7108 | ((((net_req&0xff) as u64))<<16) | ((((net_rep&0xff) as u64))<<24));
 
     // ---- connect ----
     // ---- read target config "/fetch.cfg" (format: "IP:PORT"; optional 2nd line Host) ----
     let mut cfgbuf = [0u8; 256];
-    let cfg = match e::fs_read_all(fs_req, fs_rep, &mut fs_ctl, CFG) {
+    let cfg = match fs_sess.read_all(CFG) {
         Some((b, n)) => { let n = core::cmp::min(n, cfgbuf.len()); cfgbuf[..n].copy_from_slice(&b.as_slice()[..n]); n }
         None => { e::log(0x7114); e::exit(1); }
     };
@@ -149,7 +142,7 @@ fn main_() -> ! {
     // ---- persist the BODY to disk in ONE dataspace transfer ----
     // SAFETY: DLBUF/DLEN set above; immutable borrow for the write.
     let data = unsafe { e::slice_at(core::ptr::addr_of!(DLBUF) as usize + body_off, body_len) };
-    if e::fs_write_all(fs_req, fs_rep, &mut fs_ctl, DEST, data) {
+    if fs_sess.write_all(DEST, data) {
         e::log(0x7130); // saved
     } else {
         e::log(0x7131); e::exit(1);

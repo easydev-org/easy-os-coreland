@@ -29,9 +29,9 @@ opt-level = 2
 [workspace.dependencies]
 # All shared crates are pinned by git so the workspace builds from any checkout
 # (no requirement that sibling repos be checked out at particular relative paths).
-libeasyrt = { git = "https://github.com/easydev-org/easy-os-libeasyrt.git", rev = "3306d95540403600ff79a2ded4aa462e81d41d3c" }
+libeasyrt = { git = "https://github.com/easydev-org/easy-os-libeasyrt.git", rev = "c48292ba6aa45106b847da69f3ee9596d33a97c8" }
 stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", rev = "d2249245d92d3c2a955a2e47a69d872f5258acec" }
-manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "5ed2382cd1c1f99c3ff9fe5e3367d025bfff94e5" }
-wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "5ed2382cd1c1f99c3ff9fe5e3367d025bfff94e5" }
+manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "91247584a8c75a014a94582c7df4fd174c74905b" }
+wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "91247584a8c75a014a94582c7df4fd174c74905b" }
 smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
 miniz_oxide = { git = "https://github.com/Frommi/miniz_oxide.git", tag = "0.8.9", default-features = false, package = "miniz_oxide" }

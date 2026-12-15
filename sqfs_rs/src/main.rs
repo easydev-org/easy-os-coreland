@@ -495,187 +495,103 @@ fn read_path() -> &'static [u8] {
     e::slice_at(p.as_ptr() as usize + P_PATH, n)
 }
 
-/// Reply to the exact caller of the current request: prefer the seL4 one-shot
-/// reply capability (Call/Reply), falling back to the reply endpoint for any
-/// legacy plain-send client. Concurrent Callers are thus demultiplexed correctly.
-#[inline]
-fn rep(word: u64) {
-    if !e::reply(word) { e::send(rep_ep(), word); }
-}
-
+// ---- per-client SESSION server (Genode File_system session) ----------------
+// sqfs is READ-ONLY: reads are whole-file (path in the client's own buffer) so no
+// per-session open-file handle is needed, but each client still gets its OWN
+// endpoint + buffer — sessions are isolated and can be closed independently.
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
     {
         use core::sync::atomic::Ordering;
         REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-        REP_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
         DRV_REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
         DRV_REP_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
     }
+    // The block driver DMAs into a shared page we own (SharedPage#0). This is the
+    // DISK I/O buffer (read_bytes), independent of client sessions.
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
     // SAFETY: single-task static, written once at startup.
     unsafe { PG = page_va; }
-
     let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
     e::log(PARSED);
 
-    // PATH_OPEN resolves the path and caches the inode; READ_CHUNK streams blocks
-    // on demand (issue #8). During READ_CHUNK the page's P_PATH is overwritten by
-    // bulk DMA, so we decode into WHOLE scratch and copy to the page afterwards.
-    // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
-    let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
-
-    loop {
-        // STATELESS protocol (Phase 3): a request carries [op, buflen] words plus
-        // the caller's OWN shared buffer capability. The path lives inside that
-        // buffer, so no client shares state with another. Reply via the one-shot
-        // reply capability (e::reply) so concurrent Callers are demultiplexed.
-        // Single packed word (op<<32 | buflen) + the caller cap, exactly like the
-        // proven call_cap/call1v transport (multi-word callv mis-routed replies).
-        let word = e::recv(req_ep());
-        let req = (word >> 32) as u32;
-        let buflen = (word & 0xffff_ffff) as usize;
-        if req == (-1i32 as u32) { break; }
-        if req == (-3i32 as u32) {
-            let nm = b"squashfs";
-            let p = page();
-            for (i, &b) in nm.iter().enumerate() { p[i] = b; }
-            p[nm.len()] = 0;
-            rep(1);
-            continue;
-        }
-
-        if req == (-21i32 as u32) { // OP_SIZE entry buflen
-            let size = match e::fs_server_buf(buflen) {
-                Some(b) => {
-                    let mut pbuf = [0u8; 256];
-                    let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
-                    pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                    match fs.lookup(&pbuf[..pl]) {
-                        Some((iref, _t)) => {
+    // Serve per-client sessions on the fs OPEN endpoint (FS_REQ is now the OPEN ep).
+    e::serve_session(req_ep(), |_idx, _sess, op, arg, buf| { e::log(0x7041 | ((arg as u64 & 0xffff)<<16)); e::log(0x7042 | ((buf.as_ref().map(|b|b.len()).unwrap_or(0) as u64 & 0xffff)<<16));
+        let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
+        match op {
+            // SOP_SIZE: path in buf[0..]; reply file size (0 if none/not a file).
+            x if x == e::fs::SOP_SIZE => {
+                let mut pbuf = [0u8; 256];
+                match buf {
+                    Some(b) => {
+                        let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
+                        pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
+                        match fs.lookup(&pbuf[..pl]) {
+                            Some((iref, _t)) => {
+                                if fs.inode(iref, &mut ibuf[..]).is_some() {
+                                    let ty = rd16(&ibuf[..], 0);
+                                    if ty == 2 || ty == 9 { Some(fs.file_size(&ibuf[..]) as u64) } else { Some(0) }
+                                } else { Some(0) }
+                            }
+                            None => Some(0),
+                        }
+                    }
+                    None => Some(0),
+                }
+            }
+            // SOP_READ: path @buf[0..]; decode the WHOLE file into buf[SESS_HDR..];
+            // reply bytes decoded. Client then uses [SESS_HDR..SESS_HDR+n].
+            x if x == e::fs::SOP_READ => {
+                let _ = arg;
+                let got = match buf {
+                    Some(mut b) => {
+                        let mut pbuf = [0u8; 256];
+                        let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
+                        pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
+                        let mut ok = false;
+                        if let Some((iref, _t)) = fs.lookup(&pbuf[..pl]) {
                             if fs.inode(iref, &mut ibuf[..]).is_some() {
                                 let ty = rd16(&ibuf[..], 0);
-                                if ty == 2 || ty == 9 { fs.file_size(&ibuf[..]) as usize } else { 0 }
-                            } else { 0 }
+                                if ty == 2 || ty == 9 { ok = true; }
+                            }
                         }
-                        None => 0,
-                    }
-                }
-                None => 0,
-            };
-            rep(size as u64);
-            continue;
-        }
-
-        // Dataspace read (stateless): path in buffer[0..]; decode the WHOLE file
-        // straight into that buffer; reply = bytes.
-        if req == (-20i32 as u32) { // READ_INTO entry
-            let got = match e::fs_server_buf(buflen) {
-                Some(mut buf) => {
-                    let mut pbuf = [0u8; 256];
-                    let pl = e::rd_cstr(buf.as_slice(), 0).len().min(255);
-                    pbuf[..pl].copy_from_slice(&e::rd_cstr(buf.as_slice(), 0)[..pl]);
-                    let mut ok = false;
-                    if let Some((iref, _t)) = fs.lookup(&pbuf[..pl]) {
-                        if fs.inode(iref, &mut ibuf[..]).is_some() {
-                            let ty = rd16(&ibuf[..], 0);
-                            if ty == 2 || ty == 9 { ok = true; }
+                        if !ok { 0 } else {
+                            let ino = ibuf.clone();
+                            let hdr = e::fs::SESS_HDR;
+                            let dst = &mut b.as_mut_slice()[hdr..];
+                            match fs.read_file(&ino[..], dst) { Some(n) => n, None => 0 }
                         }
                     }
-                    if !ok { 0 } else {
-                        let ino = ibuf.clone();
-                        match fs.read_file(&ino[..], buf.as_mut_slice()) {
-                            Some(n) => n,
-                            None => 0,
+                    None => 0,
+                };
+                Some(got as u64)
+            }
+            // SOP_STAT: path @buf[0..]; reply (isdir<<63)|size.
+            x if x == e::fs::SOP_STAT => {
+                match buf {
+                    Some(b) => {
+                        let mut pbuf = [0u8; 256];
+                        let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
+                        pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
+                        match fs.lookup(&pbuf[..pl]) {
+                            Some((iref, _t)) => {
+                                if fs.inode(iref, &mut ibuf[..]).is_none() { Some(0) } else {
+                                    let isdir = rd16(&ibuf[..], 0) == 1 || rd16(&ibuf[..], 0) == 8;
+                                    let sz = fs.file_size(&ibuf[..]);
+                                    Some((if isdir {1u64<<63} else {0}) | (sz & 0x7fff_ffff_ffff))
+                                }
+                            }
+                            None => Some(0),
                         }
                     }
+                    None => Some(0),
                 }
-                None => 0,
-            };
-            rep(got as u64);
-            continue;
-        }
-        if req == (-10i32 as u32) {
-            // Snapshot the path into a local buffer: lookup() -> read_bytes()/
-            // meta_block() DMA into the shared page and would otherwise overwrite
-            // the path slice (which points into that page at P_PATH).
-            let mut pbuf = [0u8; 256];
-            let pl = read_path().len().min(255);
-            pbuf[..pl].copy_from_slice(&read_path()[..pl]);
-            let lk = fs.lookup(&pbuf[..pl]);
-            match lk {
-                Some((iref, _t)) => {
-                    if fs.inode(iref, &mut ibuf[..]).is_none() { rep(0); continue; }
-                    let itype = rd16(&ibuf[..], 0);
-                    let isdir = itype == 1 || itype == 8;
-                    if isdir { rep(1u64 << 63); continue; }
-                    let fsz = fs.file_size(&ibuf[..]);
-                    // Streaming (issue #8): cache the opened file's INODE (256 B) and
-                    // its size, not the whole decoded file. READ_CHUNK decodes blocks
-                    // on demand. This removes the 64 KiB file-size ceiling.
-                    // SAFETY: single-task statics written here, read in READ_CHUNK.
-                    unsafe {
-                        CUR_INODE.copy_from_slice(&ibuf[..]);
-                        CUR_LEN = fsz as usize;
-                    }
-                    rep((fsz << 16) | 1);
-                }
-                None => rep(0),
             }
-            continue;
+            // Opens aren't needed for whole-file reads; accept as a no-op success.
+            x if x == e::fs::SOP_OPEN_READ => Some(1),
+            _ => Some(0),
         }
-        if req == (-11i32 as u32) {
-            let off = rd64_at(P_CHUNK) as usize; // BYTE offset (protocol v2)
-            // Serve from the cached file (PATH_OPEN decoded it). There is exactly one
-            // fs client at a time, so the last PATH_OPEN is the file being read. We
-            // must NOT read the path from the page here: bulk reads during decode
-            // overwrite P_PATH with disk data.
-            // SAFETY: single-task statics CUR_LEN/CUR_INODE read here.
-            let n = unsafe { CUR_LEN };
-            if n == 0 || off >= n { rep(0); continue; }
-            // Return up to the rest of the page data region per call (issue #5),
-            // decoded on demand from the inode (issue #8: no whole-file buffer).
-            let cnt = core::cmp::min(4096 - P_DATA, n - off);
-            // SAFETY: single-task inode static; read_range only reads it.
-            let inode = core::ptr::addr_of!(CUR_INODE);
-            let inode_slice = unsafe { core::slice::from_raw_parts(inode as *const u8, INODE_MAX) };
-            // Decode into the WHOLE scratch buffer, NOT the shared page: read_bytes'
-            // bulk DMA writes into page[0..], so assembling output in the page would
-            // race with the very reads that produce it. WHOLE (64 KiB) is scratch now.
-            // SAFETY: single-task static scratch.
-            let scratch = unsafe { &mut *core::ptr::addr_of_mut!(WHOLE) };
-            let got = match fs.read_range(inode_slice, off, &mut scratch[..cnt]) {
-                Some(g) => g,
-                None => { rep(0); continue; }
-            };
-            {
-                let pgp = page();
-                for k in 0..got { pgp[P_DATA + k] = scratch[k]; }
-            }
-            rep(got as u64);
-            continue;
-        }
-        if req == (-17i32 as u32) {
-            let path = read_path();
-            let lk = fs.lookup(path);
-            match lk {
-                Some((iref, _t)) => {
-                    if fs.inode(iref, &mut ibuf[..]).is_none() { rep(0); continue; }
-                    let itype = rd16(&ibuf[..], 0);
-                    let isdir = itype == 1 || itype == 8;
-                    let sz = fs.file_size(&ibuf[..]);
-                    let p = page();
-                    for k in 0..8 { p[k] = ((sz >> (8*k)) & 0xff) as u8; }
-                    p[8] = if isdir { 1 } else { 2 };
-                    rep((1u64 << 63) | (sz & 0x7fff_ffff_ffff));
-                }
-                None => rep(0),
-            }
-            continue;
-        }
-        rep(0);
-    }
-    e::exit(0);
+    })
 }

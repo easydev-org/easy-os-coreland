@@ -27,12 +27,12 @@ pub extern "C" fn _start() -> ! {
     // The parent grants our fs endpoints right after spawn(); spin briefly until
     // the caps appear (avoids the spawn-before-grant race).
     let mut tries = 0u64;
-    let req = loop {
+    let open_ep = loop {
         if let Some(x) = e::find_endpoint_nth(manifest::endpoint::REQ) { break x; }
         e::yield_now(); tries += 1;
         if tries > 5_000_000 { e::log(0x6363); e::exit(1); }
     };
-    let rep = match e::find_endpoint_nth(manifest::endpoint::REP){Some(x)=>x,None=>{e::log(0x6364);e::exit(1)}};
+    let sess = match e::FsSession::open(open_ep) { Some(s)=>s, None=>{e::log(0x6364);e::exit(1)} };
     let mut ctl = match e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0).unwrap_or(0), 4096) {
         Some(p)=>p, None=>{e::log(0x6365);e::exit(1)}
     };
@@ -42,10 +42,10 @@ pub extern "C" fn _start() -> ! {
     while r < 20 {
         let mut i = 0usize;
         while i < N {
-            match e::fs_read_all(req, rep, &mut ctl, FILES[i]) {
+            match sess.read_all(FILES[i]) {
                 Some((b1, l1)) => {
                     let h1 = fnv(&b1.as_slice()[..l1]);
-                    match e::fs_read_all(req, rep, &mut ctl, FILES[i]) {
+                    match sess.read_all(FILES[i]) {
                         Some((b2, l2)) => {
                             let h2 = fnv(&b2.as_slice()[..l2]);
                             if l1 == l2 && h1 == h2 { ok += 1; } else { bad += 1; }

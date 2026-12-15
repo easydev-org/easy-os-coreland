@@ -26,8 +26,7 @@
 use libeasyrt as e;
 
 // fs endpoints discovered by capability order (no numeric ids): EP#0=req, EP#1=rep.
-#[inline] fn fs_req() -> u64 { e::find_endpoint_nth(manifest::endpoint::REQ).unwrap_or(u64::MAX) }
-#[inline] fn fs_rep() -> u64 { e::find_endpoint_nth(manifest::endpoint::REP).unwrap_or(u64::MAX) }
+#[inline] fn fs_open() -> u64 { e::find_endpoint_nth(manifest::endpoint::REQ).unwrap_or(u64::MAX) }
 
 // easyfs page layout (match easyfs_rs)
 const FS_P_PATH: usize = 1024;
@@ -160,7 +159,9 @@ pub extern "C" fn _start() -> ! {
 fn load(fsp: &mut e::SharedPage, path: &[u8]) -> Option<&'static [u8]> {
     // Dataspace model: fs decodes the whole file straight into a shared buffer we
     // pass it (one IPC for control, one for the data) — no per-chunk loop.
-    let (buf, len) = e::fs_read_all(fs_req(), fs_rep(), fsp, path)?;
+    let _ = fsp;
+    let sess = e::FsSession::open(fs_open())?;
+    let (buf, len) = sess.read_all(path)?;
     let base = buf.base();
     core::mem::forget(buf);
     Some(e::slice_at(base, len))

@@ -27,17 +27,15 @@ fn lg(msg: u64, data: u64) { e::log(0x6300 | (msg & 0xff) | ((data & 0xffff) << 
 
 fn server_main() -> ! {
     e::log(0x6301);
-    let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s)=>s, None=>{e::log(0x6302);e::exit(1)} };
-    let mut ctl = match e::SharedPage::map(slot, 4096) { Some(p)=>p, None=>{e::log(0x6303);e::exit(1)} };
-    let fs_req = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
-    let fs_rep = match e::find_endpoint_nth(manifest::endpoint::REP){Some(x)=>x,None=>{e::log(0xEA02);e::exit(1)}};
+    let fs_open = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
+    let sess = match e::FsSession::open(fs_open) { Some(s)=>s, None=>{e::log(0xEA02);e::exit(1)} };
 
     // ---- Phase A: read the pre-populated files ----
     let files: [&[u8]; 5] = [b"/small", b"/frag", b"/direct7k", b"/multi", b"/big"];
     let mut i = 0u64;
     while i < files.len() as u64 {
         lg(0x10 + i, 0);
-        match e::fs_read_all(fs_req, fs_rep, &mut ctl, files[i as usize]) {
+        match sess.read_all(files[i as usize]) {
             Some((buf, len)) => {
                 let h = fnv(&buf.as_slice()[..len]);
                 lg(0x20 + 2*i, (len & 0xffff) as u64);
@@ -58,7 +56,7 @@ fn server_main() -> ! {
     { let s = wbuf.as_mut_slice(); for k in 0..WN { s[k] = (k*7+3) as u8; } }
     let wh = fnv(&wbuf.as_slice()[..WN]);
     lg(0x81, 0); // write attempt
-    if e::fs_write_all(fs_req, fs_rep, &mut ctl, b"/wtest", &wbuf.as_slice()[..WN]) {
+    if sess.write_all(b"/wtest", &wbuf.as_slice()[..WN]) {
         lg(0x82, (wh & 0xffff)); // wrote, hash lo16
         lg(0x83, ((wh >> 16) & 0xffff));
     } else {
@@ -66,7 +64,7 @@ fn server_main() -> ! {
         e::exit(1);
     }
     // read back /wtest and compare hash
-    match e::fs_read_all(fs_req, fs_rep, &mut ctl, b"/wtest") {
+    match sess.read_all(b"/wtest") {
         Some((rb, rl)) => {
             let rh = fnv(&rb.as_slice()[..rl]);
             lg(0x85, (rl & 0xffff) as u64);

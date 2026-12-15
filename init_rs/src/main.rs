@@ -98,10 +98,10 @@ static mut VMM_DISK_REGION: isize = -1;
 //   EP#0=fs_req, EP#1=fs_rep, EP#2=ctl.
 use core::sync::atomic::AtomicU64;
 static mut CTL_EP_ID: u64 = 0;
-static FS_REQ_EP: AtomicU64 = AtomicU64::new(0);
-static FS_REP_EP: AtomicU64 = AtomicU64::new(0);
-#[inline] fn fs_req() -> u64 { FS_REQ_EP.load(core::sync::atomic::Ordering::Relaxed) }
-#[inline] fn fs_rep() -> u64 { FS_REP_EP.load(core::sync::atomic::Ordering::Relaxed) }
+static FS_OPEN_EP: AtomicU64 = AtomicU64::new(0);
+#[inline] fn fs_open_ep() -> u64 { FS_OPEN_EP.load(core::sync::atomic::Ordering::Relaxed) }
+// init opens ONE fs session at startup and reuses it to load service images.
+static mut FS_SESSION: Option<e::FsSession> = None;
 
 #[no_mangle]
 #[allow(unsafe_code)]
@@ -110,8 +110,7 @@ pub extern "C" fn _start() -> ! {
     // Resolve fs + ctl endpoints from capability order (no numeric ids).
     {
         use core::sync::atomic::Ordering;
-        FS_REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::INIT_FS_REQ){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
-        FS_REP_EP.store(match e::find_endpoint_nth(manifest::endpoint::INIT_FS_REP){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
+        FS_OPEN_EP.store(match e::find_endpoint_nth(manifest::endpoint::INIT_FS_REQ){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
         unsafe { CTL_EP_ID = match e::find_endpoint_nth(manifest::endpoint::INIT_CTL){Some(x)=>x,None=>0}; }
     } // INIT_RS_UP
 
@@ -496,7 +495,19 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     // SAFETY: single-task static, set once at startup.
     let slot = { let s = unsafe { FS_PAGE_SLOT }; if s < 0 { return None; } s as usize };
     let mut ctl = e::SharedPage::map(slot, 4096)?;
-    let r = e::fs_read_all(fs_req(), fs_rep(), &mut ctl, path);
+    // Lenient: open a session lazily (once) and reuse it.
+    let r = {
+        let sess = unsafe {
+            if FS_SESSION.is_none() {
+                FS_SESSION = e::FsSession::open(fs_open_ep());
+            }
+            (*core::ptr::addr_of!(FS_SESSION)).as_ref()
+        };
+        match sess {
+            Some(sess) => sess.read_all(path),
+            None => None,
+        }
+    };
     let (buf, len) = r?;
     // Keep the buffer alive for the process lifetime (services are spawned from it,
     // and the returned slice aliases it). The buffer's frames stay mapped.
@@ -568,15 +579,11 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
             let fs_slot = unsafe { FS_PAGE_SLOT };
             if fs_slot >= 0 { let _ = e::cap_copy(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE); }
         }
-        I::FS_REQ_SEND => {
+        I::FS_OPEN_SEND => {
+            // Grant the client the fs server's OPEN endpoint (SEND|GRANT) so it can
+            // open a per-client session and pass its own reply-endpoint cap.
             if let Some(se) = e::find_cap_nth(e::CAP_ENDPOINT, 0) {
-                let oid = e::cap_objid(se).unwrap_or(0);
                 let _ = e::cap_copy(se as usize, target, e::CAP_SEND | e::CAP_GRANT);
-            }
-        }
-        I::FS_REP_RECV => {
-            if let Some(re) = e::find_cap_nth(e::CAP_ENDPOINT, 1) {
-                let _ = e::cap_copy(re as usize, target, e::CAP_RECV | e::CAP_GRANT);
             }
         }
         I::GUEST_RAM_REGION => {
