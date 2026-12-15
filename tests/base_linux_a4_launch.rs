@@ -31,14 +31,19 @@ fn main() -> ! {
     let ep = match e::create_endpoint(0x0f) { Some(s) => s, None => { e::log(FAIL | (1 << 16)); e::exit(1) } };
     let _ = e::cap_copy_named(ep, 0, e::CAP_RECV | e::CAP_SEND, b"req");
     let client_fd = match linux::endpoint_peer_fd(ep) { Some(f) => f, None => { e::log(FAIL | (2 << 16)); e::exit(1) } };
+    e::console_write(b"[A4: checkpoint] endpoint ready\n");
 
+    e::console_write(b"[A4: checkpoint] spawning calcserver\n");
     let pid = match linux::spawn_image(CALC_SERVER) { Some(p) => p, None => { e::log(FAIL | (3 << 16)); e::exit(1) } };
+    e::console_write(b"[A4: checkpoint] spawn returned\n");
 
     // add(20,22) = 42
+    e::console_write(b"[A4: checkpoint] sending ADD\n");
     let mut add = 0u64;
     if linux::sendv_fd(client_fd, &[OP_ADD, (20u64 << 16) | 22u64]) {
         add = e::reply_value(linux::recv_fd_word(client_fd).unwrap_or(0));
     }
+    e::console_write(b"[A4: checkpoint] ADD done\n");
     // mul(6,7) = 42
     let mut mul = 0u64;
     if linux::sendv_fd(client_fd, &[OP_MUL, (6u64 << 16) | 7u64]) {
