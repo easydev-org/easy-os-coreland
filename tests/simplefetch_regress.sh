@@ -28,8 +28,8 @@ cp "$S/target/x86_64-unknown-none/release/netstack_rs" "$W/root/bin/netstack"
 cp "$S/target/x86_64-unknown-none/release/simplefetch" "$W/root/bin/fetch"
 for f in "$W/root/bin/"*; do strip -s "$f" 2>/dev/null || true; done
 python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" \
-  "name=net,path=/bin/netstack,need=0,persist=1,role=7" \
-  "name=fetch,path=/bin/fetch,need=0,persist=0,role=9" >/dev/null
+  "name=net,path=/bin/netstack,need=0,persist=1,preset=net" \
+  "name=fetch,path=/bin/fetch,need=0,persist=0,preset=fetch" >/dev/null
 
 # Populate the minix disk with the two binaries + /fetch.cfg (via the real Fs impl).
 python3 - "$S/minixfs_rs/src/main.rs" "$W/pop.rs" <<'PY'

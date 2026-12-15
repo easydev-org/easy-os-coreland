@@ -266,16 +266,19 @@ pub extern "C" fn _start() -> ! {
     const MAXS: usize = manifest::MAX_SERVICES;
     let mut rname = [[0u8; 40]; MAXS];
     let mut rlen = [0usize; MAXS];
-    let mut rrole = [0u32; MAXS];
+    let mut rifaces = [[manifest::Iface { ty: 0, arg: 0 }; manifest::MAX_IFACES]; MAXS];
+    let mut rifn = [0usize; MAXS];
     let mut rtid = [0usize; MAXS];
     let mut nalive = 0usize;
-    // Seed from the first pass: re-parse names/roles to record them.
+    // Seed from the first pass: re-parse names + explicit interfaces to record them.
     let _ = parse(buf, |svc: Service| {
         if nalive >= MAXS { return; }
         let n = core::cmp::min(svc.name.len(), 40);
         for k in 0..n { rname[nalive][k] = svc.name[k]; }
         rlen[nalive] = n;
-        rrole[nalive] = svc.role;
+        let nn = core::cmp::min(svc.ifaces.len(), manifest::MAX_IFACES);
+        for k in 0..nn { if let Some(it) = svc.ifaces.get(k) { rifaces[nalive][k] = it; } }
+        rifn[nalive] = nn;
         rtid[nalive] = if nalive < idx { tids[nalive] } else { 0 };
         nalive += 1;
     });
@@ -305,7 +308,7 @@ pub extern "C" fn _start() -> ! {
             RECONCILE => {
                 if let Some(mb) = e::region_map(manifest_slot) {
                     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                     e::log(0xEF04 | ((nalive as u64) << 16));
                 }
             }
@@ -317,7 +320,7 @@ pub extern "C" fn _start() -> ! {
                     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
                     e::slice_at_mut(mb, l).copy_from_slice(&e::slice_at(cp, l));
                     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                     e::log(0xEF05 | ((nalive as u64) << 16)); // switched
                 }
             }
@@ -326,7 +329,7 @@ pub extern "C" fn _start() -> ! {
                     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
                     e::slice_at_mut(mb, gen1_len).copy_from_slice(&gen1[..gen1_len]);
                     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rrole, &mut rtid, nalive, notif);
+                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                     e::log(0xEF06 | ((nalive as u64) << 16)); // rolled back
                 }
             }
@@ -372,7 +375,8 @@ fn reconcile(
     mbuf: &[u8],
     rname: &mut [[u8; 40]; manifest::MAX_SERVICES],
     rlen: &mut [usize; manifest::MAX_SERVICES],
-    rrole: &mut [u32; manifest::MAX_SERVICES],
+    rifaces: &mut [[manifest::Iface; manifest::MAX_IFACES]; manifest::MAX_SERVICES],
+    rifn: &mut [usize; manifest::MAX_SERVICES],
     rtid: &mut [usize; manifest::MAX_SERVICES],
     mut nalive: usize,
     notif: usize,
@@ -383,7 +387,8 @@ fn reconcile(
     let mut dlen = [0usize; manifest::MAX_SERVICES];
     let mut dpath = [[0u8; 40]; manifest::MAX_SERVICES];  // fs PATHs (location)
     let mut dplen = [0usize; manifest::MAX_SERVICES];
-    let mut drole = [0u32; manifest::MAX_SERVICES];
+    let mut difaces = [[manifest::Iface { ty: 0, arg: 0 }; manifest::MAX_IFACES]; manifest::MAX_SERVICES];
+    let mut difn = [0usize; manifest::MAX_SERVICES];
     let mut dpersist = [false; manifest::MAX_SERVICES];
     let mut dnd = 0usize;
     let _ = parse(mbuf, |svc: Service| {
@@ -391,12 +396,17 @@ fn reconcile(
         let n = core::cmp::min(svc.name.len(), 40);
         for k in 0..n { dna[dnd][k] = svc.name[k]; }
         dlen[dnd] = n;
-        // path (falls back to name for legacy manifests)
+        // path (falls back to name)
         let p = if svc.path.is_empty() { svc.name } else { svc.path };
         let pl = core::cmp::min(p.len(), 40);
         for k in 0..pl { dpath[dnd][k] = p[k]; }
         dplen[dnd] = pl;
-        drole[dnd] = svc.role;
+        // Snapshot the explicit interface list (the borrowed view dies with parse).
+        let nn = core::cmp::min(svc.ifaces.len(), manifest::MAX_IFACES);
+        for k in 0..nn {
+            if let Some(it) = svc.ifaces.get(k) { difaces[dnd][k] = it; }
+        }
+        difn[dnd] = nn;
         dpersist[dnd] = svc.persist;
         dnd += 1;
     });
@@ -406,7 +416,7 @@ fn reconcile(
     while i < nalive {
         let mut keep = false;
         for d in 0..dnd {
-            if dlen[d] == rlen[i] && dna[d][..dlen[d]] == rname[i][..rlen[i]] && drole[d] == rrole[i] {
+            if dlen[d] == rlen[i] && dna[d][..dlen[d]] == rname[i][..rlen[i]] {
                 keep = true; break;
             }
         }
@@ -414,7 +424,8 @@ fn reconcile(
             let _ = e::task_kill(rtid[i]);
             // compact
             let last = nalive - 1;
-            rname[i] = rname[last]; rlen[i] = rlen[last]; rrole[i] = rrole[last]; rtid[i] = rtid[last];
+            rname[i] = rname[last]; rlen[i] = rlen[last];
+            rifaces[i] = rifaces[last]; rifn[i] = rifn[last]; rtid[i] = rtid[last];
             nalive -= 1;
             continue; // re-check index i (now old last)
         }
@@ -425,7 +436,7 @@ fn reconcile(
     for d in 0..dnd {
         let mut running = false;
         for a in 0..nalive {
-            if rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]] && rrole[a] == drole[d] {
+            if rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]] {
                 running = true; break;
             }
         }
@@ -436,11 +447,12 @@ fn reconcile(
         if let Some(img) = load_from_fs(path) {
             if let Some(t) = e::spawn(img) {
                 let _ = e::set_supervisor(t, notif);
-                // role-based grant needs a Service view; reconstruct minimal grant
-                grant_role(drole[d], t);
+                // Grant exactly the explicit interfaces this service declared.
+                for k in 0..difn[d] { wire_iface(difaces[d][k].ty, difaces[d][k].arg, t); }
                 rname[nalive] = dna[d];
                 rlen[nalive] = dlen[d];
-                rrole[nalive] = drole[d];
+                rifaces[nalive] = difaces[d];
+                rifn[nalive] = difn[d];
                 rtid[nalive] = t;
                 nalive += 1;
             }
@@ -450,11 +462,7 @@ fn reconcile(
     nalive
 }
 
-/// Grant capabilities for a service by role (same layout as grant()).
-fn grant_role(role: u32, target: usize) {
-    // Reconcile path: same wiring as spawn (single source of truth).
-    let _ = wire_role(role, target);
-}
+
 
 
 /// Load a service image from the VFS server by path. Uses the shared page init
@@ -566,26 +574,21 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
     }
 }
 
-/// Wire a well-known ROLE by expanding it to its interface list (compatibility
-/// alias). Returns true if the role had interfaces (caller then skips generic
-/// needs). Order is preserved from `role_ifaces`, so clients that discover caps
-/// by nth-of-kind keep working exactly as before.
-fn wire_role(role: u32, target: usize) -> bool {
-    let ifs = manifest::role_ifaces(role);
-    if ifs.is_empty() {
-        return false;
-    }
-    for it in ifs {
+/// Wire a service's declared interface list into `target` (the seL4-capDL/Genode
+/// model: each service states exactly the interfaces it needs, and init grants
+/// precisely those). Returns true if the service declared any interfaces.
+fn wire_ifaces(ifaces: manifest::Ifaces, target: usize) -> bool {
+    let mut any = false;
+    for it in ifaces {
         wire_iface(it.ty, it.arg, target);
+        any = true;
     }
-    true
+    any
 }
 
 fn grant(svc: Service, target: usize) {
-    use manifest::role;
-    let _ = role::NONE;
-    // Role-driven wiring first (single source of truth).
-    if wire_role(svc.role, target) {
+    // Explicit typed interfaces first (the single source of truth).
+    if wire_ifaces(svc.ifaces, target) {
         return;
     }
     // Generic (role-less) needs.

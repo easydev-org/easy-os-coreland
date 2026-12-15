@@ -33,7 +33,7 @@ PY
 mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
 for s in bootinit_rs sqfs_rs virtio_blk_rs switchctl_rs; do strip -s -o "/tmp/f_$s.elf" "$U/$s.elf" 2>/dev/null || true; done
 strip -s -o /tmp/f_fsver.elf "$U/fsver.elf"
-python3 /root/easy-os-userland/tools/mkmanifest.py /tmp/manifest.bin "name=x,path=/bin/none,need=0,persist=0,role=0" >/dev/null 2>&1 || true
+python3 /root/easy-os-kernel/testprog/mkmanifest.py /tmp/manifest.bin "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true
 python3 /root/easy-os-userland/tools/mkcpio.py /tmp/fsboot.cpio /tmp/f_bootinit_rs.elf:/init /tmp/f_virtio_blk_rs.elf:/bin/blk /tmp/f_sqfs_rs.elf:/bin/sqfs /tmp/f_fsver.elf:/bin/init /tmp/f_switchctl_rs.elf:/bin/switchctl /tmp/manifest.bin:/etc/manifest DIR:/bin DIR:/etc >/dev/null 2>&1
 cp "$W/disk.img" "$K/build/disk.img"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1

@@ -14,8 +14,8 @@ strip -s -o /tmp/netreg/root/bin/netstack "$S/target/x86_64-unknown-none/release
 strip -s -o /tmp/netreg/root/bin/tcpver   "$S/target/x86_64-unknown-none/release/tcpver"
 mksquashfs /tmp/netreg/root /tmp/netreg/disk.img -noappend -comp gzip -b 4096 >/dev/null 2>&1
 python3 /root/easy-os-kernel/testprog/mkmanifest.py /tmp/netreg/manifest.bin \
-  "name=net,path=/bin/netstack,need=0,persist=1,role=7" \
-  "name=tcpver,path=/bin/tcpver,need=0,persist=0,role=8" >/dev/null 2>&1
+  "name=net,path=/bin/netstack,need=0,persist=1,preset=net" \
+  "name=tcpver,path=/bin/tcpver,need=0,persist=0,preset=netclient" >/dev/null 2>&1
 for s in bootinit_rs sqfs_rs virtio_blk_rs init_rs switchctl_rs; do strip -s -o "/tmp/f_$s.elf" "$U/$s.elf"; done
 python3 /root/easy-os-userland/tools/mkcpio.py /tmp/netreg/boot.cpio \
   /tmp/f_bootinit_rs.elf:/init /tmp/f_virtio_blk_rs.elf:/bin/blk /tmp/f_sqfs_rs.elf:/bin/sqfs \

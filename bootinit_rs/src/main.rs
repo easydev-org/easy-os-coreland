@@ -245,7 +245,12 @@ pub extern "C" fn _start() -> ! {
     // resident init via the control protocol (SWITCH then ROLLBACK on ep95). init
     // owns the generation store and applies/rolls back hot — no reboot. This is the
     // NixOS `nixos-rebuild switch` / `--rollback` flow as an external tool.
-    if let Some((mva, _mr, it, gen1_len)) = switch_handle {
+    // The gen-2 "switch" demo is OPT-IN: only run it when the boot image ships
+    // /etc/switch. Running it unconditionally polluted every boot with demo
+    // reconcile traffic (repeated region creation -> region-id exhaustion -> a
+    // stray user #PF in switchctl) even for plain net/fetch boots.
+    let want_switch = load(b"etc/switch").or_else(|| load(b"/etc/switch")).is_some();
+    if let Some((mva, _mr, it, gen1_len)) = switch_handle.filter(|_| want_switch) {
         // gen1_len is the EXACT byte length the manifest was published with (mlen),
         // not a re-derived walk — avoids any over-read past the region.
         // Control page carrying the staged gen-2 manifest.
@@ -257,14 +262,20 @@ pub extern "C" fn _start() -> ! {
                 unsafe { core::ptr::copy_nonoverlapping(mva as *const u8, cva as *mut u8, gen1_len); }
                 let newname = b"/bin/hello";
                 let npad = (newname.len() + 7) & !7usize;
-                let mut rec = [0u8; 64];
+                let mut rec = [0u8; 96];
                 let mut rl = 0usize;
+                // v3 record: [name_len][name pad8][path_len][path pad8][need][flags]
+                // [n_ifaces=0][elf_len=PATH_MARKER]  (explicit empty iface list).
                 w64(&mut rec, 0, newname.len() as u64); rl += 8;
                 for (k, &b) in newname.iter().enumerate() { rec[rl + k] = b; }
                 rl += npad;
-                w64(&mut rec, rl, 1); rl += 8;
-                w64(&mut rec, rl, 0); rl += 8;
-                w64(&mut rec, rl, u64::MAX); rl += 8;
+                w64(&mut rec, rl, newname.len() as u64); rl += 8; // path_len (== name)
+                for (k, &b) in newname.iter().enumerate() { rec[rl + k] = b; }
+                rl += npad;                                        // path pad8
+                w64(&mut rec, rl, 0); rl += 8; // need
+                w64(&mut rec, rl, 0); rl += 8; // flags (task)
+                w64(&mut rec, rl, 0); rl += 8; // n_ifaces = 0
+                w64(&mut rec, rl, u64::MAX); rl += 8; // elf_len = PATH_MARKER
                 let cp = cva as *mut u8;
                 // SAFETY: single-threaded no_std static or kernel-mapped memory access.
                 unsafe {

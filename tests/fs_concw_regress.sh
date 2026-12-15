@@ -66,7 +66,7 @@ fsck.minix -f "$W/disk.img" >/dev/null 2>&1 || { echo "FAIL: base not fsck-clean
 for s in bootinit_rs virtio_blk_rs init_rs switchctl_rs; do strip -s -o "/tmp/cw_$s.elf" "$U/$s.elf"; done
 strip -s -o /tmp/cw_minixfs.elf "$TGT/minixfs_rs"
 strip -s -o /tmp/cw_fsconcwver.elf "$TGT/fsconcwver"
-python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0,role=0" >/dev/null 2>&1 || true
+python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true
 python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/cw_bootinit_rs.elf:/init /tmp/cw_virtio_blk_rs.elf:/bin/blk /tmp/cw_minixfs.elf:/bin/sqfs \
   /tmp/cw_fsconcwver.elf:/bin/init /tmp/cw_switchctl_rs.elf:/bin/switchctl "$W/manifest.bin:/etc/manifest" \

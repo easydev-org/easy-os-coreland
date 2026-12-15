@@ -82,7 +82,7 @@ fsck.minix -f "$W/disk.img" >/dev/null 2>&1 || { echo "FAIL: populated image not
 for s in bootinit_rs virtio_blk_rs init_rs switchctl_rs; do strip -s -o "/tmp/fm_$s.elf" "$U/$s.elf"; done
 strip -s -o /tmp/fm_minixfs.elf "$S/target/x86_64-unknown-none/release/minixfs_rs"
 strip -s -o /tmp/fm_minixver.elf "$S/target/x86_64-unknown-none/release/minixver"
-python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0,role=0" >/dev/null 2>&1 || true
+python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true
 python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/fm_bootinit_rs.elf:/init /tmp/fm_virtio_blk_rs.elf:/bin/blk /tmp/fm_minixfs.elf:/bin/sqfs \
   /tmp/fm_minixver.elf:/bin/init /tmp/fm_switchctl_rs.elf:/bin/switchctl "$W/manifest.bin:/etc/manifest" \

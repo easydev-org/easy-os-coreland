@@ -27,7 +27,7 @@ PY
 mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
 for s in bootinit_rs sqfs_rs virtio_blk_rs switchctl_rs; do strip -s -o "/tmp/fc_$s.elf" "$U/$s.elf"; done
 strip -s -o /tmp/fc_fsconcver.elf "$U/fsconcver.elf"
-python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0,role=0" >/dev/null 2>&1 || true
+python3 /root/easy-os-kernel/testprog/mkmanifest.py "$W/manifest.bin" "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true
 python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/fc_bootinit_rs.elf:/init /tmp/fc_virtio_blk_rs.elf:/bin/blk /tmp/fc_sqfs_rs.elf:/bin/sqfs \
   /tmp/fc_fsconcver.elf:/bin/init /tmp/fc_switchctl_rs.elf:/bin/switchctl "$W/manifest.bin:/etc/manifest" \

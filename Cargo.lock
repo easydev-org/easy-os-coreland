@@ -48,13 +48,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "desklaunch_rs"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
-]
-
-[[package]]
 name = "fsconcver"
 version = "0.1.0"
 dependencies = [
@@ -95,13 +88,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hello_rs"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
-]
-
-[[package]]
 name = "idlver"
 version = "0.1.0"
 dependencies = [
@@ -130,7 +116,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=ca97e561ab0327ed74502f30e0d8c43ad204f620#ca97e561ab0327ed74502f30e0d8c43ad204f620"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=ca4b7320875f0c0491a3fcc1901be96ed4e9360d#ca4b7320875f0c0491a3fcc1901be96ed4e9360d"
 
 [[package]]
 name = "minixfs_rs"
@@ -182,25 +168,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "sqboot"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
-]
-
-[[package]]
 name = "sqfs_rs"
 version = "0.1.0"
 dependencies = [
  "libeasyrt",
  "miniz_oxide",
-]
-
-[[package]]
-name = "sqtest_rs"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
 ]
 
 [[package]]
@@ -228,46 +200,4 @@ name = "virtio_blk_rs"
 version = "0.1.0"
 dependencies = [
  "libeasyrt",
-]
-
-[[package]]
-name = "virtio_gpu_rs"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
-]
-
-[[package]]
-name = "virtio_input_rs"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
-]
-
-[[package]]
-name = "vmm_rs"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
-]
-
-[[package]]
-name = "wayland"
-version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=ca97e561ab0327ed74502f30e0d8c43ad204f620#ca97e561ab0327ed74502f30e0d8c43ad204f620"
-
-[[package]]
-name = "wayland_client_rs"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
- "wayland",
-]
-
-[[package]]
-name = "wayland_compositor_rs"
-version = "0.1.0"
-dependencies = [
- "libeasyrt",
- "wayland",
 ]
