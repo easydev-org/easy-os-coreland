@@ -5,8 +5,7 @@
 #![no_main]
 use easyrt as e;
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     let req = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x71D1); e::exit(1) } };
     e::log(0x71D0); // SRV1_UP
     let _ = e::recv(req);       // bind the caller (so it observes our death)
@@ -15,3 +14,5 @@ pub extern "C" fn _start() -> ! {
     unsafe { core::ptr::write_volatile(core::ptr::null_mut::<u8>(), 0xAA); }
     e::exit(1)
 }
+
+e::easy_entry!(main);

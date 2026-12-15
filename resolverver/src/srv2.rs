@@ -4,8 +4,7 @@
 #![no_main]
 use easyrt as e;
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     let req = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x71F1); e::exit(1) } };
     e::log(0x71F0); // SRV2_UP
     let _ = e::recv(req);
@@ -13,3 +12,5 @@ pub extern "C" fn _start() -> ! {
     e::log(0x71D4); // SRV2_SERVED
     loop { e::sleep(1000); }
 }
+
+e::easy_entry!(main);

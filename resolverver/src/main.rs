@@ -21,8 +21,7 @@ const SRV1: &[u8] = include_bytes!("srv1.elf");
 const SRV2: &[u8] = include_bytes!("srv2.elf");
 const CLI: &[u8] = include_bytes!("cli.elf");
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x71C0); // LAUNCH
     let req_slot = match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x71C1); e::exit(1) }
@@ -31,13 +30,15 @@ pub extern "C" fn _start() -> ! {
         Some(s) => s, None => { e::log(0x71C2); e::exit(1) }
     };
 
-    let mut srv = match e::spawn(SRV1) { Some(t) => t, None => { e::log(0x71C3); e::exit(1) } };
+    let mut srv = match e::spawn_suspended(SRV1) { Some(t) => t, None => { e::log(0x71C3); e::exit(1) } };
     let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
     let _ = e::set_supervisor(srv, notif);
+    let _ = e::start_task(srv);
     e::log(0x71C4 | ((srv as u64 & 0xffff) << 16)); // SRV1 spawned
 
-    let cli = match e::spawn(CLI) { Some(t) => t, None => { e::log(0x71C5); e::exit(1) } };
+    let cli = match e::spawn_suspended(CLI) { Some(t) => t, None => { e::log(0x71C5); e::exit(1) } };
     let _ = e::cap_copy_named(req_slot, cli, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::start_task(cli);
 
     let mut restarts = 0u64;
     loop {
@@ -48,11 +49,12 @@ pub extern "C" fn _start() -> ! {
             restarts += 1;
             e::log(0x71C6 | ((restarts & 0xffff) << 16)); // RESTARTING n
             // Respawn the HEALTHY instance.
-            match e::spawn(SRV2) {
+            match e::spawn_suspended(SRV2) {
                 Some(t) => {
                     srv = t;
                     let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
                     let _ = e::set_supervisor(srv, notif);
+                    let _ = e::start_task(srv);
                     e::log(0x71C7 | ((t as u64 & 0xffff) << 16)); // SRV2 spawned
                 }
                 None => { e::log(0x71C8); }
@@ -70,3 +72,5 @@ pub extern "C" fn _start() -> ! {
         e::exit(1)
     }
 }
+
+e::easy_entry!(main);

@@ -7,8 +7,7 @@
 #![no_main]
 use easyrt as e;
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     let req = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x71E1); e::exit(1) } };
     let rep_slot = match e::create_endpoint(e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x71E2); e::exit(1) }
@@ -39,3 +38,5 @@ pub extern "C" fn _start() -> ! {
         e::exit(1)
     }
 }
+
+e::easy_entry!(main);
