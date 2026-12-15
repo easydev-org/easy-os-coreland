@@ -17,7 +17,7 @@
 #![no_main]
 #![allow(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 
 static mut ARCH_BASE: usize = 0;
 static mut ARCH_LEN: usize = 0;

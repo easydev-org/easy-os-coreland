@@ -20,4 +20,4 @@ name = "livever_clib"
 path = "src/clib.rs"
 
 [dependencies]
-libeasyrt = { workspace = true }
+easyrt = { workspace = true }

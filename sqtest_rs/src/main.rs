@@ -2,11 +2,11 @@
 //! logs a checksum, to prove the reader is byte-correct against `unsquashfs`.
 //! Protocol (same shape as easyfs): PATH_OPEN(-10) path@1024 -> (len<<16)|1;
 //! READ_CHUNK(-11) chunk@1288 -> n bytes at page[512..].
-//! Uses libeasyrt's SharedPage + safe LE codecs (no raw pointers / unsafe).
+//! Uses easyrt's SharedPage + safe LE codecs (no raw pointers / unsafe).
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)] // enforced: no unsafe in this server (entry-point no_mangle excepted)
-use libeasyrt as e;
+use easyrt as e;
 
 const FS_REQ: u64 = 50;
 const FS_REP: u64 = 51;

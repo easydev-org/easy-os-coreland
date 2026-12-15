@@ -7,4 +7,4 @@ name="tcpver"
 path="src/main.rs"
 [dependencies]
 manifest = { workspace = true }
-libeasyrt={workspace=true}
+easyrt={workspace=true}

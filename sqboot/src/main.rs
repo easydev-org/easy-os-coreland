@@ -6,7 +6,7 @@
 #![no_std]
 #![no_main]
 #![allow(unsafe_code)]
-use libeasyrt as e;
+use easyrt as e;
 
 const FS_TABLE: usize = 16;
 const FS_NAME: usize = 48;

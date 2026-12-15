@@ -8,5 +8,5 @@ name = "virtio_gpu_rs"
 path = "src/main.rs"
 
 [dependencies]
-    libeasyrt = { workspace = true }
+    easyrt = { workspace = true }
 

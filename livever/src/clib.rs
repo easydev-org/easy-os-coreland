@@ -3,7 +3,7 @@
 //! Success = CLB_TIMEOUT_OK (0x6392).
 #![no_std]
 #![no_main]
-use libeasyrt as e;
+use easyrt as e;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {

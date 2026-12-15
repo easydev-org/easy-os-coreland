@@ -23,7 +23,7 @@
 #![no_main]
 #![allow(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 
 // fs endpoints discovered by capability order (no numeric ids): EP#0=req, EP#1=rep.
 #[inline] fn fs_open() -> u64 { e::find_endpoint_nth(manifest::endpoint::REQ).unwrap_or(u64::MAX) }

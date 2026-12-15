@@ -11,7 +11,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 use wayland::compositor::Framebuffer;
 use wayland::session::{OutEvent, Session};
 

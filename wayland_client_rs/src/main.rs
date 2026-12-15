@@ -11,7 +11,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 use wayland::client::Connection;
 
 const DONE: u64 = 0xC0DE;

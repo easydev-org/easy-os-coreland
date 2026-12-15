@@ -8,7 +8,7 @@
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
-use libeasyrt as e;
+use easyrt as e;
 
 const WA: &[u8] = include_bytes!("fsconc_worker.elf");
 const WB: &[u8] = include_bytes!("fsconc_worker.elf");

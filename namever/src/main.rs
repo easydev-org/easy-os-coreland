@@ -4,7 +4,7 @@
 #![no_std]
 #![no_main]
 #![allow(unsafe_code)]
-use libeasyrt as e;
+use easyrt as e;
 
 const NS: &[u8] = include_bytes!("ns.elf");
 const PROV: &[u8] = include_bytes!("prov.elf");

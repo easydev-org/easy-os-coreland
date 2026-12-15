@@ -1,10 +1,10 @@
-//! hello_rs — a minimal Rust user program using libeasyrt (safe API only above the
+//! hello_rs — a minimal Rust user program using easyrt (safe API only above the
 //! entry shim). Proves Rust `no_std` user programs build and load on easyos.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)] // enforced: no unsafe in this server (entry-point no_mangle excepted)
 
-use libeasyrt as e;
+use easyrt as e;
 
 /// Entry shim: the kernel jumps here with a normal (SysV) stack. Set up nothing
 /// special; call `main`. Marked `#[no_mangle]` so it is the ELF entry.

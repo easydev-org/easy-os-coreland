@@ -8,4 +8,4 @@ name = "{{name}}"
 path = "src/main.rs"
 
 [dependencies]
-libeasyrt = { workspace = true }
+easyrt = { workspace = true }

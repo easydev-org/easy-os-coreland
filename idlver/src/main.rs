@@ -9,7 +9,7 @@
 #![no_main]
 #![allow(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 
 const SRV: &[u8] = include_bytes!("calcserver.elf");
 const CLI: &[u8] = include_bytes!("calcclient.elf");

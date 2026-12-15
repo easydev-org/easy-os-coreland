@@ -4,7 +4,7 @@
 //! reclaimed, so the table never fills. Serves op 1 = "increment & return".
 #![no_std]
 #![no_main]
-use libeasyrt as e;
+use easyrt as e;
 
 struct Srv {
     ctr: [u64; e::MAX_SESSIONS],

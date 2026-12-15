@@ -3,7 +3,7 @@
 //! the echo, then stops the provider. Success logs RESOLVER_OK.
 #![no_std]
 #![no_main]
-use libeasyrt as e;
+use easyrt as e;
 
 const NS_RESOLVE: u64 = 0x7202;
 const NS_OK: u64 = 1;

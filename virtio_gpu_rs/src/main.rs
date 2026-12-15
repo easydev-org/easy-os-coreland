@@ -19,7 +19,7 @@
 #![no_main]
 #![allow(unsafe_code)] // raw MMIO: a driver is inherently unsafe; documented per-op
 
-use libeasyrt as e;
+use easyrt as e;
 
 // Capability layout granted by the kernel:
 //   DEV_SLOT   = virtio-gpu MMIO Device cap

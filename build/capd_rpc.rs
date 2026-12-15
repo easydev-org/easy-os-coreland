@@ -51,10 +51,10 @@ pub trait Client {
     /// buffer cap is attached as the input capability and its length appended
     /// as the last word; the server maps the SAME pages. Default impl over
     /// rpc_v_caps so it works with any Session-like transport.
-    fn call_buffer(&self, op: u32, words: &[u64], buf: &::libeasyrt::SharedBuffer) -> u64 {
-        let mut inw = [0u64; ::libeasyrt::MSG_WORDS - 1];
+    fn call_buffer(&self, op: u32, words: &[u64], buf: &::easyrt::SharedBuffer) -> u64 {
+        let mut inw = [0u64; ::easyrt::MSG_WORDS - 1];
         let mut n = 0usize;
-        for &w in words.iter().take(::libeasyrt::MSG_WORDS - 2) { inw[n] = w; n += 1; }
+        for &w in words.iter().take(::easyrt::MSG_WORDS - 2) { inw[n] = w; n += 1; }
         inw[n] = buf.len() as u64; n += 1;
         let mut out = [0u64; 1];
         let _ = self.rpc_v_caps(op, &inw[..n], &[buf.cap_slot()], &mut out, &mut []);
@@ -66,14 +66,14 @@ pub trait Client {
     }
     fn getcap(&self, id: u8) -> CapSlot {
         let inw = enc_getcap(id);
-        let mut out = [0u64; ::libeasyrt::MSG_WORDS];
+        let mut out = [0u64; ::easyrt::MSG_WORDS];
         let mut oc = [0usize; 1];
         let _n = self.rpc_v_caps(Op::Getcap.code(), &inw, &[], &mut out, &mut oc);
         if oc[0] != 0 { CapSlot(oc[0] as u64) } else { CapSlot(u64::MAX) }
     }
     fn usecap(&self, c: CapSlot, x: u16) -> u32 {
         let inw = enc_usecap(c, x);
-        let mut out = [0u64; ::libeasyrt::MSG_WORDS];
+        let mut out = [0u64; ::easyrt::MSG_WORDS];
         let in_caps = [c.0 as usize];
         let mut oc = [0usize; 1];
         let _n = self.rpc_v_caps(Op::Usecap.code(), &inw, &in_caps, &mut out, &mut oc);
@@ -94,7 +94,7 @@ pub fn dispatch<S: Server>(srv: &mut S, op: u32, arg: u32) -> Option<u64> {
     match op {
         1 => { let t = split_ping(arg); Some((srv.ping(t.0) as u64)) },
         0 => { srv.stop(); None },
-        _ => Some(::libeasyrt::reply_err(255)),
+        _ => Some(::easyrt::reply_err(255)),
     }
 }
 

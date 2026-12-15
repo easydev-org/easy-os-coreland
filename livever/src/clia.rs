@@ -3,7 +3,7 @@
 //! forever. Success = CLA_PEER_DIED_OK (0x6391).
 #![no_std]
 #![no_main]
-use libeasyrt as e;
+use easyrt as e;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {

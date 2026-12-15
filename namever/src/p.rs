@@ -2,7 +2,7 @@
 //! echo requests on it until stopped. Name lives in word0 bits 16..63.
 #![no_std]
 #![no_main]
-use libeasyrt as e;
+use easyrt as e;
 
 const NS_REGISTER: u64 = 0x7201;
 

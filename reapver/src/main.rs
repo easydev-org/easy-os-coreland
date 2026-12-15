@@ -12,7 +12,7 @@
 #![no_std]
 #![no_main]
 #![allow(unsafe_code)]
-use libeasyrt as e;
+use easyrt as e;
 
 const SRV: &[u8] = include_bytes!("srv.elf");
 const CLI: &[u8] = include_bytes!("cli.elf");

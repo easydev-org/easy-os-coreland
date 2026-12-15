@@ -7,7 +7,7 @@
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
-use libeasyrt as e;
+use easyrt as e;
 
 #[allow(unsafe_code)]
 #[no_mangle]

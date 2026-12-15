@@ -9,7 +9,7 @@
 //! that private endpoint (Genode Session_capability model).
 #![no_std]
 #![no_main]
-use libeasyrt as e;
+use easyrt as e;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {

@@ -17,7 +17,7 @@
 #![no_main]
 #![allow(unsafe_code)] // raw MMIO is inherently unsafe; documented per op.
 
-use libeasyrt as e;
+use easyrt as e;
 use core::sync::atomic::{fence, Ordering};
 
 // Endpoints discovered by cap order (no numeric ids): EP#0=req, EP#1=rep.

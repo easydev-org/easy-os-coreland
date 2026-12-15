@@ -27,7 +27,7 @@
 #![no_main]
 #![allow(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 
 // VMCS field encodings (Intel SDM).
 const GUEST_ES_SEL: u32 = 0x0800;

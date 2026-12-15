@@ -14,7 +14,7 @@
 #![no_std]
 #![no_main]
 #![allow(unsafe_code)]
-use libeasyrt as e;
+use easyrt as e;
 
 // Destination on the minixfs disk (HTTP response body).
 const DEST: &[u8] = b"/download.html";

@@ -12,4 +12,4 @@ path="src/srv.rs"
 name="sessionver_cli"
 path="src/cli.rs"
 [dependencies]
-libeasyrt={workspace=true}
+easyrt={workspace=true}

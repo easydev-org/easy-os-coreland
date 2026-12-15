@@ -9,7 +9,7 @@
 
 extern crate alloc;
 extern crate easyemu_vmm;
-extern crate libeasyrt;
+extern crate easyrt;
 
 use alloc::boxed::Box;
 use easyemu_vmm::dispatch::{self, ExitCtx, Outcome};
@@ -76,7 +76,7 @@ impl ExitCtx for XCtx<'_> {
     fn pio(&mut self, port: u16, size: u8, is_write: bool, val: u64) -> u64 {
         // COM1 (0x3f8): write bytes to the easyos console; reads return 0.
         if port == 0x3f8 && is_write {
-            libeasyrt::console_put(val as u8);
+            easyrt::console_put(val as u8);
             let _ = size;
             return 0;
         }
@@ -96,15 +96,15 @@ fn run(vcpu: &mut EasyosVcpu, region_va: u64, _region_pa: u64) {
         // Run one exit through the mechanism directly so we can log the raw reason.
         let slot2 = vcpu.slot();
         let raw = vcpu.sys_mut().vcpu_run(slot2);
-        if n < 12 { libeasyrt::log(0xDD00u64 | ((raw & 0xffff) << 16)); }
-        if raw == u64::MAX { libeasyrt::console_write(b"[easyemu] vcpu_run u64::MAX\n"); return; }
-        if n == 0 { libeasyrt::log(0xDE01); } // vmm_rs protocol: VM-entry happened (first exit)
+        if n < 12 { easyrt::log(0xDD00u64 | ((raw & 0xffff) << 16)); }
+        if raw == u64::MAX { easyrt::console_write(b"[easyemu] vcpu_run u64::MAX\n"); return; }
+        if n == 0 { easyrt::log(0xDE01); } // vmm_rs protocol: VM-entry happened (first exit)
         let r16 = raw & 0xffff;
-        if r16 == 10 { libeasyrt::log(0xDE0A); }            // guest CPUID exit
-        if r16 == 12 && n < 64 { libeasyrt::log(0xDE02 | (12u64 << 16)); } // HLT exit
+        if r16 == 10 { easyrt::log(0xDE0A); }            // guest CPUID exit
+        if r16 == 12 && n < 64 { easyrt::log(0xDE02 | (12u64 << 16)); } // HLT exit
         let ex = match easyemu_vmm::hv_easyos::from_easyos(vcpu.sys_mut(), slot2, raw) {
             Ok(e) => e,
-            Err(_) => { libeasyrt::console_write(b"[easyemu] from_easyos err\n"); libeasyrt::log(0xEE_0010); return; }
+            Err(_) => { easyrt::console_write(b"[easyemu] from_easyos err\n"); easyrt::log(0xEE_0010); return; }
         };
         // Rebuild the context around a fresh &mut sys for each exit (no borrow held across run_owned).
         let (out, new_tsc) = {
@@ -115,7 +115,7 @@ fn run(vcpu: &mut EasyosVcpu, region_va: u64, _region_pa: u64) {
         tsc = new_tsc;
         n += 1;
         if n <= 30 || n % 5000 == 0 {
-            libeasyrt::log(0xEE00u64 | ((n & 0xffff) << 16));
+            easyrt::log(0xEE00u64 | ((n & 0xffff) << 16));
         }
         match out {
             Outcome::Shutdown | Outcome::Error => break,
@@ -127,32 +127,32 @@ fn run(vcpu: &mut EasyosVcpu, region_va: u64, _region_pa: u64) {
     }
     let _ = n;
     // vmm_rs protocol: report how many exits the dispatch loop handled (>=3 => PASS).
-    libeasyrt::log(0xDE0B | (((n.min(0xffff)) as u64) << 16));
+    easyrt::log(0xDE0B | (((n.min(0xffff)) as u64) << 16));
 }
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    libeasyrt::console_write(b"[easyemu] enter\n");
-    libeasyrt::log(LOG_UP);
+    easyrt::console_write(b"[easyemu] enter\n");
+    easyrt::log(LOG_UP);
 
     let hv = EasyosHv::with_factory(|| Box::new(easyemu_vmm::hv_easyos::RealSys));
-    let vm = match libeasyrt::find_region() {
+    let vm = match easyrt::find_region() {
         Some(slot) => hv.adopt_region(slot as u64),
         None => hv.create_vm(256 * 1024 * 1024),
     };
     let vm = match vm {
         Ok(vm) => vm,
-        Err(_) => { libeasyrt::console_write(b"[easyemu] vm fail\n"); libeasyrt::log(0xEE_0001); libeasyrt::exit(1); }
+        Err(_) => { easyrt::console_write(b"[easyemu] vm fail\n"); easyrt::log(0xEE_0001); easyrt::exit(1); }
     };
-    libeasyrt::console_write(b"[easyemu] vm ok\n");
-    libeasyrt::log(LOG_VM);
+    easyrt::console_write(b"[easyemu] vm ok\n");
+    easyrt::log(LOG_VM);
 
     let mut vcpu = match vm.create_vcpu(0) {
         Ok(v) => v,
-        Err(_) => { libeasyrt::console_write(b"[easyemu] vcpu fail\n"); libeasyrt::log(0xEE_0002); libeasyrt::exit(2); }
+        Err(_) => { easyrt::console_write(b"[easyemu] vcpu fail\n"); easyrt::log(0xEE_0002); easyrt::exit(2); }
     };
-    libeasyrt::console_write(b"[easyemu] vcpu ok\n");
-    libeasyrt::log(LOG_VC);
+    easyrt::console_write(b"[easyemu] vcpu ok\n");
+    easyrt::log(LOG_VC);
 
     // The easyos kernel stages a 32-bit PVH guest (mode byte at region+0x1008 == 1); otherwise
     // fall back to the 64-bit Linux entry. Match vmm_rs's selection.
@@ -161,18 +161,18 @@ pub extern "C" fn _start() -> ! {
     let pvh_mode = unsafe { core::ptr::read_volatile((rva + 0x1008) as *const u8) } == 1;
     let setup = if pvh_mode { vcpu.setup_vmcs_pvh().map(|_| ()) } else { vcpu.setup_vmcs(0x10_0000) };
     if setup.is_err() {
-        libeasyrt::console_write(b"[easyemu] setup fail\n");
-        libeasyrt::log(0xEE_0003);
-        libeasyrt::exit(3);
+        easyrt::console_write(b"[easyemu] setup fail\n");
+        easyrt::log(0xEE_0003);
+        easyrt::exit(3);
     }
-    libeasyrt::console_write(if pvh_mode { b"[easyemu] setup ok (PVH), running\n" } else { b"[easyemu] setup ok (Linux), running\n" });
-    libeasyrt::log(0xDE20); // vmm_rs protocol: all VMCS fields written via the kernel mechanism
-    libeasyrt::log(LOG_RUN);
+    easyrt::console_write(if pvh_mode { b"[easyemu] setup ok (PVH), running\n" } else { b"[easyemu] setup ok (Linux), running\n" });
+    easyrt::log(0xDE20); // vmm_rs protocol: all VMCS fields written via the kernel mechanism
+    easyrt::log(LOG_RUN);
 
     let (va, pa, _pages) = vcpu.region();
     run(&mut vcpu, va, pa);
 
-    libeasyrt::console_write(b"[easyemu] guest loop ended\n");
-    libeasyrt::log(LOG_OK);
-    libeasyrt::exit(0);
+    easyrt::console_write(b"[easyemu] guest loop ended\n");
+    easyrt::log(LOG_OK);
+    easyrt::exit(0);
 }

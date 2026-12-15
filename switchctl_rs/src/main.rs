@@ -19,7 +19,7 @@
 #![no_main]
 #![deny(unsafe_code)] // enforced: no unsafe in this server (entry-point no_mangle excepted)
 
-use libeasyrt as e;
+use easyrt as e;
 
 // Control endpoint discovered by cap order (single endpoint, nth0).
 const RECONCILE: u64 = 1001;

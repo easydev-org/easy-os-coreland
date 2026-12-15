@@ -17,7 +17,7 @@
 #![no_main]
 #![allow(unsafe_code)] // init reads raw capsule statics + manifest bytes
 
-use libeasyrt as e;
+use easyrt as e;
 use manifest::{parse, CapNeed, Service};
 
 // Capability slots the kernel hands init (convention, see the boot code):

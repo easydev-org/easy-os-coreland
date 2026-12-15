@@ -7,7 +7,7 @@
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
-use libeasyrt as e;
+use easyrt as e;
 
 // FS endpoints by cap order (no numeric ids).
 

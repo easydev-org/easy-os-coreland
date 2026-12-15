@@ -3,7 +3,7 @@
 //! gives the session index, the service owns its own per-client state.
 #![no_std]
 #![no_main]
-use libeasyrt as e;
+use easyrt as e;
 
 struct CounterSrv { counter: [u64; e::MAX_SESSIONS] }
 

@@ -6,7 +6,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 
 // Shared interface generated from idl/calc.idl (client includes the same file).
 mod calc_rpc {

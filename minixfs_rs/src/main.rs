@@ -19,7 +19,7 @@
 #![no_main]
 #![allow(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 
 // Endpoints by cap order (no numeric ids). bootinit grants minixfs, in order:
 //   EP#0=fs_req, EP#1=fs_rep, EP#2=blk_req, EP#3=blk_rep.

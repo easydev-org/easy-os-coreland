@@ -16,4 +16,4 @@ name = "reapver_cli"
 path = "src/cli.rs"
 
 [dependencies]
-libeasyrt = { workspace = true }
+easyrt = { workspace = true }

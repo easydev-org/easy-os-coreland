@@ -11,7 +11,7 @@
 //!             server: send_cap(client_reply_ep, NS_OK|NS_ERR, stored_cap)
 #![no_std]
 #![no_main]
-use libeasyrt as e;
+use easyrt as e;
 
 const NS_REGISTER: u64 = 0x7201;
 const NS_RESOLVE: u64  = 0x7202;

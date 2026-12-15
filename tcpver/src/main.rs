@@ -6,7 +6,7 @@
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
-use libeasyrt as e;
+use easyrt as e;
 
 const N: usize = 4096;
 

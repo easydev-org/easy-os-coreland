@@ -170,10 +170,10 @@ pub trait Client {
     /// buffer cap is attached as the input capability and its length appended
     /// as the last word; the server maps the SAME pages. Default impl over
     /// rpc_v_caps so it works with any Session-like transport.
-    fn call_buffer(&self, op: u32, words: &[u64], buf: &::libeasyrt::SharedBuffer) -> u64 {
-        let mut inw = [0u64; ::libeasyrt::MSG_WORDS - 1];
+    fn call_buffer(&self, op: u32, words: &[u64], buf: &::easyrt::SharedBuffer) -> u64 {
+        let mut inw = [0u64; ::easyrt::MSG_WORDS - 1];
         let mut n = 0usize;
-        for &w in words.iter().take(::libeasyrt::MSG_WORDS - 2) { inw[n] = w; n += 1; }
+        for &w in words.iter().take(::easyrt::MSG_WORDS - 2) { inw[n] = w; n += 1; }
         inw[n] = buf.len() as u64; n += 1;
         let mut out = [0u64; 1];
         let _ = self.rpc_v_caps(op, &inw[..n], &[buf.cap_slot()], &mut out, &mut []);
@@ -190,8 +190,8 @@ pub trait Client {
     fn div(&self, a: u16, b: u16) -> Result<u16, Error> {
         let reply = self.rpc(Op::Div.code(), args_div(a, b));
         #[allow(unreachable_patterns)]
-        match ::libeasyrt::reply_status(reply) {
-            0 => Ok(::libeasyrt::reply_value(reply) as u16),
+        match ::easyrt::reply_status(reply) {
+            0 => Ok(::easyrt::reply_value(reply) as u16),
             1 => Err(Error::DivByZero),
             _ => Err(Error::DivByZero),
         }
@@ -209,23 +209,23 @@ pub trait Client {
         unpack_Color(reply as u32)
     }
     fn count_bytes(&self, data: &[u8]) -> u32 {
-        let mut words = [0u64; ::libeasyrt::MSG_WORDS - 2];
+        let mut words = [0u64; ::easyrt::MSG_WORDS - 2];
         words[0] = data.len() as u64;
-        let mut __sb = match ::libeasyrt::SharedBuffer::create(if data.is_empty() { 1 } else { data.len() }) { Some(b) => b, None => return Default::default() };
+        let mut __sb = match ::easyrt::SharedBuffer::create(if data.is_empty() { 1 } else { data.len() }) { Some(b) => b, None => return Default::default() };
         __sb.as_mut_slice()[..data.len()].copy_from_slice(data);
         let reply = self.call_buffer(Op::Count_bytes.code(), &words[..1], &__sb);
         reply as u32
     }
     fn seg_len2(&self, s: Seg) -> u32 {
         let inw = enc_seg_len2(s);
-        let mut out = [0u64; ::libeasyrt::MSG_WORDS];
+        let mut out = [0u64; ::easyrt::MSG_WORDS];
         let n = self.rpc_v(Op::Seg_len2.code(), &inw, &mut out);
         if n == 0 { return Default::default(); }
         dec_seg_len2(&out[..n])
     }
     fn dist2(&self, p: Point, q: Point) -> u32 {
         let inw = enc_dist2(p, q);
-        let mut out = [0u64; ::libeasyrt::MSG_WORDS];
+        let mut out = [0u64; ::easyrt::MSG_WORDS];
         let n = self.rpc_v(Op::Dist2.code(), &inw, &mut out);
         if n == 0 { return Default::default(); }
         dec_dist2(&out[..n])
@@ -251,12 +251,12 @@ pub fn dispatch<S: Server>(srv: &mut S, op: u32, arg: u32) -> Option<u64> {
     match op {
         1 => { let t = split_add(arg); Some((srv.add(t.0, t.1) as u64)) },
         2 => { let t = split_mul(arg); Some((srv.mul(t.0, t.1) as u64)) },
-        3 => { let t = split_div(arg); let r = srv.div(t.0, t.1); Some(match r { Ok(v) => ::libeasyrt::reply_ok((v as u64)), Err(e) => ::libeasyrt::reply_err(e as u8) }) },
+        3 => { let t = split_div(arg); let r = srv.div(t.0, t.1); Some(match r { Ok(v) => ::easyrt::reply_ok((v as u64)), Err(e) => ::easyrt::reply_err(e as u8) }) },
         4 => { let t = split_norm(arg); Some((srv.norm(t.0) as u64)) },
         5 => { let t = split_make(arg); Some(pack_Point(srv.make(t.0, t.1)) as u64) },
         6 => { let t = split_next_color(arg); Some(pack_Color(srv.next_color(t.0)) as u64) },
         0 => { srv.stop(); None },
-        _ => Some(::libeasyrt::reply_err(255)),
+        _ => Some(::easyrt::reply_err(255)),
     }
 }
 
@@ -290,7 +290,7 @@ pub fn dispatch_region<S: Server>(srv: &mut S, op: u32, inw: &[u64], in_cap: i64
     let _ = in_cap;
     if inw.is_empty() { return None; }
     let __buflen = inw[inw.len() - 1] as usize;
-    let __sh = ::libeasyrt::recv_buffer(__buflen)?;
+    let __sh = ::easyrt::recv_buffer(__buflen)?;
     match op {
         7 => {
             let __base = 0usize;

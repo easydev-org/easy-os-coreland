@@ -4,7 +4,7 @@
 //! `build/deps/easy-os-servers/<your_service>/`, rename it, add it to the
 //! workspace `members`, then implement `handle`.
 //!
-//! What you get for free from `libeasyrt`:
+//! What you get for free from `easyrt`:
 //!   * the per-client session loop (`serve_server_session`) — you never touch
 //!     raw endpoints, reply capabilities, or the receive loop;
 //!   * the one-word reply envelope (`Reply::ok` / `Reply::err`) so callers can
@@ -24,7 +24,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 use e::Server; // the unified service abstraction
 
 /// A small protocol: opcodes shared by server and clients. Keep them HERE (or in a

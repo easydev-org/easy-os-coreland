@@ -24,7 +24,7 @@
 #![no_main]
 #![allow(unsafe_code)]
 
-use libeasyrt as e;
+use easyrt as e;
 use core::sync::atomic::{fence, Ordering};
 
 // virtio-mmio register offsets (modern v2)
