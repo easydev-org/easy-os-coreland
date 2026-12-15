@@ -25,8 +25,7 @@ const EMPTY: Entry = Entry { used: false, name: 0, cap: usize::MAX };
 
 #[inline] fn name_of(word0: u64) -> u64 { word0 >> 16 }
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x6301); // NAMESERVER_UP
     let ns_ep = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x63B0); e::exit(1) } };
     let mut table = [EMPTY; MAX_NAMES];
@@ -67,3 +66,5 @@ pub extern "C" fn _start() -> ! {
         }
     }
 }
+
+e::easy_entry!(main);

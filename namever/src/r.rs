@@ -8,8 +8,7 @@ use easyrt as e;
 const NS_RESOLVE: u64 = 0x7202;
 const NS_OK: u64 = 1;
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x6370); // RESOLVER_UP
     let ns_ep = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x6371); e::exit(1) } };
     // Private reply endpoint for the RESOLVE handshake.
@@ -36,3 +35,5 @@ pub extern "C" fn _start() -> ! {
         e::exit(1)
     }
 }
+
+e::easy_entry!(main);

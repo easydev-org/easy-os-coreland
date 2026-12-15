@@ -6,8 +6,7 @@ use easyrt as e;
 
 const NS_REGISTER: u64 = 0x7201;
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x6360); // PROVIDER_UP
     let ns_ep = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x6361); e::exit(1) } };
     let echo_slot = match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
@@ -25,3 +24,5 @@ pub extern "C" fn _start() -> ! {
         e::reply(w + 1);
     }
 }
+
+e::easy_entry!(main);
