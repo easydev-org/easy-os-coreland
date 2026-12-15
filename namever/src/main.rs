@@ -17,11 +17,11 @@ pub extern "C" fn _start() -> ! {
         Some(s) => s, None => { e::log(0x6351); e::exit(1) }
     };
     let ns = match e::spawn(NS) { Some(t) => t, None => { e::log(0x6352); e::exit(1) } };
-    let _ = e::cap_copy(ns_slot, ns, e::CAP_RECV | e::CAP_GRANT);
+    let _ = e::cap_copy_named(ns_slot, ns, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
     let prov = match e::spawn(PROV) { Some(t) => t, None => { e::log(0x6353); e::exit(1) } };
-    let _ = e::cap_copy(ns_slot, prov, e::CAP_SEND | e::CAP_GRANT);
+    let _ = e::cap_copy_named(ns_slot, prov, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
     let res = match e::spawn(RES) { Some(t) => t, None => { e::log(0x6354); e::exit(1) } };
-    let _ = e::cap_copy(ns_slot, res, e::CAP_SEND | e::CAP_GRANT);
+    let _ = e::cap_copy_named(ns_slot, res, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
 
     let cp = e::wait(prov) as i64;
     let cr = e::wait(res) as i64;

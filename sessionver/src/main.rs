@@ -20,13 +20,13 @@ pub extern "C" fn _start() -> ! {
         Some(s) => s, None => { e::log(0x6351); e::exit(1) }
     };
     let srv = match e::spawn(SRV) { Some(t) => t, None => { e::log(0x6352); e::exit(1) } };
-    let _ = e::cap_copy(open_slot, srv, e::CAP_RECV | e::CAP_GRANT);
+    let _ = e::cap_copy_named(open_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
 
     let a = match e::spawn(CLI) { Some(t) => t, None => { e::log(0x6353); e::exit(1) } };
     let b = match e::spawn(CLI) { Some(t) => t, None => { e::log(0x6354); e::exit(1) } };
     // Both clients get SEND (+GRANT so they can pass their own reply ep) on the OPEN ep.
-    let _ = e::cap_copy(open_slot, a, e::CAP_SEND | e::CAP_GRANT);
-    let _ = e::cap_copy(open_slot, b, e::CAP_SEND | e::CAP_GRANT);
+    let _ = e::cap_copy_named(open_slot, a, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::cap_copy_named(open_slot, b, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
 
     let ca = e::wait(a) as i64;
     let cb = e::wait(b) as i64;

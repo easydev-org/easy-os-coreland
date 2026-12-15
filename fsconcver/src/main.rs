@@ -17,11 +17,11 @@ const WB: &[u8] = include_bytes!("fsconc_worker.elf");
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(0x6351); // FSCONC_UP
-    let open_ep = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0x6352);e::exit(1)}};
+    let open_ep = match e::endpoint_named(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0x6352);e::exit(1)}};
     // Capture the OPEN endpoint's CAP SLOT now, before we open our own session
     // (opening adds a reply + session endpoint to our table, which would shift
     // find_cap_nth(CAP_ENDPOINT, 0)).
-    let open_slot = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REQ);
+    let open_slot = e::cap_slot_named(0, manifest::endpoint::REQ);
 
     // Sanity: the fs must be alive (a single read must succeed) before we race.
     {
@@ -41,12 +41,12 @@ pub extern "C" fn _start() -> ! {
     let b = e::spawn(WB);
     if let Some(a) = a {
         // req SEND, rep RECV, ctl SharedPage.
-        if let Some(es) = open_slot { let _ = e::cap_copy(es, a, e::CAP_SEND | e::CAP_GRANT); }
+        if let Some(es) = open_slot { let _ = e::cap_copy_named(es, a, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
         if let Some(pslot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(pslot, a, e::CAP_READ | e::CAP_WRITE); }
         ca = e::wait(a) as i64;
     }
     if let Some(b) = b {
-        if let Some(es) = open_slot { let _ = e::cap_copy(es, b, e::CAP_SEND | e::CAP_GRANT); }
+        if let Some(es) = open_slot { let _ = e::cap_copy_named(es, b, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
         if let Some(pslot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(pslot, b, e::CAP_READ | e::CAP_WRITE); }
         cb = e::wait(b) as i64;
     }

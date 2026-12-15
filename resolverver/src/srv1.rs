@@ -7,7 +7,7 @@ use easyrt as e;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    let req = match e::find_endpoint_nth(0) { Some(x) => x, None => { e::log(0x71D1); e::exit(1) } };
+    let req = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x71D1); e::exit(1) } };
     e::log(0x71D0); // SRV1_UP
     let _ = e::recv(req);       // bind the caller (so it observes our death)
     e::log(0x71D2); // SRV1_CRASHING

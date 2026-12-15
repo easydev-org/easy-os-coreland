@@ -224,8 +224,8 @@ impl Blk {
 pub extern "C" fn _start() -> ! {
     e::log(UP);
     // Resolve endpoints from capability order (kernel-granted Endpoint objects).
-    REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::BLK_REQ) { Some(x)=>x, None=>{ e::log(BAD); e::exit(1);} }, Ordering::Relaxed);
-    REP_EP.store(match e::find_endpoint_nth(manifest::endpoint::BLK_REP) { Some(x)=>x, None=>{ e::log(BAD); e::exit(1);} }, Ordering::Relaxed);
+    REQ_EP.store(match e::endpoint_named(manifest::endpoint::BLK_REQ) { Some(x)=>x, None=>{ e::log(BAD); e::exit(1);} }, Ordering::Relaxed);
+    REP_EP.store(match e::endpoint_named(manifest::endpoint::BLK_REP) { Some(x)=>x, None=>{ e::log(BAD); e::exit(1);} }, Ordering::Relaxed);
     let mut blk = match Blk::setup() {
         Some(b) => b,
         None => { e::log(BAD); e::exit(1); }

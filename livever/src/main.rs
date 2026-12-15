@@ -36,12 +36,12 @@ pub extern "C" fn _start() -> ! {
     };
 
     let srv = match e::spawn(SRV) { Some(t) => t, None => { e::log(0x63C4); e::exit(1) } };
-    let _ = e::cap_copy(req_slot, srv, e::CAP_RECV | e::CAP_GRANT);
+    let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
     let _ = e::cap_copy(notif, srv, e::CAP_GRANT);
     let cla = match e::spawn(CLA) { Some(t) => t, None => { e::log(0x63C5); e::exit(1) } };
     let clb = match e::spawn(CLB) { Some(t) => t, None => { e::log(0x63C6); e::exit(1) } };
-    let _ = e::cap_copy(req_slot, cla, e::CAP_SEND | e::CAP_GRANT);
-    let _ = e::cap_copy(orph_slot, clb, e::CAP_SEND | e::CAP_GRANT);
+    let _ = e::cap_copy_named(req_slot, cla, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::cap_copy_named(orph_slot, clb, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
 
     // Wait until the server HAS the call (owes a reply), then kill it mid-call.
     let _ = e::wait_notify(notif);

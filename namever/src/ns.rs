@@ -28,7 +28,7 @@ const EMPTY: Entry = Entry { used: false, name: 0, cap: usize::MAX };
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(0x6301); // NAMESERVER_UP
-    let ns_ep = match e::find_endpoint_nth(0) { Some(x) => x, None => { e::log(0x63B0); e::exit(1) } };
+    let ns_ep = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x63B0); e::exit(1) } };
     let mut table = [EMPTY; MAX_NAMES];
     loop {
         let w = e::recv(ns_ep);

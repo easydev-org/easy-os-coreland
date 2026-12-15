@@ -17,7 +17,7 @@ impl Echo { fn wire(self) -> u64 { match self { Echo::Shout(w) => w, Echo::Shutd
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(0x7170); // ECHOCLI_UP
-    let echo = match e::find_named_endpoint(DECLARED, b"echo") { Some(x) => x, None => { e::log(0x7171); e::exit(1) } };
+    let echo = match e::endpoint_named(b"echo") { Some(x) => x, None => { e::log(0x7171); e::exit(1) } };
     let rep_slot = match e::create_endpoint(e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x7172); e::exit(1) }
     };

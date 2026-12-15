@@ -21,7 +21,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 fn server_main() -> ! {
     e::log(0x6101);
     // Open a per-client fs SESSION on the fs server's OPEN endpoint (EP#0).
-    let fs_open = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
+    let fs_open = match e::endpoint_named(manifest::endpoint::INIT_FS_REQ){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
     let sess = match e::FsSession::open(fs_open) { Some(s)=>s, None=>{e::log(0xEA02);e::exit(1)} };
 
     let files: [&[u8]; 7] = [

@@ -13,7 +13,7 @@
 //! Cap layout (by kind+order, discovered):
 //!   SharedPage#0 = VFS data page (shared with the easyfs server)
 //!   SharedPage#1 = this launcher's startup/scratch page (unused here)
-//! Endpoints: fs req/rep discovered by capability order (find_endpoint_nth).
+//! Endpoints: fs session endpoints discovered by capability ordinal (e::endpoint).
 //!
 //! Usage: booted as the bootstrap (PVH module) or spawned by init; assumes the
 //! easyfs+blk servers are up so /bin/{gpu,input,compositor,client}
@@ -26,7 +26,7 @@
 use easyrt as e;
 
 // fs endpoints discovered by capability order (no numeric ids): EP#0=req, EP#1=rep.
-#[inline] fn fs_open() -> u64 { e::find_endpoint_nth(manifest::endpoint::REQ).unwrap_or(u64::MAX) }
+#[inline] fn fs_open() -> u64 { e::endpoint_named(manifest::endpoint::REQ).unwrap_or(u64::MAX) }
 
 // easyfs page layout (match easyfs_rs)
 const FS_P_TOKEN: usize = 1280;

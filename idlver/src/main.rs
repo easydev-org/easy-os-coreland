@@ -30,13 +30,13 @@ pub extern "C" fn _start() -> ! {
 
     let srv = match e::spawn(SRV) { Some(t) => t, None => { e::log(0x63E3); e::exit(1) } };
     // Server: EP#0 request (RECV), EP#1 reply (SEND) — in this order.
-    let _ = e::cap_copy(req, srv, e::CAP_RECV);
-    let _ = e::cap_copy(rep, srv, e::CAP_SEND);
+    let _ = e::cap_copy_named(req, srv, e::CAP_RECV, manifest::endpoint::REQ);
+    let _ = e::cap_copy_named(rep, srv, e::CAP_SEND, manifest::endpoint::REP);
 
     let cli = match e::spawn(CLI) { Some(t) => t, None => { e::log(0x63E4); e::exit(1) } };
     // Client: EP#0 request (SEND), EP#1 reply (RECV) — same order.
-    let _ = e::cap_copy(req, cli, e::CAP_SEND);
-    let _ = e::cap_copy(rep, cli, e::CAP_RECV);
+    let _ = e::cap_copy_named(req, cli, e::CAP_SEND, manifest::endpoint::REQ);
+    let _ = e::cap_copy_named(rep, cli, e::CAP_RECV, manifest::endpoint::REP);
 
     // Wait for the client to finish; its exit code is 0 iff every assertion held.
     let code = e::wait(cli);

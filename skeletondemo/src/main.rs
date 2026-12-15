@@ -73,9 +73,9 @@ impl Server for SkeletonSrv {
 #[allow(unsafe_code)] // only the #[no_mangle] entry symbol needs it
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    // The OPEN endpoint is the caller-granted Endpoint cap. `find_endpoint_nth(0)`
+    // The OPEN endpoint is the caller-granted Endpoint cap. `endpoint(manifest::endpoint::REQ)`
     // is the first (and usually only) Endpoint capability we were handed.
-    let open_ep = match e::find_endpoint_nth(0) {
+    let open_ep = match e::endpoint_named(manifest::endpoint::REQ) {
         Some(x) => x,
         None => { e::log(0xE001); e::exit(1) }
     };

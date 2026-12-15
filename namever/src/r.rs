@@ -11,7 +11,7 @@ const NS_OK: u64 = 1;
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(0x6370); // RESOLVER_UP
-    let ns_ep = match e::find_endpoint_nth(0) { Some(x) => x, None => { e::log(0x6371); e::exit(1) } };
+    let ns_ep = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x6371); e::exit(1) } };
     // Private reply endpoint for the RESOLVE handshake.
     let rep_slot = match e::create_endpoint(e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x6372); e::exit(1) }

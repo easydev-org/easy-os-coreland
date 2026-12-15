@@ -1,8 +1,8 @@
 // minixver — fs client test for the minixfs server. Two phases:
-//   A) READ: read the pre-populated files via fs_read_all (dataspace READ_INTO).
-//   B) WRITE: write a known-pattern file via fs_write_all (dataspace WRITE_FROM),
-//      then read it back and verify — exercising the REAL guest write path over
-//      the blk driver (which the read-only regressions never covered).
+//   A) READ: read the pre-populated files via FsSession::read_all.
+//   B) WRITE: write a known-pattern file via FsSession::write_all, then read it
+//      back and verify — exercising the REAL guest write path over the blk driver
+//      (which the read-only regressions never covered).
 // All tags are 0x63XX so the kernel log filter passes them.
 #![no_std]
 #![no_main]
@@ -27,7 +27,7 @@ fn lg(msg: u64, data: u64) { e::log(0x6300 | (msg & 0xff) | ((data & 0xffff) << 
 
 fn server_main() -> ! {
     e::log(0x6301);
-    let fs_open = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
+    let fs_open = match e::endpoint_named(manifest::endpoint::INIT_FS_REQ){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
     let sess = match e::FsSession::open(fs_open) { Some(s)=>s, None=>{e::log(0xEA02);e::exit(1)} };
 
     // ---- Phase A: read the pre-populated files ----

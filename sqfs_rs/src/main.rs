@@ -589,9 +589,9 @@ pub extern "C" fn _start() -> ! {
     e::log(UP);
     {
         use core::sync::atomic::Ordering;
-        REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-        DRV_REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-        DRV_REP_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        REQ_EP.store(match e::endpoint_named(manifest::endpoint::FS_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        DRV_REQ_EP.store(match e::endpoint_named(manifest::endpoint::FS_BLK_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        DRV_REP_EP.store(match e::endpoint_named(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
     }
     // Disk-I/O DMA page (blk driver writes here); independent of client sessions.
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };

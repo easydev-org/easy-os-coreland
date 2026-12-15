@@ -19,13 +19,13 @@ pub extern "C" fn _start() -> ! {
     let mut cb = 1i64;
     let a = e::spawn(WA);
     if let Some(a) = a {
-        if let Some(s) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REQ) { let _ = e::cap_copy(s, a, e::CAP_SEND | e::CAP_GRANT); }
+        if let Some(s) = e::cap_slot_named(0, manifest::endpoint::REQ) { let _ = e::cap_copy(s, a, e::CAP_SEND | e::CAP_GRANT); }
         if let Some(s) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(s, a, e::CAP_READ | e::CAP_WRITE); }
         ca = e::wait(a) as i64;
     }
     let b = e::spawn(WA);
     if let Some(b) = b {
-        if let Some(s) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REQ) { let _ = e::cap_copy(s, b, e::CAP_SEND | e::CAP_GRANT); }
+        if let Some(s) = e::cap_slot_named(0, manifest::endpoint::REQ) { let _ = e::cap_copy(s, b, e::CAP_SEND | e::CAP_GRANT); }
         if let Some(s) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(s, b, e::CAP_READ | e::CAP_WRITE); }
         cb = e::wait(b) as i64;
     }

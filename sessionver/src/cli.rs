@@ -14,7 +14,7 @@ use easyrt as e;
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     // The server's OPEN endpoint is the launcher-granted Endpoint cap #0.
-    let open_ep = match e::find_endpoint_nth(0) { Some(x) => x, None => { e::log(0x6311); e::exit(1) } };
+    let open_ep = match e::endpoint_named(manifest::endpoint::REQ) { Some(x) => x, None => { e::log(0x6311); e::exit(1) } };
 
     // Mint our private reply endpoint (RECV here); the server will send the
     // session endpoint cap back on it.

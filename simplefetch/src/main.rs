@@ -35,15 +35,15 @@ fn main_() -> ! {
 
     // ---- resolve capabilities (order = init role::FETCH grant order) ----
     // init grants, in order: net req(SEND), net rep(RECV), fs control page,
-    // fs req(SEND, ep50), fs rep(RECV, ep51). find_endpoint_nth returns ENDPOINT
+    // fs req(SEND, ep50), fs rep(RECV, ep51). e::endpoint returns the ENDPOINT
     // caps by their table order, so:
     //   nth(0)=net req, nth(1)=net rep, nth(2)=fs req, nth(3)=fs rep.
     // net endpoint ordinals DERIVED from preset::FETCH — never hand-coded.
-    let net_req = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::TCP_REQ_SEND)) { Some(x)=>x, None=>{e::log(0x7102);e::exit(1)} };
-    let net_rep = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::TCP_REP_RECV)) { Some(x)=>x, None=>{e::log(0x7103);e::exit(1)} };
+    let net_req = match e::endpoint_named(manifest::ep_name(manifest::iface::TCP_REQ_SEND).as_bytes()) { Some(x)=>x, None=>{e::log(0x7102);e::exit(1)} };
+    let net_rep = match e::endpoint_named(manifest::ep_name(manifest::iface::TCP_REP_RECV).as_bytes()) { Some(x)=>x, None=>{e::log(0x7103);e::exit(1)} };
 
     // Open a per-client fs SESSION on the fs server's OPEN endpoint (FETCH: nth 2).
-    let fs_open = match e::find_endpoint_nth(manifest::ep_nth(manifest::preset::FETCH, manifest::iface::FS_OPEN_SEND)) {
+    let fs_open = match e::endpoint_named(manifest::ep_name(manifest::iface::FS_OPEN_SEND).as_bytes()) {
         Some(a) => a, None => { e::log(0x7106); e::exit(1) }
     };
     let fs_sess = match e::FsSession::open(fs_open) { Some(s)=>s, None=>{e::log(0x7106); e::exit(1) } };

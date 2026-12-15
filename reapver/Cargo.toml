@@ -16,4 +16,5 @@ name = "reapver_cli"
 path = "src/cli.rs"
 
 [dependencies]
+manifest = { workspace = true }
 easyrt = { workspace = true }

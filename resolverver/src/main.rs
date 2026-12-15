@@ -32,12 +32,12 @@ pub extern "C" fn _start() -> ! {
     };
 
     let mut srv = match e::spawn(SRV1) { Some(t) => t, None => { e::log(0x71C3); e::exit(1) } };
-    let _ = e::cap_copy(req_slot, srv, e::CAP_RECV | e::CAP_GRANT);
+    let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
     let _ = e::set_supervisor(srv, notif);
     e::log(0x71C4 | ((srv as u64 & 0xffff) << 16)); // SRV1 spawned
 
     let cli = match e::spawn(CLI) { Some(t) => t, None => { e::log(0x71C5); e::exit(1) } };
-    let _ = e::cap_copy(req_slot, cli, e::CAP_SEND | e::CAP_GRANT);
+    let _ = e::cap_copy_named(req_slot, cli, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
 
     let mut restarts = 0u64;
     loop {
@@ -51,7 +51,7 @@ pub extern "C" fn _start() -> ! {
             match e::spawn(SRV2) {
                 Some(t) => {
                     srv = t;
-                    let _ = e::cap_copy(req_slot, srv, e::CAP_RECV | e::CAP_GRANT);
+                    let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
                     let _ = e::set_supervisor(srv, notif);
                     e::log(0x71C7 | ((t as u64 & 0xffff) << 16)); // SRV2 spawned
                 }

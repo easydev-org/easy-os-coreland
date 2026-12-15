@@ -16,7 +16,7 @@ pub extern "C" fn _start() -> ! {
     // The parent grants our fs endpoints right after spawn(); spin until present.
     let mut tries = 0u64;
     let open_ep = loop {
-        if let Some(x) = e::find_endpoint_nth(manifest::endpoint::REQ) { break x; }
+        if let Some(x) = e::endpoint_named(manifest::endpoint::REQ) { break x; }
         e::yield_now(); tries += 1;
         if tries > 5_000_000 { e::log(0x6373); e::exit(1); }
     };

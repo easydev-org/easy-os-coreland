@@ -110,8 +110,8 @@ pub extern "C" fn _start() -> ! {
     // Resolve fs + ctl endpoints from capability order (no numeric ids).
     {
         use core::sync::atomic::Ordering;
-        FS_OPEN_EP.store(match e::find_endpoint_nth(manifest::endpoint::INIT_FS_REQ){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
-        unsafe { CTL_EP_ID = match e::find_endpoint_nth(manifest::endpoint::INIT_CTL){Some(x)=>x,None=>0}; }
+        FS_OPEN_EP.store(match e::endpoint_named(manifest::endpoint::INIT_FS_REQ){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
+        unsafe { CTL_EP_ID = match e::endpoint_named(manifest::endpoint::INIT_CTL){Some(x)=>x,None=>0}; }
     } // INIT_RS_UP
 
     // Capture the fs control page (bootinit granted it as SharedPage#0) BEFORE we
@@ -718,13 +718,13 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
         }
         I::INPUT_NOTIF_SEND => { let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_SEND); }
         I::INPUT_NOTIF_RECV => { let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV); }
-        I::CLIENT_EP_SEND => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_SEND); } }
-        I::CLIENT_EP_RECV => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy(ep as usize, target, e::CAP_RECV); } }
+        I::CLIENT_EP_SEND => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy_named(ep as usize, target, e::CAP_SEND, manifest::iface_name(I::CLIENT_EP_SEND).as_bytes()); } }
+        I::CLIENT_EP_RECV => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy_named(ep as usize, target, e::CAP_RECV, manifest::iface_name(I::CLIENT_EP_RECV).as_bytes()); } }
         I::NET_DEVICE => { let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE); }
-        I::TCP_REQ_SEND => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_SEND); } } }
-        I::TCP_REP_RECV => { unsafe { if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_RECV); } } }
-        I::TCP_REQ_RECV => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy(NET_REQ as usize, target, e::CAP_RECV); } } }
-        I::TCP_REP_SEND => { unsafe { if NET_REP >= 0 { let _ = e::cap_copy(NET_REP as usize, target, e::CAP_SEND); } } }
+        I::TCP_REQ_SEND => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy_named(NET_REQ as usize, target, e::CAP_SEND, manifest::iface_name(I::TCP_REQ_SEND).as_bytes()); } } }
+        I::TCP_REP_RECV => { unsafe { if NET_REP >= 0 { let _ = e::cap_copy_named(NET_REP as usize, target, e::CAP_RECV, manifest::iface_name(I::TCP_REP_RECV).as_bytes()); } } }
+        I::TCP_REQ_RECV => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy_named(NET_REQ as usize, target, e::CAP_RECV, manifest::iface_name(I::TCP_REQ_RECV).as_bytes()); } } }
+        I::TCP_REP_SEND => { unsafe { if NET_REP >= 0 { let _ = e::cap_copy_named(NET_REP as usize, target, e::CAP_SEND, manifest::iface_name(I::TCP_REP_SEND).as_bytes()); } } }
         I::FS_CTL_PAGE_RW => {
             let fs_slot = unsafe { FS_PAGE_SLOT };
             if fs_slot >= 0 { let _ = e::cap_copy(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE); }
@@ -733,7 +733,7 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
             // Grant the client the fs server's OPEN endpoint (SEND|GRANT) so it can
             // open a per-client session and pass its own reply-endpoint cap.
             if let Some(se) = e::find_cap_nth(e::CAP_ENDPOINT, 0) {
-                let _ = e::cap_copy(se as usize, target, e::CAP_SEND | e::CAP_GRANT);
+                let _ = e::cap_copy_named(se as usize, target, e::CAP_SEND | e::CAP_GRANT, manifest::iface_name(I::FS_OPEN_SEND).as_bytes());
             }
         }
         I::GUEST_RAM_REGION => {
@@ -781,7 +781,7 @@ fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32];
                 Some(s) => s, None => continue,
             };
             // Provider serves: give it RECV|GRANT on the shared endpoint cap.
-            let _ = e::cap_copy(ep_slot, t, e::CAP_RECV | e::CAP_GRANT);
+            let _ = e::cap_copy_named(ep_slot, t, e::CAP_RECV | e::CAP_GRANT, nm);
             let mut name = [0u8; 32];
             name[..nm.len()].copy_from_slice(nm);
             reg[nreg] = NamedSess { name, len: nm.len(), ep: ep_slot };
@@ -790,7 +790,7 @@ fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32];
     });
 
     // (b) WANTS: for each consumer, grant it a SEND cap to each wanted provider's
-    // endpoint, in `wants` order (so find_endpoint_nth sees them in order).
+    // endpoint, in `wants` order (so e::endpoint sees them in order).
     let _ = manifest::parse(buf, |svc: manifest::Service| {
         if svc.wants.is_empty() { return; }
         let tid = match find_tid_by_name(&svc.name, tids, snames, slens, idx) { Some(t) => t, None => return };
@@ -803,7 +803,7 @@ fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32];
                 }
             }
             match found {
-                Some(ep) => { let _ = e::cap_copy(ep, tid, e::CAP_SEND); }
+                Some(ep) => { let _ = e::cap_copy_named(ep, tid, e::CAP_SEND, want); }
                 None => { e::log(0xEF2F | ((k as u64 & 0xffff) << 16)); } // WANT_UNRESOLVED k
             }
         }

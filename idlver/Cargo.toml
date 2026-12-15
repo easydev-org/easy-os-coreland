@@ -6,4 +6,5 @@ edition="2021"
 name="idlver"
 path="src/main.rs"
 [dependencies]
+manifest = { workspace = true }
 easyrt={workspace=true}

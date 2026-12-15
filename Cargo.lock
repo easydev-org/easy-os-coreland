@@ -53,7 +53,10 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=002f7bd5c3b6037684802a4157017ba9255d6406#002f7bd5c3b6037684802a4157017ba9255d6406"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=cfe491cd9703ddf70abc8ca66d90be3d209ace90#cfe491cd9703ddf70abc8ca66d90be3d209ace90"
+dependencies = [
+ "manifest",
+]
 
 [[package]]
 name = "fsconcver"
@@ -103,6 +106,7 @@ name = "idlver"
 version = "0.1.0"
 dependencies = [
  "easyrt",
+ "manifest",
 ]
 
 [[package]]
@@ -118,6 +122,7 @@ name = "livever"
 version = "0.1.0"
 dependencies = [
  "easyrt",
+ "manifest",
 ]
 
 [[package]]
@@ -129,7 +134,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=a91fa9ac2a1c4c3dd54c277b99486bb95c924c43#a91fa9ac2a1c4c3dd54c277b99486bb95c924c43"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=731728c83bc27ade704efc92d177d274ec5d05a8#731728c83bc27ade704efc92d177d274ec5d05a8"
 
 [[package]]
 name = "minixfs_rs"
@@ -160,6 +165,7 @@ name = "namever"
 version = "0.1.0"
 dependencies = [
  "easyrt",
+ "manifest",
 ]
 
 [[package]]
@@ -176,6 +182,7 @@ name = "reapver"
 version = "0.1.0"
 dependencies = [
  "easyrt",
+ "manifest",
 ]
 
 [[package]]
@@ -183,6 +190,7 @@ name = "resolverver"
 version = "0.1.0"
 dependencies = [
  "easyrt",
+ "manifest",
 ]
 
 [[package]]
@@ -197,6 +205,7 @@ name = "sessionver"
 version = "0.1.0"
 dependencies = [
  "easyrt",
+ "manifest",
 ]
 
 [[package]]
@@ -212,6 +221,7 @@ name = "skeletondemo"
 version = "0.1.0"
 dependencies = [
  "easyrt",
+ "manifest",
 ]
 
 [[package]]

@@ -15,4 +15,5 @@ path="src/p.rs"
 name="namever_r"
 path="src/r.rs"
 [dependencies]
+manifest = { workspace = true }
 easyrt={workspace=true}

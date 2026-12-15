@@ -20,4 +20,5 @@ name = "livever_clib"
 path = "src/clib.rs"
 
 [dependencies]
+manifest = { workspace = true }
 easyrt = { workspace = true }
