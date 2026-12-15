@@ -40,7 +40,9 @@ fn main() -> ! {
     // add(20,22) = 42
     e::console_write(b"[A4: checkpoint] sending ADD\n");
     let mut add = 0u64;
-    if linux::sendv_fd(client_fd, &[OP_ADD, (20u64 << 16) | 22u64]) {
+    let sent = linux::sendv_fd(client_fd, &[OP_ADD, (20u64 << 16) | 22u64]);
+    e::console_write(if sent { b"[A4: checkpoint] ADD sent, awaiting reply\n" } else { b"[A4: checkpoint] ADD send FAILED\n" });
+    if sent {
         add = e::reply_value(linux::recv_fd_word(client_fd).unwrap_or(0));
     }
     e::console_write(b"[A4: checkpoint] ADD done\n");
