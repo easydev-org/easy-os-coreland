@@ -257,6 +257,76 @@ jobs:
             base_linux_product.log
           if-no-files-found: ignore
 
+  # qemu-system-aarch64 microkernel regress: build the FULL aarch64 kernel and run the
+  # portable (non-virtio-blk) microkernel tests (idl/session/name/live/reap/resilience)
+  # under qemu-system-aarch64, asserting AARCH64_REGRESS_PASS. This is the arm analogue
+  # of the x86 `regress` job for the tests that don't need a block device.
+  aarch64-system:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout servers (tests + this repo)
+        uses: actions/checkout@v4
+
+      - name: Checkout userland (manifest, idl, tools)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-userland
+          path: userland
+
+      - name: Checkout easyrt
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-easyrt
+          path: userland/build/deps/easy-os-easyrt
+
+      - name: Checkout kernel (source, for the full aarch64 build)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-kernel
+          path: kernel-src
+
+      - name: Install Rust + aarch64-none target + qemu-system-aarch64 + dtc
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-unknown-none
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm device-tree-compiler
+          rustc --version
+
+      - name: Lay out repo the tests expect
+        run: |
+          set -euo pipefail
+          mkdir -p userland/build/deps
+          ln -sfn "$PWD" userland/build/deps/easy-os-servers
+
+      - name: Build the full aarch64 microkernel
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd kernel-src
+          bash scripts/build-full-arch.sh aarch64 "$GITHUB_WORKSPACE/kernel-layout/build/kernel-aarch64.elf"
+          ls -l "$GITHUB_WORKSPACE/kernel-layout/build/kernel-aarch64.elf"
+
+      - name: Run aarch64 microkernel regress under qemu-system-aarch64
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_KERNEL="$GITHUB_WORKSPACE/kernel-layout"
+          export EASY_USERLAND="$PWD/userland"
+          bash tests/run_regress_aarch64.sh 2>&1 | tee aarch64_regress.log
+
+      - name: Upload log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aarch64-system-log
+          path: |
+            aarch64_regress.log
+            /tmp/reg_a64/**/serial.log
+          if-no-files-found: ignore
+
+
   regress:
     runs-on: ubuntu-latest
     timeout-minutes: 40
