@@ -57,15 +57,15 @@ pub fn unpack_Color(x: u32) -> Color { Color::from_u32(x).unwrap_or(Color::Red) 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Op {
-    Add = 1,
-    Mul = 2,
-    Div = 3,
-    Norm = 4,
-    Make = 5,
-    Next_color = 6,
-    Count_bytes = 7,
-    Seg_len2 = 8,
-    Dist2 = 9,
+    Add = 993596020,
+    Mul = 3951357313,
+    Div = 3848448840,
+    Norm = 2777358639,
+    Make = 3784070831,
+    Next_color = 3989228904,
+    Count_bytes = 4076013416,
+    Seg_len2 = 2306072792,
+    Dist2 = 3600221441,
     Stop = 0,
 }
 impl Op { pub fn code(self) -> u32 { self as u32 } }
@@ -249,12 +249,12 @@ pub trait Server {
 /// Dispatch a single-word request (narrow methods); None = stop.
 pub fn dispatch<S: Server>(srv: &mut S, op: u32, arg: u32) -> Option<u64> {
     match op {
-        1 => { let t = split_add(arg); Some((srv.add(t.0, t.1) as u64)) },
-        2 => { let t = split_mul(arg); Some((srv.mul(t.0, t.1) as u64)) },
-        3 => { let t = split_div(arg); let r = srv.div(t.0, t.1); Some(match r { Ok(v) => ::easyrt::reply_ok((v as u64)), Err(e) => ::easyrt::reply_err(e as u8) }) },
-        4 => { let t = split_norm(arg); Some((srv.norm(t.0) as u64)) },
-        5 => { let t = split_make(arg); Some(pack_Point(srv.make(t.0, t.1)) as u64) },
-        6 => { let t = split_next_color(arg); Some(pack_Color(srv.next_color(t.0)) as u64) },
+        993596020 => { let t = split_add(arg); Some((srv.add(t.0, t.1) as u64)) },
+        3951357313 => { let t = split_mul(arg); Some((srv.mul(t.0, t.1) as u64)) },
+        3848448840 => { let t = split_div(arg); let r = srv.div(t.0, t.1); Some(match r { Ok(v) => ::easyrt::reply_ok((v as u64)), Err(e) => ::easyrt::reply_err(e as u8) }) },
+        2777358639 => { let t = split_norm(arg); Some((srv.norm(t.0) as u64)) },
+        3784070831 => { let t = split_make(arg); Some(pack_Point(srv.make(t.0, t.1)) as u64) },
+        3989228904 => { let t = split_next_color(arg); Some(pack_Color(srv.next_color(t.0)) as u64) },
         0 => { srv.stop(); None },
         _ => Some(::easyrt::reply_err(255)),
     }
@@ -264,12 +264,12 @@ pub fn dispatch<S: Server>(srv: &mut S, op: u32, arg: u32) -> Option<u64> {
 /// returns Some(out_len) or None to stop. in_words excludes the opcode.
 pub fn dispatch_v<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64]) -> Option<usize> {
     match op {
-        8 => {
+        2306072792 => {
             let s = unpack_Seg_w(&inw[0..2]);
             let v = srv.seg_len2(s);
             Some(write_val_u32(v, out))
         }
-        9 => {
+        3600221441 => {
             let p = unpack_Point(inw[0] as u32);
             let q = unpack_Point(inw[1] as u32);
             let v = srv.dist2(p, q);
@@ -292,7 +292,7 @@ pub fn dispatch_region<S: Server>(srv: &mut S, op: u32, inw: &[u64], in_cap: i64
     let __buflen = inw[inw.len() - 1] as usize;
     let __sh = ::easyrt::recv_buffer(__buflen)?;
     match op {
-        7 => {
+        4076013416 => {
             let __base = 0usize;
             let __n_data = inw[inw.len() - 2] as usize;
             let data = &__sh.as_slice()[..__n_data.min(__sh.len())];

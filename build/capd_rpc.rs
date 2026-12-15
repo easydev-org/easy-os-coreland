@@ -4,9 +4,9 @@ pub const VERSION: u32 = 1;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Op {
-    Ping = 1,
-    Getcap = 2,
-    Usecap = 3,
+    Ping = 375255177,
+    Getcap = 520762837,
+    Usecap = 1881217316,
     Stop = 0,
 }
 impl Op { pub fn code(self) -> u32 { self as u32 } }
@@ -92,7 +92,7 @@ pub trait Server {
 /// Dispatch a single-word request (narrow methods); None = stop.
 pub fn dispatch<S: Server>(srv: &mut S, op: u32, arg: u32) -> Option<u64> {
     match op {
-        1 => { let t = split_ping(arg); Some((srv.ping(t.0) as u64)) },
+        375255177 => { let t = split_ping(arg); Some((srv.ping(t.0) as u64)) },
         0 => { srv.stop(); None },
         _ => Some(::easyrt::reply_err(255)),
     }
@@ -111,13 +111,13 @@ pub fn dispatch_v<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64])
 /// out_cap_slot_or_-1)). Input words (inw) exclude the opcode and any caps.
 pub fn dispatch_cap<S: Server>(srv: &mut S, op: u32, inw: &[u64], out: &mut [u64], in_cap: i64) -> Option<(usize, i64)> {
     match op {
-        2 => {
+        520762837 => {
             let id = inw[0] as u8;
             let v = srv.getcap(id);
             let _ = out;
             Some((0usize, if v.0 == u64::MAX { -1 } else { v.0 as i64 }))
         }
-        3 => {
+        1881217316 => {
             let c = CapSlot(in_cap as u64);
             let x = inw[0] as u16;
             let v = srv.usecap(c, x);
