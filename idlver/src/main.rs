@@ -17,8 +17,7 @@ const CLI: &[u8] = include_bytes!("calcclient.elf");
 const OK: u64 = 0x6340;
 const BAD: u64 = 0x63B0;
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x6301); // IDLVER_UP
     // Two Endpoint OBJECTS (request + reply). No numeric ids anywhere.
     let req = match e::create_endpoint(e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT) {
@@ -28,15 +27,17 @@ pub extern "C" fn _start() -> ! {
         Some(s) => s, None => { e::log(0x63E2); e::exit(1) }
     };
 
-    let srv = match e::spawn(SRV) { Some(t) => t, None => { e::log(0x63E3); e::exit(1) } };
+    let srv = match e::spawn_suspended(SRV) { Some(t) => t, None => { e::log(0x63E3); e::exit(1) } };
     // Server: EP#0 request (RECV), EP#1 reply (SEND) — in this order.
     let _ = e::cap_copy_named(req, srv, e::CAP_RECV, manifest::endpoint::REQ);
     let _ = e::cap_copy_named(rep, srv, e::CAP_SEND, manifest::endpoint::REP);
+    let _ = e::start_task(srv);
 
-    let cli = match e::spawn(CLI) { Some(t) => t, None => { e::log(0x63E4); e::exit(1) } };
+    let cli = match e::spawn_suspended(CLI) { Some(t) => t, None => { e::log(0x63E4); e::exit(1) } };
     // Client: EP#0 request (SEND), EP#1 reply (RECV) — same order.
     let _ = e::cap_copy_named(req, cli, e::CAP_SEND, manifest::endpoint::REQ);
     let _ = e::cap_copy_named(rep, cli, e::CAP_RECV, manifest::endpoint::REP);
+    let _ = e::start_task(cli);
 
     // Wait for the client to finish; its exit code is 0 iff every assertion held.
     let code = e::wait(cli);
@@ -48,3 +49,5 @@ pub extern "C" fn _start() -> ! {
         e::exit(1)
     }
 }
+
+e::easy_entry!(main);
