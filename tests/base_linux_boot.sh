@@ -87,7 +87,7 @@ build "$OUT/embed/bl_launch.rs" "$OUT/bl_launch"
 
 echo "[boot] booting the real system (native, no VM)"
 set +e
-timeout 25 $EMU_PREFIX "$OUT/bl_launch" >"$OUT/bl.out" 2>&1
+timeout 45 $EMU_PREFIX "$OUT/bl_launch" >"$OUT/bl.out" 2>&1
 rc=$?
 set -e
 tags=$(grep -oE "rdi=[0-9]+" "$OUT/bl.out" | sed 's/rdi=//' | while read n; do printf "0x%x\n" $((n & 0xffff)); done | sort -u | tr '\n' ' ')

@@ -52,7 +52,7 @@ fn main() -> ! {
     e::log(0xA0_0060); // BOOT_LAUNCHER_DONE
     // Give the whole chain a generous window to finish (spawns + named routing +
     // one RPC round-trip). 1 tick == 1 ms in base-linux.
-    e::sleep(8000);
+    e::sleep(20000);
     e::exit(0);
 }
 

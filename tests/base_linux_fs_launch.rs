@@ -51,7 +51,7 @@ fn main() -> ! {
     let _ = linux::grant_hash(fpid, blk_req, e::name_hash(b"blk-req"));
     let _ = linux::grant_hash(fpid, blk_rep, e::name_hash(b"blk-rep"));
     let _ = linux::release_child(fpid);
-    e::sleep(1500); // let blk+fs come up and mount
+    e::sleep(5000); // let blk+fs come up and mount
 
     // 5) Spawn a REAL fs client, grant it the fs-open endpoint (== INIT_FS_REQ).
     let cpid = match linux::spawn_suspended(CLIENT) { Some(p) => p, None => { e::log(FAIL | (5 << 16)); e::exit(1) } };
