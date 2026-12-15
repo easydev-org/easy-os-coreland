@@ -111,7 +111,14 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=9a51af2aaf0030485a3bf1fb5b73791c55300eeb#9a51af2aaf0030485a3bf1fb5b73791c55300eeb"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=6cb69eebb1d4294ca7871921af69f108cef2b1fa#6cb69eebb1d4294ca7871921af69f108cef2b1fa"
+
+[[package]]
+name = "livever"
+version = "0.1.0"
+dependencies = [
+ "libeasyrt",
+]
 
 [[package]]
 name = "managed"
@@ -162,6 +169,13 @@ dependencies = [
  "libeasyrt",
  "manifest",
  "smoltcp",
+]
+
+[[package]]
+name = "reapver"
+version = "0.1.0"
+dependencies = [
+ "libeasyrt",
 ]
 
 [[package]]
