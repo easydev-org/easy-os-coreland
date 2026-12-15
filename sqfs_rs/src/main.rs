@@ -584,8 +584,7 @@ impl e::Server for SqfsServer {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(UP);
     {
         use core::sync::atomic::Ordering;
@@ -602,3 +601,5 @@ pub extern "C" fn _start() -> ! {
     e::log(PARSED);
     e::serve_server_session(req_ep(), SqfsServer { fs })
 }
+
+easyrt::easy_entry!(main);
