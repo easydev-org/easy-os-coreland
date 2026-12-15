@@ -14,6 +14,7 @@ members = [
     "calcserver_rs",
     "idlver",
     "init_rs",
+    "sessionver",
     "minixfs_rs",
     "netstack_rs",
     "sqfs_rs",
@@ -28,7 +29,7 @@ opt-level = 2
 [workspace.dependencies]
 # All shared crates are pinned by git so the workspace builds from any checkout
 # (no requirement that sibling repos be checked out at particular relative paths).
-libeasyrt = { git = "https://github.com/easydev-org/easy-os-libeasyrt.git", rev = "52f857bcd171494999a864a329a75bed7bb64d01" }
+libeasyrt = { git = "https://github.com/easydev-org/easy-os-libeasyrt.git", rev = "3306d95540403600ff79a2ded4aa462e81d41d3c" }
 stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", rev = "d2249245d92d3c2a955a2e47a69d872f5258acec" }
 manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "5ed2382cd1c1f99c3ff9fe5e3367d025bfff94e5" }
 wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "5ed2382cd1c1f99c3ff9fe5e3367d025bfff94e5" }

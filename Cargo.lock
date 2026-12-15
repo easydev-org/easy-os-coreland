@@ -111,7 +111,7 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=52f857bcd171494999a864a329a75bed7bb64d01#52f857bcd171494999a864a329a75bed7bb64d01"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=3306d95540403600ff79a2ded4aa462e81d41d3c#3306d95540403600ff79a2ded4aa462e81d41d3c"
 
 [[package]]
 name = "managed"
@@ -155,6 +155,13 @@ dependencies = [
  "libeasyrt",
  "manifest",
  "smoltcp",
+]
+
+[[package]]
+name = "sessionver"
+version = "0.1.0"
+dependencies = [
+ "libeasyrt",
 ]
 
 [[package]]
