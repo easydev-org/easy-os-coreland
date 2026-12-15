@@ -94,7 +94,7 @@ pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 45 "rdi=25599|rdi=25482" -- \
  -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
-  -drive id=hd0,file="$W/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
+  -drive id=hd0,file="$W/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 
