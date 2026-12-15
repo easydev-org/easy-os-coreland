@@ -29,14 +29,22 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "[A4] building easyrt (linux-gnu)"
 ( cd "$RT" && RUSTFLAGS="-C panic=abort -C opt-level=2" \
-    cargo build --target x86_64-unknown-linux-gnu 2>&1 \
+    cargo build --target x86_64-unknown-linux-gnu --offline 2>&1 \
     | grep -iE "^error|error\[" && exit 1 || true )
 LIB="$RT/target/x86_64-unknown-linux-gnu/debug/libeasyrt.rlib"
 
 echo "[A4] building manifest (linux-gnu)"
-( cd "$M" && cargo build --target x86_64-unknown-linux-gnu 2>&1 \
+# Build manifest in isolation: in CI it lives under a checkout that has a
+# [workspace] (the servers repo), so a bare `cargo build` there errors "believes
+# it's in a workspace when it's not". Copy it to a scratch dir with [workspace].
+MB="$OUT/manifest-build"
+rm -rf "$MB"; mkdir -p "$MB"
+cp -f "$M/Cargo.toml" "$MB/Cargo.toml"
+cp -rf "$M/src" "$MB/src"
+if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
+( cd "$MB" && cargo build --target x86_64-unknown-linux-gnu 2>&1 \
     | grep -iE "^error|error\[" && exit 1 || true )
-MRLIB="$M/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
+MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
 [ -f "$MRLIB" ] || { echo "manifest rlib missing"; exit 1; }
 
 # calcserver includes "../../build/calc_rpc.rs"; mirror that layout in a temp dir.
