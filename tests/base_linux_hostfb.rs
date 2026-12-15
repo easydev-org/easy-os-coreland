@@ -20,6 +20,7 @@ use easyrt::linux;
 const UP: u64 = 0xB801;
 const PRESENTED: u64 = 0xB802;
 const BAD: u64 = 0xB8AD;
+const PRESENT_FAIL: u64 = 0xB8AE;
 
 include!("hostfb_path.rs"); // const HOSTFB_PATH: &[u8]  (host file to "scan out" into)
 
@@ -52,12 +53,19 @@ fn main() -> ! {
             e::sleep(50);
         }
         // "Scan out": write the whole composed framebuffer to the host sink file.
+        // PRESENTED is logged ONLY when the bytes actually hit the host file, so a
+        // failed open/write can never masquerade as a successful present.
+        let mut presented = false;
         if let Some(fd) = fd {
             let bytes = e::slice_at(base, (pages as usize) * 4096);
-            let _ = linux::host_pwrite(fd, bytes, 0);
+            let n = linux::host_pwrite(fd, bytes, 0);
+            presented = n == bytes.len();
+        }
+        if !presented {
+            e::log(PRESENT_FAIL | (frames & 0xffff));
         }
         frames += 1;
-        if frames <= 4 { e::log(PRESENTED | ((frames & 0xffff) << 16)); }
+        if presented && frames <= 4 { e::log(PRESENTED | ((frames & 0xffff) << 16)); }
     }
 }
 
