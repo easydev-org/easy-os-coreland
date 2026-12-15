@@ -111,7 +111,7 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=6cb69eebb1d4294ca7871921af69f108cef2b1fa#6cb69eebb1d4294ca7871921af69f108cef2b1fa"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=4ec314c3d505995a6806e68b90f4adc01f22be18#4ec314c3d505995a6806e68b90f4adc01f22be18"
 
 [[package]]
 name = "livever"

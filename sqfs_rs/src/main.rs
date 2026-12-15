@@ -508,7 +508,10 @@ impl e::Server for SqfsServer {
         let buf = req.data;
         let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
         let op = req.op;
-        let rep = if op == e::fs::SOP_SIZE {
+        // Every op returns Result<u64, errno>; encoded once at the end via the
+        // unified reply envelope (bit63=error). This distinguishes "missing file"
+        // (Err NOENT) from "0-byte file" (Ok(0)) — impossible with a raw 0.
+        let r: Result<u64, u32> = if op == e::fs::SOP_SIZE {
             match buf {
                 Some(b) => {
                     let mut pbuf = [0u8; 256];
@@ -518,13 +521,14 @@ impl e::Server for SqfsServer {
                         Some((iref, _t)) => {
                             if fs.inode(iref, &mut ibuf[..]).is_some() {
                                 let ty = rd16(&ibuf[..], 0);
-                                if ty == 2 || ty == 9 { fs.file_size(&ibuf[..]) as u64 } else { 0 }
-                            } else { 0 }
+                                if ty == 2 || ty == 9 { Ok(fs.file_size(&ibuf[..]) as u64) }
+                                else { Err(e::fs::ERR_ISDIR) }
+                            } else { Err(e::fs::ERR_IO) }
                         }
-                        None => 0,
+                        None => Err(e::fs::ERR_NOENT),
                     }
                 }
-                None => 0,
+                None => Err(e::fs::ERR_INVAL),
             }
         } else if op == e::fs::SOP_READ {
             match buf {
@@ -532,23 +536,30 @@ impl e::Server for SqfsServer {
                     let mut pbuf = [0u8; 256];
                     let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                     pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                    let mut ok = false;
-                    if let Some((iref, _t)) = fs.lookup(&pbuf[..pl]) {
-                        if fs.inode(iref, &mut ibuf[..]).is_some() {
-                            let ty = rd16(&ibuf[..], 0);
-                            if ty == 2 || ty == 9 { ok = true; }
-                        }
-                    }
-                    if !ok { 0 } else {
-                        let ino = ibuf.clone();
-                        let hdr = e::fs::SESS_HDR;
-                        if b.len() < hdr { 0 } else {
-                            let dst = &mut b.as_mut_slice()[hdr..];
-                            match fs.read_file(&ino[..], dst) { Some(n) => n as u64, None => 0 }
+                    match fs.lookup(&pbuf[..pl]) {
+                        None => Err(e::fs::ERR_NOENT),
+                        Some((iref, _t)) => {
+                            if fs.inode(iref, &mut ibuf[..]).is_none() { Err(e::fs::ERR_IO) }
+                            else {
+                                let ty = rd16(&ibuf[..], 0);
+                                if ty != 2 && ty != 9 { Err(e::fs::ERR_ISDIR) }
+                                else {
+                                    let ino = ibuf.clone();
+                                    let hdr = e::fs::SESS_HDR;
+                                    if b.len() < hdr { Err(e::fs::ERR_INVAL) }
+                                    else {
+                                        let dst = &mut b.as_mut_slice()[hdr..];
+                                        match fs.read_file(&ino[..], dst) {
+                                            Some(n) => Ok(n as u64),
+                                            None => Err(e::fs::ERR_IO),
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                None => 0,
+                None => Err(e::fs::ERR_INVAL),
             }
         } else if op == e::fs::SOP_STAT {
             match buf {
@@ -557,24 +568,29 @@ impl e::Server for SqfsServer {
                     let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                     pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
                     match fs.lookup(&pbuf[..pl]) {
+                        None => Err(e::fs::ERR_NOENT),
                         Some((iref, _t)) => {
-                            if fs.inode(iref, &mut ibuf[..]).is_none() { 0 } else {
+                            if fs.inode(iref, &mut ibuf[..]).is_none() { Err(e::fs::ERR_IO) }
+                            else {
                                 let isdir = rd16(&ibuf[..], 0) == 1 || rd16(&ibuf[..], 0) == 8;
                                 let sz = fs.file_size(&ibuf[..]);
-                                (if isdir {1u64<<63} else {0}) | (sz & 0x7fff_ffff_ffff)
+                                Ok(e::Stat { is_dir: isdir, size: sz }.to_word())
                             }
                         }
-                        None => 0,
                     }
                 }
-                None => 0,
+                None => Err(e::fs::ERR_INVAL),
             }
         } else if op == e::fs::SOP_OPEN_READ {
-            1
+            Ok(1)
         } else {
-            0
+            Err(e::fs::ERR_INVAL)
         };
-        e::Action::Reply(rep)
+        let rep = match r {
+            Ok(v) => e::Reply::ok(v),
+            Err(e) => e::Reply::err(e),
+        };
+        e::Action::Reply(rep.word())
     }
 }
 

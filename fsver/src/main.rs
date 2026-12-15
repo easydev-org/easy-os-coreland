@@ -43,6 +43,32 @@ fn server_main() -> ! {
         }
         i += 1;
     }
+
+    // ---- Mature error semantics: distinguish "missing" from "empty" ----------
+    // With the raw-0 protocol these were indistinguishable. Now:
+    //   * a MISSING path  -> Err(ERR_NOENT)
+    //   * an EMPTY file   -> Ok(len 0)
+    //   * try_stat on each also reports Ok/Err correctly.
+    match sess.try_read_all(b"/does-not-exist.bin") {
+        Err(e::fs::ERR_NOENT) => e::log(0x6270),        // missing -> NOENT  (correct)
+        Err(_) => e::log(0x6271),                       // wrong errno
+        Ok(_) => e::log(0x6272),                        // WRONG: missing read as success
+    }
+    match sess.try_read_all(b"/empty.txt") {
+        Ok((_, 0)) => e::log(0x6273),                   // empty -> Ok(len 0) (correct)
+        Ok((_, n)) => e::log(0x6274 | (((n as u64) & 0xffff) << 16)), // WRONG: non-zero len
+        Err(_) => e::log(0x6275),                       // WRONG: empty read as error
+    }
+    match sess.try_stat(b"/does-not-exist.bin") {
+        Err(e::fs::ERR_NOENT) => e::log(0x6276),        // stat missing -> NOENT
+        _ => e::log(0x6277),
+    }
+    match sess.try_stat(b"/small.txt") {
+        Ok(s) if !s.is_dir && s.size == 6 => e::log(0x6278), // stat file size 6
+        Ok(s) => e::log(0x6279 | (((s.size as u64) & 0xffff) << 16)),
+        Err(_) => e::log(0x627A),
+    }
+
     e::log(0x61FF);
     e::exit(0)
 }

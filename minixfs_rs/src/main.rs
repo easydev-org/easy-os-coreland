@@ -683,7 +683,7 @@ impl e::Server for MinixSrv {
         let op = req.op;
         let arg = req.arg;
         let buf = req.data;
-        let __r: Option<u64> = (|| {
+        let __r: Result<u64, u32> = (|| {
         let fs = unsafe { &*core::ptr::addr_of!(FS_STATIC) };
         let mut ibuf = [0u8; INO_SIZE];
         match op {
@@ -695,14 +695,14 @@ impl e::Server for MinixSrv {
                         pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
                         match fs.lookup(&pbuf[..pl]) {
                             Some(ino) => {
-                                if fs.read_inode(ino, &mut ibuf) && !fs.ino_is_dir(&ibuf) {
-                                    Some(fs.ino_size(&ibuf) as u64)
-                                } else { Some(0) }
+                                if !fs.read_inode(ino, &mut ibuf) { Err(e::fs::ERR_IO) }
+                                else if fs.ino_is_dir(&ibuf) { Err(e::fs::ERR_ISDIR) }
+                                else { Ok(fs.ino_size(&ibuf) as u64) }
                             }
-                            None => Some(0),
+                            None => Err(e::fs::ERR_NOENT),
                         }
                     }
-                    None => Some(0),
+                    None => Err(e::fs::ERR_INVAL),
                 }
             }
             x if x == e::fs::SOP_READ => {
@@ -711,20 +711,22 @@ impl e::Server for MinixSrv {
                         let mut pbuf = [0u8; 256];
                         let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                         pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                        let got = match fs.lookup(&pbuf[..pl]) {
+                        match fs.lookup(&pbuf[..pl]) {
+                            None => Err(e::fs::ERR_NOENT),
                             Some(ino) => {
-                                if !fs.read_inode(ino, &mut ibuf) || fs.ino_is_dir(&ibuf) { 0 } else {
+                                if !fs.read_inode(ino, &mut ibuf) { Err(e::fs::ERR_IO) }
+                                else if fs.ino_is_dir(&ibuf) { Err(e::fs::ERR_ISDIR) }
+                                else {
                                     let mut copy = [0u8; INO_SIZE]; copy.copy_from_slice(&ibuf);
                                     let hdr = e::fs::SESS_HDR;
+                                    if b.len() < hdr { return Err(e::fs::ERR_INVAL); }
                                     let cap = core::cmp::min(b.len() - hdr, fs.ino_size(&copy));
-                                    fs.read_file(&copy, &mut b.as_mut_slice()[hdr..], cap)
+                                    Ok(fs.read_file(&copy, &mut b.as_mut_slice()[hdr..], cap) as u64)
                                 }
                             }
-                            None => 0,
-                        };
-                        Some(got as u64)
+                        }
                     }
-                    None => Some(0),
+                    None => Err(e::fs::ERR_INVAL),
                 }
             }
             x if x == e::fs::SOP_WRITE => {
@@ -740,7 +742,7 @@ impl e::Server for MinixSrv {
                             Some(i) => i,
                             None => {
                                 let nino = fs.alloc_inode();
-                                if nino == 0 { return Some(0); }
+                                if nino == 0 { return Err(e::fs::ERR_NOSPC); }
                                 let mut ib = [0u8; INO_SIZE];
                                 wr16(&mut ib, 0, 0o100644);
                                 ib[13] = 1;
@@ -751,10 +753,9 @@ impl e::Server for MinixSrv {
                                 nino
                             }
                         };
-                        let w = fs.write_file(ino, &b.as_slice()[dstart..dstart + dlen]);
-                        Some(w as u64)
+                        Ok(fs.write_file(ino, &b.as_slice()[dstart..dstart + dlen]) as u64)
                     }
-                    None => Some(0),
+                    None => Err(e::fs::ERR_INVAL),
                 }
             }
             x if x == e::fs::SOP_STAT => {
@@ -765,23 +766,28 @@ impl e::Server for MinixSrv {
                         pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
                         match fs.lookup(&pbuf[..pl]) {
                             Some(ino) => {
-                                if !fs.read_inode(ino, &mut ibuf) { Some(0) } else {
+                                if !fs.read_inode(ino, &mut ibuf) { Err(e::fs::ERR_IO) }
+                                else {
                                     let isdir = fs.ino_is_dir(&ibuf);
                                     let sz = fs.ino_size(&ibuf) as u64;
-                                    Some((if isdir {1u64<<63} else {0}) | (sz & 0x7fff_ffff_ffff))
+                                    Ok(e::Stat { is_dir: isdir, size: sz }.to_word())
                                 }
                             }
-                            None => Some(0),
+                            None => Err(e::fs::ERR_NOENT),
                         }
                     }
-                    None => Some(0),
+                    None => Err(e::fs::ERR_INVAL),
                 }
             }
-            x if x == e::fs::SOP_OPEN_READ => Some(1),
-            _ => Some(0),
+            x if x == e::fs::SOP_OPEN_READ => Ok(1),
+            _ => Err(e::fs::ERR_INVAL),
         }
         })();
-        e::Action::Reply(__r.unwrap_or(0))
+        let rep = match __r {
+            Ok(v) => e::Reply::ok(v),
+            Err(e) => e::Reply::err(e),
+        };
+        e::Action::Reply(rep.word())
     }
 }
 

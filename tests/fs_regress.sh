@@ -16,6 +16,7 @@ W=/tmp/fsreg
 rm -rf "$W"; mkdir -p "$W/root"
 cd "$W/root"
 printf "hello\n" > small.txt
+: > empty.txt
 python3 - <<PY
 open("frag.txt","wb").write(bytes((i*5+1)&0xff for i in range(3000)))
 open("direct7k.bin","wb").write(bytes((i*7+3)&0xff for i in range(7168)))
@@ -44,4 +45,4 @@ bash "$HERE/_qemu_run.sh" /tmp/fsreg.log 120 "rdi=25087" -- \
   -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -initrd /tmp/fsboot.cpio -kernel "$K/build/kernel.elf"
-python3 /tmp/fsreg_verify.py
+python3 "$HERE/fsreg_verify.py"

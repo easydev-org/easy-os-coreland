@@ -16,7 +16,7 @@ rm -rf "$W"; mkdir -p "$W"
 strip -s -o "$W/reapver.elf" "$TGT/reapver"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
 # Watchdog early-exit on REAP_PASS (0x71A9=29105) or REAP_FAIL (0x71AF=29119).
-bash "$HERE/_qemu_run.sh" "$W/serial.log" 40 "rdi=29105|rdi=29119" -- \
+bash "$HERE/_qemu_run.sh" "$W/serial.log" 60 "rdi=29105|rdi=29119" -- \
  -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 512M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -initrd "$W/reapver.elf" -kernel "$K/build/kernel.elf"

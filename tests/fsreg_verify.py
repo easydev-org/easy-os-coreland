@@ -22,5 +22,17 @@ for i,f in enumerate(files):
     match=(glen==hlen and guest==hfnv)
     print("  %-14s guest len=%d fnv=%#010x | host len=%d fnv=%#010x  %s" % (f,glen,guest,hlen,hfnv,"OK" if match else "MISMATCH"))
     if not match: ok=False
+# Mature error semantics: missing -> NOENT, empty -> Ok(0), stat correct.
+sem = {0x6270:"missing_read_noent", 0x6273:"empty_read_ok0",
+       0x6276:"missing_stat_noent", 0x6278:"stat_file_ok"}
+for tag,name in sem.items():
+    hit = len(g(tag)) > 0
+    print("  semantics %-20s %s" % (name, "OK" if hit else "MISSING"))
+    if not hit: ok=False
+# Any explicit WRONG-semantics marker fails the test.
+wrong = [0x6271,0x6272,0x6274,0x6275,0x6277,0x6279,0x627A]
+for w in wrong:
+    if g(w):
+        print("  SEMANTICS WRONG marker %#06x present" % w); ok=False
 print("SEQ:", "ALL_PASS" if ok else "FAIL")
 sys.exit(0 if ok else 2)
