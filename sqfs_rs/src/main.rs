@@ -499,6 +499,85 @@ fn read_path() -> &'static [u8] {
 // sqfs is READ-ONLY: reads are whole-file (path in the client's own buffer) so no
 // per-session open-file handle is needed, but each client still gets its OWN
 // endpoint + buffer — sessions are isolated and can be closed independently.
+// ---- sqfs as a unified `Server` (per-client Genode File_system session) ------
+struct SqfsServer { fs: Fs }
+
+impl e::Server for SqfsServer {
+    fn handle(&mut self, req: e::Request) -> e::Action {
+        let fs = &self.fs;
+        let buf = req.data;
+        let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
+        let op = req.op;
+        let rep = if op == e::fs::SOP_SIZE {
+            match buf {
+                Some(b) => {
+                    let mut pbuf = [0u8; 256];
+                    let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
+                    pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
+                    match fs.lookup(&pbuf[..pl]) {
+                        Some((iref, _t)) => {
+                            if fs.inode(iref, &mut ibuf[..]).is_some() {
+                                let ty = rd16(&ibuf[..], 0);
+                                if ty == 2 || ty == 9 { fs.file_size(&ibuf[..]) as u64 } else { 0 }
+                            } else { 0 }
+                        }
+                        None => 0,
+                    }
+                }
+                None => 0,
+            }
+        } else if op == e::fs::SOP_READ {
+            match buf {
+                Some(mut b) => {
+                    let mut pbuf = [0u8; 256];
+                    let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
+                    pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
+                    let mut ok = false;
+                    if let Some((iref, _t)) = fs.lookup(&pbuf[..pl]) {
+                        if fs.inode(iref, &mut ibuf[..]).is_some() {
+                            let ty = rd16(&ibuf[..], 0);
+                            if ty == 2 || ty == 9 { ok = true; }
+                        }
+                    }
+                    if !ok { 0 } else {
+                        let ino = ibuf.clone();
+                        let hdr = e::fs::SESS_HDR;
+                        if b.len() < hdr { 0 } else {
+                            let dst = &mut b.as_mut_slice()[hdr..];
+                            match fs.read_file(&ino[..], dst) { Some(n) => n as u64, None => 0 }
+                        }
+                    }
+                }
+                None => 0,
+            }
+        } else if op == e::fs::SOP_STAT {
+            match buf {
+                Some(b) => {
+                    let mut pbuf = [0u8; 256];
+                    let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
+                    pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
+                    match fs.lookup(&pbuf[..pl]) {
+                        Some((iref, _t)) => {
+                            if fs.inode(iref, &mut ibuf[..]).is_none() { 0 } else {
+                                let isdir = rd16(&ibuf[..], 0) == 1 || rd16(&ibuf[..], 0) == 8;
+                                let sz = fs.file_size(&ibuf[..]);
+                                (if isdir {1u64<<63} else {0}) | (sz & 0x7fff_ffff_ffff)
+                            }
+                        }
+                        None => 0,
+                    }
+                }
+                None => 0,
+            }
+        } else if op == e::fs::SOP_OPEN_READ {
+            1
+        } else {
+            0
+        };
+        e::Action::Reply(rep)
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
@@ -508,90 +587,12 @@ pub extern "C" fn _start() -> ! {
         DRV_REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
         DRV_REP_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
     }
-    // The block driver DMAs into a shared page we own (SharedPage#0). This is the
-    // DISK I/O buffer (read_bytes), independent of client sessions.
+    // Disk-I/O DMA page (blk driver writes here); independent of client sessions.
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
     // SAFETY: single-task static, written once at startup.
     unsafe { PG = page_va; }
     let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
     e::log(PARSED);
-
-    // Serve per-client sessions on the fs OPEN endpoint (FS_REQ is now the OPEN ep).
-    e::serve_session(req_ep(), |_idx, _sess, op, arg, buf| { e::log(0x7041 | ((arg as u64 & 0xffff)<<16)); e::log(0x7042 | ((buf.as_ref().map(|b|b.len()).unwrap_or(0) as u64 & 0xffff)<<16));
-        let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
-        match op {
-            // SOP_SIZE: path in buf[0..]; reply file size (0 if none/not a file).
-            x if x == e::fs::SOP_SIZE => {
-                let mut pbuf = [0u8; 256];
-                match buf {
-                    Some(b) => {
-                        let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
-                        pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                        match fs.lookup(&pbuf[..pl]) {
-                            Some((iref, _t)) => {
-                                if fs.inode(iref, &mut ibuf[..]).is_some() {
-                                    let ty = rd16(&ibuf[..], 0);
-                                    if ty == 2 || ty == 9 { Some(fs.file_size(&ibuf[..]) as u64) } else { Some(0) }
-                                } else { Some(0) }
-                            }
-                            None => Some(0),
-                        }
-                    }
-                    None => Some(0),
-                }
-            }
-            // SOP_READ: path @buf[0..]; decode the WHOLE file into buf[SESS_HDR..];
-            // reply bytes decoded. Client then uses [SESS_HDR..SESS_HDR+n].
-            x if x == e::fs::SOP_READ => {
-                let _ = arg;
-                let got = match buf {
-                    Some(mut b) => {
-                        let mut pbuf = [0u8; 256];
-                        let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
-                        pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                        let mut ok = false;
-                        if let Some((iref, _t)) = fs.lookup(&pbuf[..pl]) {
-                            if fs.inode(iref, &mut ibuf[..]).is_some() {
-                                let ty = rd16(&ibuf[..], 0);
-                                if ty == 2 || ty == 9 { ok = true; }
-                            }
-                        }
-                        if !ok { 0 } else {
-                            let ino = ibuf.clone();
-                            let hdr = e::fs::SESS_HDR;
-                            let dst = &mut b.as_mut_slice()[hdr..];
-                            match fs.read_file(&ino[..], dst) { Some(n) => n, None => 0 }
-                        }
-                    }
-                    None => 0,
-                };
-                Some(got as u64)
-            }
-            // SOP_STAT: path @buf[0..]; reply (isdir<<63)|size.
-            x if x == e::fs::SOP_STAT => {
-                match buf {
-                    Some(b) => {
-                        let mut pbuf = [0u8; 256];
-                        let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
-                        pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                        match fs.lookup(&pbuf[..pl]) {
-                            Some((iref, _t)) => {
-                                if fs.inode(iref, &mut ibuf[..]).is_none() { Some(0) } else {
-                                    let isdir = rd16(&ibuf[..], 0) == 1 || rd16(&ibuf[..], 0) == 8;
-                                    let sz = fs.file_size(&ibuf[..]);
-                                    Some((if isdir {1u64<<63} else {0}) | (sz & 0x7fff_ffff_ffff))
-                                }
-                            }
-                            None => Some(0),
-                        }
-                    }
-                    None => Some(0),
-                }
-            }
-            // Opens aren't needed for whole-file reads; accept as a no-op success.
-            x if x == e::fs::SOP_OPEN_READ => Some(1),
-            _ => Some(0),
-        }
-    })
+    e::serve_server_session(req_ep(), SqfsServer { fs })
 }

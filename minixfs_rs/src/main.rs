@@ -675,30 +675,15 @@ fn read_path() -> &'static [u8] {
     }
 }
 
-/// Reply to the exact caller of the current request: prefer the seL4 one-shot
-/// reply capability (Call/Reply), falling back to the reply endpoint for any
-/// legacy plain-send client. Concurrent Callers are thus demultiplexed correctly.
-#[inline]
 // ---- per-client SESSION server (Genode File_system session) ----------------
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
-    e::log(UP);
-    {
-        use core::sync::atomic::Ordering;
-        REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-        DRV_REQ.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-        DRV_REP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-    }
-    // The block driver DMAs into a shared page we own (SharedPage#0): the DISK I/O
-    // buffer, independent of per-client sessions.
-    let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
-    let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
-    // SAFETY: single-task static written once at startup.
-    unsafe { PG = page_va; }
-    // FS_STATIC is .bss-resident so the mount never lives on the (small) stack.
-    if !Fs::load_into(unsafe { &mut *core::ptr::addr_of_mut!(FS_STATIC) }) { e::log(BAD); e::exit(1); }
 
-    e::serve_session(req_ep(), |_idx, _sess, op, arg, buf| {
+struct MinixSrv;
+impl e::Server for MinixSrv {
+    fn handle(&mut self, req: e::Request) -> e::Action {
+        let op = req.op;
+        let arg = req.arg;
+        let buf = req.data;
+        let __r: Option<u64> = (|| {
         let fs = unsafe { &*core::ptr::addr_of!(FS_STATIC) };
         let mut ibuf = [0u8; INO_SIZE];
         match op {
@@ -795,7 +780,30 @@ pub extern "C" fn _start() -> ! {
             x if x == e::fs::SOP_OPEN_READ => Some(1),
             _ => Some(0),
         }
-    })
+        })();
+        e::Action::Reply(__r.unwrap_or(0))
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn _start() -> ! {
+    e::log(UP);
+    {
+        use core::sync::atomic::Ordering;
+        REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        DRV_REQ.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        DRV_REP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+    }
+    // The block driver DMAs into a shared page we own (SharedPage#0): the DISK I/O
+    // buffer, independent of per-client sessions.
+    let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
+    let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
+    // SAFETY: single-task static written once at startup.
+    unsafe { PG = page_va; }
+    // FS_STATIC is .bss-resident so the mount never lives on the (small) stack.
+    if !Fs::load_into(unsafe { &mut *core::ptr::addr_of_mut!(FS_STATIC) }) { e::log(BAD); e::exit(1); }
+
+    e::serve_server_session(req_ep(), MinixSrv)
 }
 
 static mut WHOLE: [u8; 65536] = [0u8; 65536];

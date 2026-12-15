@@ -111,7 +111,7 @@ dependencies = [
 [[package]]
 name = "libeasyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=c48292ba6aa45106b847da69f3ee9596d33a97c8#c48292ba6aa45106b847da69f3ee9596d33a97c8"
+source = "git+https://github.com/easydev-org/easy-os-libeasyrt.git?rev=81ab484c1f952ef3c9e0e3499f02e7ca5472fb30#81ab484c1f952ef3c9e0e3499f02e7ca5472fb30"
 
 [[package]]
 name = "managed"
