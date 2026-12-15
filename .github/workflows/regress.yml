@@ -111,6 +111,14 @@ jobs:
           export EASY_KERNEL="$PWD/kernel-layout"
           bash tests/base_linux_desktop.sh 2>&1 | tee base_linux_desktop.log
 
+      - name: REAL sqfs (read-only squashfs) over host-file blk (base-linux sqfs)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          export EASY_KERNEL="$PWD/kernel-layout"
+          bash tests/base_linux_sqfs.sh 2>&1 | tee base_linux_sqfs.log
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -123,6 +131,7 @@ jobs:
             base_linux_fs_init.log
             base_linux_net.log
             base_linux_desktop.log
+            base_linux_sqfs.log
           if-no-files-found: ignore
 
   regress:
