@@ -57,6 +57,14 @@ jobs:
           mkdir -p userland/build/deps
           ln -sfn "$PWD" userland/build/deps/easy-os-servers
 
+      - name: Download mkmanifest.py from the kernel Release (for the manifest)
+        run: |
+          set -euo pipefail
+          base="https://github.com/${ORG}/easy-os-kernel/releases/download/${KERNEL_RELEASE_TAG}"
+          mkdir -p kernel-layout/testprog
+          curl -fsSL "$base/mkmanifest.py" -o kernel-layout/testprog/mkmanifest.py
+          test -s kernel-layout/testprog/mkmanifest.py
+
       - name: Run the REAL calcserver natively (base-linux A4)
         run: |
           set -o pipefail
@@ -64,12 +72,22 @@ jobs:
           export EASY_USERLAND="$PWD/userland"
           bash tests/base_linux_a4.sh 2>&1 | tee base_linux_a4.log
 
-      - name: Upload log on failure
+      - name: Boot the REAL init + /etc/manifest system natively (base-linux A5)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          export EASY_KERNEL="$PWD/kernel-layout"
+          bash tests/base_linux_boot.sh 2>&1 | tee base_linux_boot.log
+
+      - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: base-linux-a4-log
-          path: base_linux_a4.log
+          name: base-linux-logs
+          path: |
+            base_linux_a4.log
+            base_linux_boot.log
           if-no-files-found: ignore
 
   regress:
