@@ -30,17 +30,25 @@ cp -f "$M/Cargo.toml" "$MB/Cargo.toml"; cp -rf "$M/src" "$MB/src"
 if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
 ( cd /tmp && cargo build --manifest-path "$MB/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
 MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
-# sqfs decompresses gzip via miniz_oxide (a git dep). Build it for linux-gnu with
-# panic=abort into a dedicated dir so we can hand its rlib (+ its adler2 dep via -L)
-# to rustc for the -nostdlib sqfs link.
-MZTGT="$OUT/mz-target"
-( cd /tmp && RUSTFLAGS="-C panic=abort" CARGO_TARGET_DIR="$MZTGT" cargo build --manifest-path "$S/Cargo.toml" --target x86_64-unknown-linux-gnu --offline -p miniz_oxide 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-MZ=$(find "$MZTGT" -name "libminiz_oxide.rlib" 2>/dev/null | head -1)
-MZDEP=$(dirname "$(find "$MZTGT" -name "libadler2*.rlib" 2>/dev/null | head -1)")
+# sqfs decompresses gzip via miniz_oxide (a foreign git dep). Prefer the rlib the
+# servers workspace build already produced for linux-gnu; else build the miniz_oxide
+# SUBCRATE standalone from its git checkout in a scratch dir (minimal Cargo.toml,
+# only the adler2 registry dep, which is in the local cargo cache).
+MZ=$(find "$S/target/x86_64-unknown-linux-gnu" -name "libminiz_oxide.rlib" 2>/dev/null | head -1)
+MZDEP=$(dirname "$(find "$S/target/x86_64-unknown-linux-gnu" -name "libadler2*.rlib" 2>/dev/null | head -1)")
+if [ -z "$MZ" ]; then
+  MZSRC=$(ls -d "$HOME"/.cargo/git/checkouts/miniz_oxide-*/*/miniz_oxide 2>/dev/null | head -1)
+  [ -n "$MZSRC" ] || { echo "miniz_oxide source not found"; exit 1; }
+  MZB="$OUT/mz-build"; rm -rf "$MZB"; mkdir -p "$MZB"
+  cp -f "$MZSRC/Cargo.toml" "$MZB/Cargo.toml"; cp -rf "$MZSRC/src" "$MZB/src"
+  python3 "$HERE/miniz_rlib.py" "$MZB/Cargo.toml"
+  ( cd /tmp && RUSTFLAGS="-C panic=abort" CARGO_TARGET_DIR="$OUT/mz-target" \
+      cargo build --manifest-path "$MZB/Cargo.toml" --target x86_64-unknown-linux-gnu --offline 2>&1 | grep -iE "^error|error\\[" && exit 1 || true )
+  MZ=$(find "$OUT/mz-target" -name "libminiz_oxide.rlib" 2>/dev/null | head -1)
+  MZDEP=$(dirname "$(find "$OUT/mz-target" -name "libadler2*.rlib" 2>/dev/null | head -1)")
+fi
 [ -n "$MZ" ] || { echo "miniz_oxide rlib not built"; exit 1; }
-echo "[sqfs] miniz_oxide rlib: $MZ"
-
-# Build a real squashfs image with a known file.
+echo "[sqfs] miniz_oxide rlib: $MZ"# Build a real squashfs image with a known file.
 IMG="$OUT/disk.sqfs"; rm -rf "$OUT/root"; mkdir -p "$OUT/root"
 printf "hello from squashfs\n" > "$OUT/root/hello.txt"
 printf "second file\n" > "$OUT/root/other.txt"
