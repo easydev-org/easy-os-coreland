@@ -10,9 +10,9 @@ use easyrt as e;
 
 const N: usize = 4096;
 
-#[allow(unsafe_code)] // scoped: #[no_mangle] entry
-#[no_mangle]
-pub extern "C" fn _start() -> ! { server_main() }
+fn main() -> ! { server_main() }
+
+easyrt::easy_entry!(main);
 
 fn pat(i: usize) -> u8 { (i * 7 + 11) as u8 }
 
