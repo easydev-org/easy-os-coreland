@@ -30,13 +30,12 @@ for t in $TESTS; do
     *)
       fail=1
       # Surface WHY: dump the tail of whatever serial/log files this test wrote.
-      for L in /tmp/*.log /tmp/*/serial.log; do
-        [ -f "$L" ] || continue
-        # only recent logs (this test just ran)
-        if [ "$(find "$L" -mmin -1 2>/dev/null)" ]; then
-          echo "----- tail $L -----"; tail -n 15 "$L" || true
-        fi
-      done
+      # Dump only the SINGLE most-recently-modified log (this test's serial), so the
+      # tail is not polluted by other tests' logs.
+      L=$(ls -t /tmp/*.log /tmp/*/serial.log 2>/dev/null | head -1)
+      if [ -n "$L" ] && [ -f "$L" ]; then
+        echo "----- tail $L -----"; tail -n 20 "$L" || true
+      fi
       ;;
   esac
   pkill -9 qemu-system >/dev/null 2>&1

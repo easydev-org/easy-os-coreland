@@ -17,8 +17,8 @@ pub extern "C" fn _start() -> ! {
     let mut tries = 0u64;
     let open_ep = loop {
         if let Some(x) = e::endpoint_named(manifest::endpoint::REQ) { break x; }
-        e::yield_now(); tries += 1;
-        if tries > 5_000_000 { e::log(0x6373); e::exit(1); }
+        e::sleep(1); tries += 1;   // yield via the timer so the parent can run the grant
+        if tries > 50_000 { e::log(0x6373); e::exit(1); }
     };
     let sess = match e::FsSession::open(open_ep) { Some(s)=>s, None=>{e::log(0x6374);e::exit(1)} };
     let _ctl = match e::SharedPage::map(e::find_cap_kind(e::CAP_SHAREDPAGE).unwrap_or(0), 4096) {
