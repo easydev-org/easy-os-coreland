@@ -95,6 +95,14 @@ jobs:
           export EASY_KERNEL="$PWD/kernel-layout"
           bash tests/base_linux_fs_init.sh 2>&1 | tee base_linux_fs_init.log
 
+      - name: NETSTACK over host TCP sockets (base-linux net)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          export EASY_KERNEL="$PWD/kernel-layout"
+          bash tests/base_linux_net.sh 2>&1 | tee base_linux_net.log
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -105,6 +113,7 @@ jobs:
             base_linux_boot.log
             base_linux_fs.log
             base_linux_fs_init.log
+            base_linux_net.log
           if-no-files-found: ignore
 
   regress:
