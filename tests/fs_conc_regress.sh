@@ -6,6 +6,7 @@
 # results each pass. A crossed reply between the two clients fails the check.
 # Success = FSCONC_OK (0x635A).
 set -eu
+HERE="$(cd "$(dirname "$0")" && pwd)"
 S=/root/easy-os-userland/build/deps/easy-os-servers
 U=/root/easy-os-userland/build
 TGT=$S/target/x86_64-unknown-none/release
@@ -34,11 +35,12 @@ python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
   DIR:/bin DIR:/etc >/dev/null 2>&1
 cp "$W/disk.img" "$K/build/disk.img"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
-timeout 150 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
+bash "$HERE/_qemu_run.sh" "$W/serial.log" 150 "rdi=25434|rdi=25435" -- \
+ -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
-  -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf" > "$W/serial.log" 2>&1 || true
+  -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 python3 - "$W/serial.log" <<'PY'
 import re,sys
 d=open(sys.argv[1],"rb").read().decode("latin1")

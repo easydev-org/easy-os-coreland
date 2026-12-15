@@ -25,9 +25,10 @@ cargo build --release -p idlver >/dev/null 2>&1
 strip -s -o "$W/idlver.elf" "$TGT/idlver"
 # Boot a raw ELF initrd (the kernel treats a non-cpio module as the root task ELF).
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
-timeout 40 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 512M \
+bash "$HERE/_qemu_run.sh" "$W/serial.log" 40 "rdi=25408" -- \
+ -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 512M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
-  -initrd "$W/idlver.elf" -kernel "$K/build/kernel.elf" > "$W/serial.log" 2>&1 || true
+  -initrd "$W/idlver.elf" -kernel "$K/build/kernel.elf"
 
 python3 - "$W/serial.log" <<'PY'
 import re,sys

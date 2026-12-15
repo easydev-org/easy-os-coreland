@@ -78,11 +78,12 @@ python3 /root/easy-os-userland/tools/mkcpio.py "$W/boot.cpio" \
   DIR:/bin DIR:/etc >/dev/null 2>&1
 cp "$W/disk.img" "$K/build/disk.img"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
-timeout 40 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
+bash "$HERE/_qemu_run.sh" "$W/serial.log" 40 "rdi=25599|rdi=25482" -- \
+ -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
-  -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf" > "$W/serial.log" 2>&1 || true
+  -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 
 # Strict fsck gate: the guest-written disk MUST be fully clean (no i_nlinks /
 # counted / bitmap warnings). fsck.minix prints fixed issues to stdout even with

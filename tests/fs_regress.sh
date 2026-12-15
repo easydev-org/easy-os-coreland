@@ -2,6 +2,7 @@
 # fs_regress.sh — rigorous fs regression. Build a squashfs with every size class,
 # boot the product chain with fsver as /bin/init, verify each file len + FNV-1a.
 set -eu
+HERE="$(cd "$(dirname "$0")" && pwd)"
 S=/root/easy-os-userland/build/deps/easy-os-servers
 U=/root/easy-os-userland/build
 TGT=/root/easy-os-userland/build/deps/easy-os-servers/target/x86_64-unknown-none/release
@@ -37,9 +38,10 @@ python3 /root/easy-os-kernel/testprog/mkmanifest.py /tmp/manifest.bin "name=x,pa
 python3 /root/easy-os-userland/tools/mkcpio.py /tmp/fsboot.cpio /tmp/f_bootinit_rs.elf:/init /tmp/f_virtio_blk_rs.elf:/bin/blk /tmp/f_sqfs_rs.elf:/bin/sqfs /tmp/f_fsver.elf:/bin/init /tmp/f_switchctl_rs.elf:/bin/switchctl /tmp/manifest.bin:/etc/manifest DIR:/bin DIR:/etc >/dev/null 2>&1
 cp "$W/disk.img" "$K/build/disk.img"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
-timeout 120 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
+bash "$HERE/_qemu_run.sh" /tmp/fsreg.log 120 "rdi=25087" -- \
+ -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
-  -initrd /tmp/fsboot.cpio -kernel "$K/build/kernel.elf" > /tmp/fsreg.log 2>&1 || true
+  -initrd /tmp/fsboot.cpio -kernel "$K/build/kernel.elf"
 python3 /tmp/fsreg_verify.py

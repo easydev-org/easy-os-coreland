@@ -114,12 +114,13 @@ print("HOST ref body bytes:", len(d)-i-4 if i>=0 else len(d))
 PY
 
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
-timeout 180 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
+bash "$HERE/_qemu_run.sh" "$W/serial.log" 120 "rdi=29183" -- \
+ -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
-  -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf" > "$W/serial.log" 2>&1 || true
+  -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 
 # 3) Verify: read /download.html off the disk, assert it's the real example.org page.
 python3 - "$K/build/disk.img" <<'PY'

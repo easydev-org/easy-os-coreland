@@ -6,6 +6,7 @@
 # exercises the full Genode-style TCP terminal: only lengths cross the IPC
 # boundary; bulk bytes travel through the shared region.
 set -eu
+HERE="$(cd "$(dirname "$0")" && pwd)"
 S=/root/easy-os-userland/build/deps/easy-os-servers
 U=/root/easy-os-userland/build
 K=/root/easy-os-kernel
@@ -48,12 +49,13 @@ PY
 python3 /tmp/netreg/host.py > /tmp/netreg/host.log 2>&1 &
 HP=$!
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
-timeout 45 taskset -c 0,2 qemu-system-x86_64 -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
+bash "$HERE/_qemu_run.sh" /tmp/netreg/serial.log 45 "rdi=29183" -- \
+ -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$K/build/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
-  -initrd /tmp/netreg/boot.cpio -kernel "$K/build/kernel.elf" > /tmp/netreg/serial.log 2>&1 || true
+  -initrd /tmp/netreg/boot.cpio -kernel "$K/build/kernel.elf"
 wait $HP 2>/dev/null || true
 cat /tmp/netreg/host.log
 python3 - <<'PY'
