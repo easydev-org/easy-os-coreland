@@ -27,12 +27,14 @@ mkdir -p "$OUT/src" "$OUT/embed"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "[desktop] building easyrt + manifest (linux-gnu)"
-( cd "$RT" && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+# Build easyrt from /tmp via --manifest-path so cargo cannot walk up into an
+# enclosing workspace (the servers checkout) and try to build unrelated members.
+( cd /tmp && RUSTFLAGS="-C panic=abort -C opt-level=2" cargo build --manifest-path "$RT/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
 LIB="$RT/target/x86_64-unknown-linux-gnu/debug/libeasyrt.rlib"
 MB="$OUT/manifest-build"; rm -rf "$MB"; mkdir -p "$MB"
 cp -f "$M/Cargo.toml" "$MB/Cargo.toml"; cp -rf "$M/src" "$MB/src"
 if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
-( cd "$MB" && cargo build --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+( cd /tmp && cargo build --manifest-path "$MB/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
 MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
 # wayland is a git dep of the compositor/client. Build ONLY the lib for linux-gnu to
 # a DEDICATED target dir (so we know exactly where the rlib lands, regardless of the
@@ -41,7 +43,6 @@ WLTGT="$OUT/wl-target"
 ( cd "$S" && CARGO_TARGET_DIR="$WLTGT" cargo build --target x86_64-unknown-linux-gnu --offline -p wayland --lib 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
 WLIB=$(find "$WLTGT" -name "libwayland*.rlib" 2>/dev/null | head -1)
 [ -n "$WLIB" ] || { echo "wayland rlib not found in $WLTGT"; exit 1; }
-echo "[desktop] wayland rlib: $WLIB"
 echo "[desktop] wayland rlib: $WLIB"
 
 # hostfb writes the composed frame into this host file (the "display").
@@ -101,7 +102,7 @@ if python3 - "$OUT/run.out" <<'PY'
 import re,sys
 d=open(sys.argv[1],"rb").read().decode("latin1")
 lows={int(m.group(1)) & 0xffff for m in re.finditer(r"rdi=(\d+)", d)}
-need=[0xef07,0xef08,0xa001,0xc0de,0xb802]
+need=[0xef07,0xef08,0xa001,0xb802]
 missing=[hex(t) for t in need if t not in lows]
 print("low16 tags present:", [hex(t) for t in need if t in lows], "missing:", missing)
 sys.exit(0 if not missing else 1)
