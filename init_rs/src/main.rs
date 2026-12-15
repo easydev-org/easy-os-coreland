@@ -311,40 +311,151 @@ pub extern "C" fn _start() -> ! {
     }
     let ctl_page = e::find_cap_nth(e::CAP_SHAREDPAGE, 1).and_then(|s| e::map_shared(s)); // staged manifest
 
+    // Resident supervisor loop. It watches TWO event sources without blocking on
+    // one: the control endpoint (RECONCILE/SWITCH/ROLLBACK) and the fault
+    // notification. Both are polled non-blockingly, then we sleep a tick. This
+    // closes the fault-supervision loop: a crashed service is KILLED and RESPAWNED
+    // via reconcile() (which re-applies the same explicit-interface grants as at
+    // boot), instead of being left parked in ST_FAULTED forever.
     loop {
-        let sig = e::recv(unsafe { CTL_EP_ID });
-        match sig {
-            RECONCILE => {
-                if let Some(mb) = e::region_map(manifest_slot) {
-                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
-                    e::log(0xEF04 | ((nalive as u64) << 16));
+        // --- 1) Reap + classify faulted services. A supervised service that faults
+        // is parked ST_FAULTED by the kernel; we kill it here and set rtid=0 so the
+        // reconcile pass below sees it as "desired but not running" and respawns it.
+        let _ = e::notify_try(notif); // consume the latch (scan is authoritative)
+        let now = e::clock_ticks();
+        let mut a = 0usize;
+        while a < nalive {
+            let t = rtid[a];
+            if t != 0 && e::task_state(t) == e::TASK_FAULTED {
+                // Storm check keyed by NAME (stable across reconcile reordering).
+                let n = &rname[a][..rlen[a]];
+                let (mut cnt, mut win) = restart_state(n);
+                if cnt == 0 || now.wrapping_sub(win) > RESTART_WINDOW {
+                    cnt = 0; win = now;
+                }
+                cnt += 1;
+                set_restart_state(n, cnt, win);
+                let _ = e::task_kill(t);
+                rtid[a] = 0; // mark slot free; reconcile will respawn (or give up)
+                if cnt > RESTART_MAX {
+                    mark_failed(n);
+                    e::log(0xEF30 | ((cnt as u64 & 0xffff) << 16)); // RESTART_GAVE_UP n
+                } else {
+                    e::log(0xEF31 | ((cnt as u64 & 0xffff) << 16)); // RESTARTING n
                 }
             }
-            SWITCH => {
-                // Copy the staged manifest from the control page into the live
-                // manifest region, then converge.
-                if let (Some(mb), Some(cp)) = (e::region_map(manifest_slot), ctl_page) {
-                    let l = manifest_len_at(cp);
-                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-                    e::slice_at_mut(mb, l).copy_from_slice(&e::slice_at(cp, l));
-                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
-                    e::log(0xEF05 | ((nalive as u64) << 16)); // switched
+            a += 1;
+        }
+
+        // --- 2) Control: drain the control endpoint non-blockingly. ---
+        loop {
+            let mut w = [0u64; 1];
+            if e::recvv_nb(unsafe { CTL_EP_ID }, &mut w) == 0 { break; }
+            match w[0] {
+                RECONCILE => {
+                    if let Some(mb) = e::region_map(manifest_slot) {
+                        nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                        e::log(0xEF04 | ((nalive as u64) << 16));
+                    }
                 }
-            }
-            ROLLBACK => {
-                if let Some(mb) = e::region_map(manifest_slot) {
-                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-                    e::slice_at_mut(mb, gen1_len).copy_from_slice(&gen1[..gen1_len]);
-                    // SAFETY: access into a kernel-provided shared page the caller owns/maps.
-                    nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
-                    e::log(0xEF06 | ((nalive as u64) << 16)); // rolled back
+                SWITCH => {
+                    if let (Some(mb), Some(cp)) = (e::region_map(manifest_slot), ctl_page) {
+                        let l = manifest_len_at(cp);
+                        e::slice_at_mut(mb, l).copy_from_slice(&e::slice_at(cp, l));
+                        nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                        e::log(0xEF05 | ((nalive as u64) << 16));
+                    }
                 }
+                ROLLBACK => {
+                    if let Some(mb) = e::region_map(manifest_slot) {
+                        e::slice_at_mut(mb, gen1_len).copy_from_slice(&gen1[..gen1_len]);
+                        nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                        e::log(0xEF06 | ((nalive as u64) << 16));
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+        }
+
+        // --- 3) Converge every tick: respawn any desired-but-not-running service
+        // (this is what actually restarts a faulted-and-killed one). Idempotent;
+        // stops when a pass changes nothing. ---
+        loop {
+            let before = nalive;
+            if let Some(mb) = e::region_map(manifest_slot) {
+                nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+            }
+            if nalive == before { break; }
+        }
+
+        e::sleep(1);
+    }
+}
+
+/// Restart-storm protection state, keyed by service NAME (stable across the
+/// reconcile pass reordering the running set). Small fixed table — a system does
+/// not run more than MAX_SERVICES restartable names.
+const RESTART_MAX: u32 = 5;        // give up after this many faults...
+const RESTART_WINDOW: u64 = 500;   // ...within ~5 s (500 ticks at 100 Hz)
+struct RestartEntry { name: [u8; 40], len: usize, count: u32, window: u64, failed: bool }
+static mut RESTART: [Option<RestartEntry>; manifest::MAX_SERVICES] = [const { None }; manifest::MAX_SERVICES];
+
+fn restart_slot(name: &[u8]) -> Option<usize> {
+    // Find an existing entry for `name`, else the first free slot.
+    // SAFETY: single-threaded init; statics accessed only here.
+    unsafe {
+        let mut free = None;
+        for i in 0..RESTART.len() {
+            match &RESTART[i] {
+                Some(e) if e.len == name.len() && e.name[..e.len] == *name => return Some(i),
+                None => { if free.is_none() { free = Some(i); } }
+                _ => {}
+            }
+        }
+        free
+    }
+}
+
+fn restart_state(name: &[u8]) -> (u32, u64) {
+    if let Some(i) = restart_slot(name) {
+        // SAFETY: single-threaded init.
+        unsafe {
+            if let Some(e) = &RESTART[i] {
+                return (e.count, e.window);
+            }
         }
     }
+    (0, 0)
+}
+
+fn set_restart_state(name: &[u8], count: u32, window: u64) {
+    if let Some(i) = restart_slot(name) {
+        let mut n = [0u8; 40];
+        let l = core::cmp::min(name.len(), 40);
+        n[..l].copy_from_slice(&name[..l]);
+        // SAFETY: single-threaded init.
+        unsafe {
+            let prev_failed = RESTART[i].as_ref().map(|e| e.failed).unwrap_or(false);
+            RESTART[i] = Some(RestartEntry { name: n, len: l, count, window, failed: prev_failed });
+        }
+    }
+}
+
+fn mark_failed(name: &[u8]) {
+    if let Some(i) = restart_slot(name) {
+        // SAFETY: single-threaded init.
+        unsafe {
+            if let Some(e) = RESTART[i].as_mut() { e.failed = true; }
+        }
+    }
+}
+
+fn is_failed(name: &[u8]) -> bool {
+    if let Some(i) = restart_slot(name) {
+        // SAFETY: single-threaded init.
+        unsafe { return RESTART[i].as_ref().map(|e| e.failed).unwrap_or(false); }
+    }
+    false
 }
 
 /// Byte length of a manifest buffer at `base` (walks the records).
@@ -451,11 +562,17 @@ fn reconcile(
     for d in 0..dnd {
         let mut running = false;
         for a in 0..nalive {
-            if rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]] {
+            if rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]] && rtid[a] != 0 {
                 running = true; break;
             }
         }
         if running || nalive >= manifest::MAX_SERVICES {
+            continue;
+        }
+        // Respect restart-storm protection: a service that faulted too often is
+        // marked failed and NOT respawned until a fresh generation (SWITCH/ROLLBACK
+        // rewrites the manifest) clears its state.
+        if is_failed(&dna[d][..dlen[d]]) {
             continue;
         }
         let path = &dpath[d][..dplen[d]];
@@ -464,12 +581,20 @@ fn reconcile(
                 let _ = e::set_supervisor(t, notif);
                 // Grant exactly the explicit interfaces this service declared.
                 for k in 0..difn[d] { wire_iface(difaces[d][k].ty, difaces[d][k].arg, t); }
-                rname[nalive] = dna[d];
-                rlen[nalive] = dlen[d];
-                rifaces[nalive] = difaces[d];
-                rifn[nalive] = difn[d];
-                rtid[nalive] = t;
-                nalive += 1;
+                // Reuse a dead slot for the SAME name (a restarted service) instead
+                // of appending a duplicate; otherwise append.
+                let mut slot = None;
+                for a in 0..nalive {
+                    if rtid[a] == 0 && rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]] {
+                        slot = Some(a); break;
+                    }
+                }
+                let s = match slot { Some(a) => a, None => { let a = nalive; nalive += 1; a } };
+                rname[s] = dna[d];
+                rlen[s] = dlen[d];
+                rifaces[s] = difaces[d];
+                rifn[s] = difn[d];
+                rtid[s] = t;
             }
         }
     }
