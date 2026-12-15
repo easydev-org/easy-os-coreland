@@ -128,6 +128,14 @@ jobs:
           export EASY_KERNEL="$PWD/kernel-layout"
           bash tests/base_linux_sqfs.sh 2>&1 | tee base_linux_sqfs.log
 
+      - name: WHOLE product system in one boot (base-linux product)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          export EASY_KERNEL="$PWD/kernel-layout"
+          bash tests/base_linux_product.sh 2>&1 | tee base_linux_product.log
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -141,6 +149,7 @@ jobs:
             base_linux_net.log
             base_linux_desktop.log
             base_linux_sqfs.log
+            base_linux_product.log
           if-no-files-found: ignore
 
   regress:
