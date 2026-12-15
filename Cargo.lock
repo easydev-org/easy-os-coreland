@@ -138,7 +138,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=731728c83bc27ade704efc92d177d274ec5d05a8#731728c83bc27ade704efc92d177d274ec5d05a8"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=c6d1938cbee649fb73b8e5fe085f68abb19bcfae#c6d1938cbee649fb73b8e5fe085f68abb19bcfae"
 
 [[package]]
 name = "minixfs_rs"
@@ -318,7 +318,7 @@ dependencies = [
 [[package]]
 name = "wayland"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=731728c83bc27ade704efc92d177d274ec5d05a8#731728c83bc27ade704efc92d177d274ec5d05a8"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=c6d1938cbee649fb73b8e5fe085f68abb19bcfae#c6d1938cbee649fb73b8e5fe085f68abb19bcfae"
 
 [[package]]
 name = "wayland_client_rs"

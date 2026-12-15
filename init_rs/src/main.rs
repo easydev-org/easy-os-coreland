@@ -39,7 +39,7 @@ const SLOT_DEV_GPU: usize = 6;
 const SLOT_DEV_INPUT: usize = 7;
 const SLOT_DEV_NET: usize = 8;
 // Discovered capsule slots (filled in _start, read by grant()).
-static mut CAP: [usize; 8] = [0, 2, 3, 4, 5, 6, 7, 8]; // clock, fb, ring, disp, inpnotif, gpu, input, net
+static mut CAP: [usize; 9] = [0, 2, 3, 4, 5, 6, 7, 8, 0]; // clock, fb, ring, disp, inpnotif, gpu, input, net, blk-data
 
 const MAX_SVC: usize = manifest::MAX_SERVICES;
 
@@ -157,6 +157,10 @@ fn main() -> ! {
     let disp_notif_slot = e::create_notification(0x0f | e::CAP_GRANT).unwrap_or(SLOT_DISPLAY_NOTIF);
     let input_notif_slot = e::create_notification(0x0f | e::CAP_GRANT).unwrap_or(SLOT_INPUT_NOTIF);
     let input_ring_slot = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT).unwrap_or(SLOT_INPUT_RING);
+    // The block-DMA page shared between the block driver (hostblk/virtio_blk) and
+    // the filesystem server. init mints it once; both request BLK_DATA_RW so they
+    // map the SAME frame (zero-copy sector transfers).
+    let blk_data_slot = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT).unwrap_or(0);
     // Device caps: scan virtio-mmio (dev id 16 = GPU, 18 = input). platform_device
     // mints a device cap into OUR table with GRANT, so grant() can pass it on.
     let mut dev_gpu_slot = SLOT_DEV_GPU;
@@ -185,7 +189,7 @@ fn main() -> ! {
     unsafe {
         CAP[1] = fb_slot; CAP[2] = input_ring_slot; CAP[3] = disp_notif_slot;
         CAP[4] = input_notif_slot; CAP[5] = dev_gpu_slot; CAP[6] = dev_input_slot;
-        CAP[7] = dev_net_slot;
+        CAP[7] = dev_net_slot; CAP[8] = blk_data_slot;
     }
 
     let base = match e::region_map(manifest_slot) {
@@ -753,6 +757,11 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
         I::FS_CTL_PAGE_RW => {
             let fs_slot = unsafe { FS_PAGE_SLOT };
             if fs_slot >= 0 { let _ = e::cap_copy_named(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::FS_CTL_PAGE_RW).as_bytes()); }
+        }
+        I::BLK_DATA_RW => {
+            // The shared block-DMA page, named "blk-data" (the name the block driver
+            // and the fs server both resolve via cap_slot_named(CAP_SHAREDPAGE,...)).
+            let _ = e::cap_copy_named(unsafe { CAP[8] }, target, e::CAP_READ | e::CAP_WRITE, b"blk-data");
         }
         I::FS_OPEN_SEND => {
             // Grant the client the fs server's OPEN endpoint (SEND|GRANT) so it can
