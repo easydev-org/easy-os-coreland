@@ -777,8 +777,7 @@ impl e::Server for MinixSrv {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(UP);
     {
         use core::sync::atomic::Ordering;
@@ -806,3 +805,5 @@ static mut DIRSCRATCH: [u8; 65536] = [0u8; 65536];
 static mut FS_STATIC: Fs = Fs { sb: Sb { ninodes: 0, nzones: 0, imap_blk: 0, zmap_blk: 0, firstdata: 0, inode_tbl_blk: 0 } };
 static mut CACHE_LEN: usize = 0;
 static mut CACHE_VALID: u8 = 0;
+
+easyrt::easy_entry!(main);

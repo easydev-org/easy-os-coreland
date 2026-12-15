@@ -80,6 +80,13 @@ jobs:
           export EASY_KERNEL="$PWD/kernel-layout"
           bash tests/base_linux_boot.sh 2>&1 | tee base_linux_boot.log
 
+      - name: Run the REAL minixfs over a host-file block driver (base-linux fs)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          bash tests/base_linux_fs.sh 2>&1 | tee base_linux_fs.log
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -88,6 +95,7 @@ jobs:
           path: |
             base_linux_a4.log
             base_linux_boot.log
+            base_linux_fs.log
           if-no-files-found: ignore
 
   regress:
