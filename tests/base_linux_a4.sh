@@ -10,7 +10,13 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 S="$(cd "$HERE/.." && pwd)"
-UL="$(cd "$S/../../.." && pwd)"        # easy-os-userland root (build/deps/easy-os-servers -> ..)
+# Locate the userland root (easyrt + manifest + idl). Prefer EASY_USERLAND; else
+# the standard build/deps/easy-os-servers layout.
+if [ -n "${EASY_USERLAND:-}" ]; then
+  UL="$(cd "$EASY_USERLAND" && pwd)"
+else
+  UL="$(cd "$S/../../.." && pwd)"
+fi
 RT="$UL/build/deps/easy-os-easyrt"
 M="$UL/manifest"
 OUT="${EASY_BASELINUX_OUT:-$RT/target/base-linux}"
@@ -51,7 +57,7 @@ rustc --edition 2021 --target x86_64-unknown-linux-gnu -O \
   -o "$OUT/calcserver_linux" "$OUT/calc/calcserver_rs/src/main.rs"
 
 echo "[A4] building launcher (embeds the calcserver image)"
-python3 - "$OUT/calcserver_linux" "$OUT/a4_calcserver_img.rs" <<'PY'
+python3 - "$OUT/calcserver_linux" "$OUT/calcserver_img.rs" <<'PY'
 import sys
 d = open(sys.argv[1], "rb").read()
 open(sys.argv[2], "w").write("const CALC_SERVER: &[u8] = &[" + ",".join(str(b) for b in d) + "];\n")

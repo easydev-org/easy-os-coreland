@@ -23,6 +23,49 @@ env:
   KERNEL_RELEASE_TAG: kernel-latest
 
 jobs:
+
+  # base-linux: run easyos programs NATIVELY on Linux (direction 2) — no KVM, no
+  # QEMU, no VM. The cheap, always-available correctness net; runs on any runner.
+  base-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout servers
+        uses: actions/checkout@v4
+
+      - name: Checkout userland (easyrt, manifest, idl, tools)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-userland
+          path: userland
+
+      - name: Install Rust + linux-gnu target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-unknown-linux-gnu
+          rustc --version
+
+      - name: Lay out the repo the tests expect
+        run: |
+          set -euo pipefail
+          mkdir -p userland/build/deps
+          ln -sfn "$PWD" userland/build/deps/easy-os-servers
+
+      - name: Run the REAL calcserver natively (base-linux A4)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          bash tests/base_linux_a4.sh 2>&1 | tee base_linux_a4.log
+
+      - name: Upload log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: base-linux-a4-log
+          path: base_linux_a4.log
+          if-no-files-found: ignore
+
   regress:
     runs-on: ubuntu-latest
     timeout-minutes: 40
