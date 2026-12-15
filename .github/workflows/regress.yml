@@ -103,6 +103,14 @@ jobs:
           export EASY_KERNEL="$PWD/kernel-layout"
           bash tests/base_linux_net.sh 2>&1 | tee base_linux_net.log
 
+      - name: DESKTOP chain over host facilities (base-linux desktop)
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_USERLAND="$PWD/userland"
+          export EASY_KERNEL="$PWD/kernel-layout"
+          bash tests/base_linux_desktop.sh 2>&1 | tee base_linux_desktop.log
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -114,6 +122,7 @@ jobs:
             base_linux_fs.log
             base_linux_fs_init.log
             base_linux_net.log
+            base_linux_desktop.log
           if-no-files-found: ignore
 
   regress:
