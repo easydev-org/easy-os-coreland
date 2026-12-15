@@ -14,9 +14,8 @@ name: regress
 #   * mkcpio.py comes from an easy-os-userland checkout (a file, not a crate).
 
 on:
-  push:
-    branches: [ main ]
-  pull_request:
+  # MANUAL ONLY: no push/PR auto-trigger. Run from the Actions tab, or dispatch
+  # via the Actions API workflow_dispatch endpoint.
   workflow_dispatch:
 
 env:
