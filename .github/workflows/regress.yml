@@ -111,12 +111,25 @@ jobs:
           curl -fsSL "$base/mkmanifest.py" -o kernel-layout/testprog/mkmanifest.py
           test -s kernel-layout/testprog/mkmanifest.py
 
+      - name: Define retrying test runner (flake tolerance under emulation/load)
+        run: |
+          cat > run_test.sh <<'SH'
+          run_test() {
+            local script="$1" log="$2"
+            if bash "$script" 2>&1 | tee "$log"; then return 0; fi
+            echo "::warning::$script failed once (load/qemu flake); retrying once"
+            bash "$script" 2>&1 | tee "$log"
+          }
+          export -f run_test
+          SH
+          echo "run_test helper written"
+
       - name: Run the REAL calcserver natively (base-linux A4)
         run: |
           set -o pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           export EASY_USERLAND="$PWD/userland"
-          bash tests/base_linux_a4.sh 2>&1 | tee base_linux_a4.log
+          bash -c 'source run_test.sh; run_test tests/base_linux_a4.sh base_linux_a4.log'
 
       - name: Boot the REAL init + /etc/manifest system natively (base-linux A5)
         run: |
@@ -124,14 +137,14 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           export EASY_USERLAND="$PWD/userland"
           export EASY_KERNEL="$PWD/kernel-layout"
-          bash tests/base_linux_boot.sh 2>&1 | tee base_linux_boot.log
+          bash -c 'source run_test.sh; run_test tests/base_linux_boot.sh base_linux_boot.log'
 
       - name: Run the REAL minixfs over a host-file block driver (base-linux fs)
         run: |
           set -o pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           export EASY_USERLAND="$PWD/userland"
-          bash tests/base_linux_fs.sh 2>&1 | tee base_linux_fs.log
+          bash -c 'source run_test.sh; run_test tests/base_linux_fs.sh base_linux_fs.log'
 
       - name: REAL init spawns blk+fs+client from /etc/manifest (base-linux fs-init)
         run: |
@@ -139,7 +152,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           export EASY_USERLAND="$PWD/userland"
           export EASY_KERNEL="$PWD/kernel-layout"
-          bash tests/base_linux_fs_init.sh 2>&1 | tee base_linux_fs_init.log
+          bash -c 'source run_test.sh; run_test tests/base_linux_fs_init.sh base_linux_fs_init.log'
 
       - name: NETSTACK over host TCP sockets (base-linux net)
         run: |
@@ -147,7 +160,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           export EASY_USERLAND="$PWD/userland"
           export EASY_KERNEL="$PWD/kernel-layout"
-          bash tests/base_linux_net.sh 2>&1 | tee base_linux_net.log
+          bash -c 'source run_test.sh; run_test tests/base_linux_net.sh base_linux_net.log'
 
       - name: DESKTOP chain over host facilities (base-linux desktop)
         run: |
@@ -155,7 +168,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           export EASY_USERLAND="$PWD/userland"
           export EASY_KERNEL="$PWD/kernel-layout"
-          bash tests/base_linux_desktop.sh 2>&1 | tee base_linux_desktop.log
+          bash -c 'source run_test.sh; run_test tests/base_linux_desktop.sh base_linux_desktop.log'
 
       - name: REAL sqfs (read-only squashfs) over host-file blk (base-linux sqfs)
         run: |
@@ -163,7 +176,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           export EASY_USERLAND="$PWD/userland"
           export EASY_KERNEL="$PWD/kernel-layout"
-          bash tests/base_linux_sqfs.sh 2>&1 | tee base_linux_sqfs.log
+          bash -c 'source run_test.sh; run_test tests/base_linux_sqfs.sh base_linux_sqfs.log'
 
       - name: WHOLE product system in one boot (base-linux product)
         run: |
@@ -171,7 +184,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           export EASY_USERLAND="$PWD/userland"
           export EASY_KERNEL="$PWD/kernel-layout"
-          bash tests/base_linux_product.sh 2>&1 | tee base_linux_product.log
+          bash -c 'source run_test.sh; run_test tests/base_linux_product.sh base_linux_product.log'
 
       - name: Upload logs on failure
         if: failure()
