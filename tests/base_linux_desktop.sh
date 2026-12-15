@@ -36,13 +36,18 @@ cp -f "$M/Cargo.toml" "$MB/Cargo.toml"; cp -rf "$M/src" "$MB/src"
 if ! grep -q "^\[workspace\]" "$MB/Cargo.toml"; then printf "\n[workspace]\n" >> "$MB/Cargo.toml"; fi
 ( cd /tmp && cargo build --manifest-path "$MB/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
 MRLIB="$MB/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
-# wayland is a git dep of the compositor/client. Build ONLY the lib for linux-gnu to
-# a DEDICATED target dir (so we know exactly where the rlib lands, regardless of the
-# workspace's own target dir), then hand it to rustc for the -nostdlib link.
-WLTGT="$OUT/wl-target"
-( cd "$S" && CARGO_TARGET_DIR="$WLTGT" cargo build --target x86_64-unknown-linux-gnu --offline -p wayland --lib 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
-WLIB=$(find "$WLTGT" -name "libwayland*.rlib" 2>/dev/null | head -1)
-[ -n "$WLIB" ] || { echo "wayland rlib not found in $WLTGT"; exit 1; }
+# wayland is a git dep of the compositor/client. The userland checkout carries the
+# wayland crate at "$UL/wayland" (no enclosing workspace). Copy it to a scratch dir
+# with its own [workspace] and build the lib for linux-gnu there — fully standalone,
+# so cargo never tries to resolve/build the servers workspace (which would fail
+# offline trying to fetch easyrt for unrelated members).
+WLSRC="$OUT/wl-src"; rm -rf "$WLSRC"; mkdir -p "$WLSRC"
+cp -f "$UL/wayland/Cargo.toml" "$WLSRC/Cargo.toml"
+cp -rf "$UL/wayland/src" "$WLSRC/src"
+if ! grep -q "^\[workspace\]" "$WLSRC/Cargo.toml"; then printf "\n[workspace]\n" >> "$WLSRC/Cargo.toml"; fi
+( cd /tmp && RUSTFLAGS="-C panic=abort" CARGO_TARGET_DIR="$OUT/wl-target" cargo build --manifest-path "$WLSRC/Cargo.toml" --target x86_64-unknown-linux-gnu 2>&1 | grep -iE "^error|error\[" && exit 1 || true )
+WLIB=$(find "$OUT/wl-target" -name "libwayland*.rlib" 2>/dev/null | head -1)
+[ -n "$WLIB" ] || { echo "wayland rlib not built"; exit 1; }
 echo "[desktop] wayland rlib: $WLIB"
 
 # hostfb writes the composed frame into this host file (the "display").
