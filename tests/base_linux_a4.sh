@@ -29,12 +29,12 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "[A4] building easyrt (linux-gnu)"
 ( cd "$RT" && RUSTFLAGS="-C panic=abort -C opt-level=2" \
-    cargo build --target x86_64-unknown-linux-gnu --offline 2>&1 \
+    cargo build --target x86_64-unknown-linux-gnu 2>&1 \
     | grep -iE "^error|error\[" && exit 1 || true )
 LIB="$RT/target/x86_64-unknown-linux-gnu/debug/libeasyrt.rlib"
 
 echo "[A4] building manifest (linux-gnu)"
-( cd "$M" && cargo build --target x86_64-unknown-linux-gnu --offline 2>&1 \
+( cd "$M" && cargo build --target x86_64-unknown-linux-gnu 2>&1 \
     | grep -iE "^error|error\[" && exit 1 || true )
 MRLIB="$M/target/x86_64-unknown-linux-gnu/debug/libmanifest.rlib"
 [ -f "$MRLIB" ] || { echo "manifest rlib missing"; exit 1; }

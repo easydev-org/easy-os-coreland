@@ -53,10 +53,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=dbc3f2eb8fb898727df0f9bbc3e8fb0155e94504#dbc3f2eb8fb898727df0f9bbc3e8fb0155e94504"
-dependencies = [
- "manifest",
-]
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=5d6eff5f9487d7b945e9254b2225b0fd052b691b#5d6eff5f9487d7b945e9254b2225b0fd052b691b"
 
 [[package]]
 name = "fsconcver"
