@@ -65,7 +65,7 @@ rustc --edition 2021 --target x86_64-unknown-linux-gnu -O \
   -o "$OUT/calcserver_linux" "$OUT/calc/calcserver_rs/src/main.rs"
 
 echo "[A4] building launcher (embeds the calcserver image)"
-python3 - "$OUT/calcserver_linux" "$OUT/calcserver_img.rs" <<'PY'
+python3 - "$OUT/calcserver_linux" "$OUT/a4_calcserver_img.rs" <<'PY'
 import sys
 d = open(sys.argv[1], "rb").read()
 open(sys.argv[2], "w").write("const CALC_SERVER: &[u8] = &[" + ",".join(str(b) for b in d) + "];\n")
