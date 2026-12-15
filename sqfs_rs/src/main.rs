@@ -594,7 +594,7 @@ pub extern "C" fn _start() -> ! {
         DRV_REP_EP.store(match e::endpoint_named(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
     }
     // Disk-I/O DMA page (blk driver writes here); independent of client sessions.
-    let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
+    let slot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
     // SAFETY: single-task static, written once at startup.
     unsafe { PG = page_va; }

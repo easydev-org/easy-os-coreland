@@ -120,7 +120,7 @@ pub extern "C" fn _start() -> ! {
     // frame (issue #8 follow-up: load_from_fs got None because of this race).
     // SAFETY: single-task static, written once at startup.
     unsafe {
-        if let Some(slot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
+        if let Some(slot) = e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") {
             FS_PAGE_SLOT = slot as i64;
             if let Some(va) = e::map_shared(slot) { VFS_PAGE = va; }
         }
@@ -130,7 +130,7 @@ pub extern "C" fn _start() -> ! {
     // capsule objects itself (framebuffer region, input ring, notifications, and
     // device caps by scanning virtio-mmio) — no kernel pre-configuration. The only
     // things it receives from the boot chain are the manifest region + fs data page.
-    let manifest_slot = e::find_cap_nth(e::CAP_REGION, 0).unwrap_or(SLOT_MANIFEST);
+    let manifest_slot = e::cap_slot_named(e::CAP_REGION, b"manifest-region").unwrap_or(SLOT_MANIFEST);
 
     // Framebuffer region (1920x1080x4), display + input notifications, input ring.
     let fb_pages: u64 = (1920u64 * 1080 * 4 + 4095) / 4096;
@@ -333,7 +333,7 @@ pub extern "C" fn _start() -> ! {
         // SAFETY: access into a kernel-provided shared page the caller owns/maps.
         gen1[..gen1_len].copy_from_slice(&e::slice_at(mbase0, gen1_len));
     }
-    let ctl_page = e::find_cap_nth(e::CAP_SHAREDPAGE, 1).and_then(|s| e::map_shared(s)); // staged manifest
+    let ctl_page = e::cap_slot_named(e::CAP_SHAREDPAGE, b"manifest-ctl").and_then(|s| e::map_shared(s)); // staged manifest
 
     // Resident supervisor loop. It watches TWO event sources without blocking on
     // one: the control endpoint (RECONCILE/SWITCH/ROLLBACK) and the fault
@@ -683,19 +683,40 @@ fn wr64p(p: *mut u8, off: usize, v: u64) {
 /// component is called never matters here, only which interfaces it requested.
 /// Interface types and the role->interface table live in `manifest::iface` /
 /// `manifest::role_ifaces` (Phase 1 of the role->session migration).
+/// Build a scratch-page capability name: "scratch-page-rw.<k>" (k = 0..N), and
+/// return it as a &[u8] over a stack buffer.
+fn scratch_name(k: u32) -> &'static [u8] {
+    // Leak-free: write into a static ring keyed by k (k < 64 in practice).
+    static mut BUF: [[u8; 20]; 64] = [[0u8; 20]; 64];
+    let base = b"scratch-page-rw.";
+    let idx = (k as usize) & 63;
+    // SAFETY: init is single-threaded; distinct k -> distinct buffer.
+    unsafe {
+        let b = &mut BUF[idx];
+        let mut n = 0usize;
+        for &c in base.iter() { b[n] = c; n += 1; }
+        if k >= 10 { b[n] = b'0' + (k / 10) as u8; n += 1; }
+        b[n] = b'0' + (k % 10) as u8; n += 1;
+        core::slice::from_raw_parts(b.as_ptr(), n)
+    }
+}
+
 fn wire_iface(ty: u16, arg: u32, target: usize) {
     use manifest::iface as I;
     match ty {
-        I::GPU_DEVICE => { let _ = e::cap_copy(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE); }
-        I::FRAMEBUFFER_RW => { let _ = e::cap_copy(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE); }
-        I::DISPLAY_NOTIF_RECV => { let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_RECV); }
-        I::DISPLAY_NOTIF_SEND => { let _ = e::cap_copy(unsafe { CAP[3] }, target, e::CAP_SEND); }
-        I::INPUT_DEVICE => { let _ = e::cap_copy(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE); }
+        I::GPU_DEVICE => { let _ = e::cap_copy_named(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::GPU_DEVICE).as_bytes()); }
+        I::FRAMEBUFFER_RW => { let _ = e::cap_copy_named(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::FRAMEBUFFER_RW).as_bytes()); }
+        I::DISPLAY_NOTIF_RECV => { let _ = e::cap_copy_named(unsafe { CAP[3] }, target, e::CAP_RECV, manifest::iface_name(I::DISPLAY_NOTIF_RECV).as_bytes()); }
+        I::DISPLAY_NOTIF_SEND => { let _ = e::cap_copy_named(unsafe { CAP[3] }, target, e::CAP_SEND, manifest::iface_name(I::DISPLAY_NOTIF_SEND).as_bytes()); }
+        I::INPUT_DEVICE => { let _ = e::cap_copy_named(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::INPUT_DEVICE).as_bytes()); }
         I::SCRATCH_PAGE_RW => {
+            // N scratch pages, each name-tagged "scratch-page-rw.N" so a service
+            // resolves them by name (0,1,..) instead of by table position.
             let n = if arg == 0 { 1 } else { arg };
-            for _ in 0..n {
+            for k in 0..n {
                 if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
-                    let _ = e::cap_copy(q, target, e::CAP_READ | e::CAP_WRITE);
+                    let nm = scratch_name(k);
+                    let _ = e::cap_copy_named(q, target, e::CAP_READ | e::CAP_WRITE, nm);
                 }
             }
         }
@@ -707,42 +728,42 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
                     f[8] = 1; // persistent
                     for k in 0..8 { f[16 + k] = 0; } // slot index (keyboard => 0)
                 }
-                let _ = e::cap_copy(cfg, target, e::CAP_READ);
+                let _ = e::cap_copy_named(cfg, target, e::CAP_READ, manifest::iface_name(I::INPUT_CFG_PAGE).as_bytes());
             }
         }
-        I::INPUT_RING_RW => { let _ = e::cap_copy(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE); }
+        I::INPUT_RING_RW => { let _ = e::cap_copy_named(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::INPUT_RING_RW).as_bytes()); }
         I::IRQ_NOTIF_RECV => {
             if let Some(irq) = e::create_notification(0x0f | e::CAP_GRANT) {
-                let _ = e::cap_copy(irq, target, e::CAP_RECV);
+                let _ = e::cap_copy_named(irq, target, e::CAP_RECV, manifest::iface_name(I::IRQ_NOTIF_RECV).as_bytes());
             }
         }
-        I::INPUT_NOTIF_SEND => { let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_SEND); }
-        I::INPUT_NOTIF_RECV => { let _ = e::cap_copy(unsafe { CAP[4] }, target, e::CAP_RECV); }
+        I::INPUT_NOTIF_SEND => { let _ = e::cap_copy_named(unsafe { CAP[4] }, target, e::CAP_SEND, manifest::iface_name(I::INPUT_NOTIF_SEND).as_bytes()); }
+        I::INPUT_NOTIF_RECV => { let _ = e::cap_copy_named(unsafe { CAP[4] }, target, e::CAP_RECV, manifest::iface_name(I::INPUT_NOTIF_RECV).as_bytes()); }
         I::CLIENT_EP_SEND => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy_named(ep as usize, target, e::CAP_SEND, manifest::iface_name(I::CLIENT_EP_SEND).as_bytes()); } }
         I::CLIENT_EP_RECV => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy_named(ep as usize, target, e::CAP_RECV, manifest::iface_name(I::CLIENT_EP_RECV).as_bytes()); } }
-        I::NET_DEVICE => { let _ = e::cap_copy(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE); }
+        I::NET_DEVICE => { let _ = e::cap_copy_named(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::NET_DEVICE).as_bytes()); }
         I::TCP_REQ_SEND => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy_named(NET_REQ as usize, target, e::CAP_SEND, manifest::iface_name(I::TCP_REQ_SEND).as_bytes()); } } }
         I::TCP_REP_RECV => { unsafe { if NET_REP >= 0 { let _ = e::cap_copy_named(NET_REP as usize, target, e::CAP_RECV, manifest::iface_name(I::TCP_REP_RECV).as_bytes()); } } }
         I::TCP_REQ_RECV => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy_named(NET_REQ as usize, target, e::CAP_RECV, manifest::iface_name(I::TCP_REQ_RECV).as_bytes()); } } }
         I::TCP_REP_SEND => { unsafe { if NET_REP >= 0 { let _ = e::cap_copy_named(NET_REP as usize, target, e::CAP_SEND, manifest::iface_name(I::TCP_REP_SEND).as_bytes()); } } }
         I::FS_CTL_PAGE_RW => {
             let fs_slot = unsafe { FS_PAGE_SLOT };
-            if fs_slot >= 0 { let _ = e::cap_copy(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE); }
+            if fs_slot >= 0 { let _ = e::cap_copy_named(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::FS_CTL_PAGE_RW).as_bytes()); }
         }
         I::FS_OPEN_SEND => {
             // Grant the client the fs server's OPEN endpoint (SEND|GRANT) so it can
             // open a per-client session and pass its own reply-endpoint cap.
-            if let Some(se) = e::find_cap_nth(e::CAP_ENDPOINT, 0) {
+            if let Some(se) = e::cap_slot_named(e::CAP_ENDPOINT, manifest::endpoint::INIT_FS_REQ) {
                 let _ = e::cap_copy_named(se as usize, target, e::CAP_SEND | e::CAP_GRANT, manifest::iface_name(I::FS_OPEN_SEND).as_bytes());
             }
         }
         I::GUEST_RAM_REGION => {
             let g = unsafe { VMM_GUEST_REGION };
-            if g >= 0 { let _ = e::cap_copy(g as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
+            if g >= 0 { let _ = e::cap_copy_named(g as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, manifest::iface_name(I::GUEST_RAM_REGION).as_bytes()); }
         }
         I::DISK_REGION => {
             let d = unsafe { VMM_DISK_REGION };
-            if d >= 0 { let _ = e::cap_copy(d as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
+            if d >= 0 { let _ = e::cap_copy_named(d as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, manifest::iface_name(I::DISK_REGION).as_bytes()); }
         }
         _ => {}
     }

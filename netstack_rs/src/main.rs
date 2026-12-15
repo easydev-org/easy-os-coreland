@@ -252,9 +252,9 @@ pub extern "C" fn _start() -> ! {
     e::log(UP);
     let dev = match e::find_device() { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let mmio = match e::device_map(dev) { Some(b) => b, None => { e::log(BAD); e::exit(1); } };
-    let rxq_s = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
-    let txq_s = match e::find_cap_nth(e::CAP_SHAREDPAGE, 1) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
-    let rxb_s = match e::find_cap_nth(e::CAP_SHAREDPAGE, 2) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
+    let rxq_s = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"scratch-page-rw.0") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
+    let txq_s = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"scratch-page-rw.1") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
+    let rxb_s = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"scratch-page-rw.2") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let rxq = Queue { base: e::map_shared(rxq_s).unwrap(), phys: e::shared_phys(rxq_s), last_used: 0 };
     let txq = Queue { base: e::map_shared(txq_s).unwrap(), phys: e::shared_phys(txq_s), last_used: 0 };
     let rxb_va = e::map_shared(rxb_s).unwrap();

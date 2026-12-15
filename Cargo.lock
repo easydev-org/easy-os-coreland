@@ -53,7 +53,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=6e76f3592b860147dff4910c9037deb60224e4ad#6e76f3592b860147dff4910c9037deb60224e4ad"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=84823c8b0067fff484a089aec1bce2292a73745e#84823c8b0067fff484a089aec1bce2292a73745e"
 dependencies = [
  "manifest",
 ]

@@ -44,7 +44,7 @@ fn read_file(page: &mut e::SharedPage, path: &[u8]) -> Option<(u32, u64)> {
 #[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD | (1<<16)); e::exit(1); } };
+    let slot = match e::find_cap_kind(e::CAP_SHAREDPAGE) { Some(s) => s, None => { e::log(BAD | (1<<16)); e::exit(1); } };
     let mut page = match e::SharedPage::map(slot, 4096) { Some(p) => p, None => { e::log(BAD | (2<<16)); e::exit(1); } };
 
     match read_file(&mut page, b"/big.dat") {

@@ -25,7 +25,7 @@ pub extern "C" fn _start() -> ! {
 
     // Sanity: the fs must be alive (a single read must succeed) before we race.
     {
-        let _ctl = match e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0).unwrap_or(0), 4096) {
+        let _ctl = match e::SharedPage::map(e::find_cap_kind(e::CAP_SHAREDPAGE).unwrap_or(0), 4096) {
             Some(p)=>p, None=>{e::log(0x6354);e::exit(1)}
         };
         match e::FsSession::open(open_ep).and_then(|sess| sess.read_all(b"/small.txt")) {
@@ -42,12 +42,12 @@ pub extern "C" fn _start() -> ! {
     if let Some(a) = a {
         // req SEND, rep RECV, ctl SharedPage.
         if let Some(es) = open_slot { let _ = e::cap_copy_named(es, a, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
-        if let Some(pslot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(pslot, a, e::CAP_READ | e::CAP_WRITE); }
+        if let Some(pslot) = e::find_cap_kind(e::CAP_SHAREDPAGE) { let _ = e::cap_copy(pslot, a, e::CAP_READ | e::CAP_WRITE); }
         ca = e::wait(a) as i64;
     }
     if let Some(b) = b {
         if let Some(es) = open_slot { let _ = e::cap_copy_named(es, b, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
-        if let Some(pslot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(pslot, b, e::CAP_READ | e::CAP_WRITE); }
+        if let Some(pslot) = e::find_cap_kind(e::CAP_SHAREDPAGE) { let _ = e::cap_copy(pslot, b, e::CAP_READ | e::CAP_WRITE); }
         cb = e::wait(b) as i64;
     }
     e::log(0x6358 | (((ca as u64) & 0xf) << 16) | (((cb as u64) & 0xf) << 20));

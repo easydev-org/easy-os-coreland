@@ -47,7 +47,7 @@ const UP: u64 = 0xA001;
 pub extern "C" fn _start() -> ! {
     e::log(UP);
 
-    let fs_slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
+    let fs_slot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"fs-ctl-page-rw") {
         Some(s) => s, None => { e::log(0xA0FF); e::exit(1) }
     };
     let mut fsp = match e::SharedPage::map(fs_slot, 4096) {

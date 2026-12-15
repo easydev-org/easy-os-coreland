@@ -90,7 +90,7 @@ impl Blk {
     fn setup() -> Option<Blk> {
         let dev = e::find_device()?;
         let base = e::device_map(dev)?;
-        let qslot = e::find_cap_nth(e::CAP_SHAREDPAGE, 0)?;
+        let qslot = e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-queue")?;
         let qphys = e::shared_phys(qslot);
         let qva = e::map_shared(qslot)?;
         if rd(base, R_MAGIC) != 0x7472_6976 {
@@ -232,7 +232,7 @@ pub extern "C" fn _start() -> ! {
     };
     e::log(READY);
     // Data page (shared with client) — discovered as SharedPage#1.
-    let dslot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 1) {
+    let dslot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") {
         Some(s) => s,
         None => { e::log(BAD); e::exit(1); }
     };

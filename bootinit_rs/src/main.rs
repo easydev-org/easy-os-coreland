@@ -188,14 +188,14 @@ pub extern "C" fn _start() -> ! {
             let q = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
             let d = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
             if let (Some(q), Some(d)) = (q, d) {
-                if let Some(dev) = e::platform_device(bsl) { let _ = e::cap_copy(dev, t, e::CAP_READ | e::CAP_WRITE); }
-                let _ = e::cap_copy(q, t, e::CAP_READ | e::CAP_WRITE);
-                let _ = e::cap_copy(d, t, e::CAP_READ | e::CAP_WRITE);
+                if let Some(dev) = e::platform_device(bsl) { let _ = e::cap_copy_named(dev, t, e::CAP_READ | e::CAP_WRITE, b"blk-device"); }
+                let _ = e::cap_copy_named(q, t, e::CAP_READ | e::CAP_WRITE, b"blk-queue");
+                let _ = e::cap_copy_named(d, t, e::CAP_READ | e::CAP_WRITE, b"blk-data");
                 grant_ep_named(t, EP_BLK_REQ, manifest::endpoint::BLK_REQ, e::CAP_RECV);
                 grant_ep_named(t, EP_BLK_REP, manifest::endpoint::BLK_REP, e::CAP_SEND);
                 if let Some(fs_img) = load(b"bin/sqfs").or_else(|| load(b"/bin/sqfs")) {
                     if let Some(ft) = e::spawn(fs_img) {
-                        let _ = e::cap_copy(d, ft, e::CAP_READ | e::CAP_WRITE);
+                        let _ = e::cap_copy_named(d, ft, e::CAP_READ | e::CAP_WRITE, b"blk-data");
                         grant_ep_named(ft, EP_FS_OPEN, manifest::endpoint::FS_REQ, e::CAP_RECV);
                         grant_ep_named(ft, EP_BLK_REQ, manifest::endpoint::FS_BLK_REQ, e::CAP_SEND);
                         grant_ep_named(ft, EP_BLK_REP, manifest::endpoint::FS_BLK_REP, e::CAP_RECV);
@@ -228,11 +228,11 @@ pub extern "C" fn _start() -> ! {
                     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
                     unsafe { core::ptr::copy_nonoverlapping(manifest.as_ptr(), mva as *mut u8, mlen); }
                     if let Some(it) = e::spawn(init_img) {
-                        let _ = e::cap_copy(mr, it, e::CAP_READ | e::CAP_WRITE);
+                        let _ = e::cap_copy_named(mr, it, e::CAP_READ | e::CAP_WRITE, b"manifest-region");
                         // init is the SOLE owner of the fs channel and may forward
                         // the data page + endpoints to a serialized self-test client,
                         // so it needs GRANT on them (seL4 delegation rule).
-                        if let Some(dp) = fs_dpage { let _ = e::cap_copy(dp, it, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT); }
+                        if let Some(dp) = fs_dpage { let _ = e::cap_copy_named(dp, it, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, b"blk-data"); }
                         grant_ep_named(it, EP_FS_OPEN, manifest::endpoint::INIT_FS_REQ, e::CAP_SEND | e::CAP_GRANT);
                         grant_ep_named(it, EP_CTL, manifest::endpoint::INIT_CTL, e::CAP_RECV); // init listens here for RECONCILE (switch)
                         e::log(0xB0D2);
@@ -289,11 +289,11 @@ pub extern "C" fn _start() -> ! {
                 }
             }
             // Give init the control page as its SP#1 (so it can stage on SWITCH).
-            let _ = e::cap_copy(ctl, it, e::CAP_READ | e::CAP_WRITE);
+            let _ = e::cap_copy_named(ctl, it, e::CAP_READ | e::CAP_WRITE, b"manifest-ctl");
             // Spawn the switchctl CLI: it needs ep95 SEND + the control page (SP#0).
             if let Some(cli) = load(b"bin/switchctl").or_else(|| load(b"/bin/switchctl")) {
                 if let Some(ct) = e::spawn(cli) {
-                    let _ = e::cap_copy(ctl, ct, e::CAP_READ | e::CAP_WRITE);
+                    let _ = e::cap_copy_named(ctl, ct, e::CAP_READ | e::CAP_WRITE, b"manifest-ctl");
                     grant_ep_named(ct, EP_CTL, manifest::endpoint::CTL, e::CAP_SEND);
                     e::log(0xB0D3); // switchctl (CLI) spawned
                 }

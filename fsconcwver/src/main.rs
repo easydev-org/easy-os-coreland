@@ -20,13 +20,13 @@ pub extern "C" fn _start() -> ! {
     let a = e::spawn(WA);
     if let Some(a) = a {
         if let Some(s) = e::cap_slot_named(0, manifest::endpoint::INIT_FS_REQ) { let _ = e::cap_copy_named(s, a, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
-        if let Some(s) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(s, a, e::CAP_READ | e::CAP_WRITE); }
+        if let Some(s) = e::find_cap_kind(e::CAP_SHAREDPAGE) { let _ = e::cap_copy(s, a, e::CAP_READ | e::CAP_WRITE); }
         ca = e::wait(a) as i64;
     }
     let b = e::spawn(WA);
     if let Some(b) = b {
         if let Some(s) = e::cap_slot_named(0, manifest::endpoint::INIT_FS_REQ) { let _ = e::cap_copy_named(s, b, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
-        if let Some(s) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(s, b, e::CAP_READ | e::CAP_WRITE); }
+        if let Some(s) = e::find_cap_kind(e::CAP_SHAREDPAGE) { let _ = e::cap_copy(s, b, e::CAP_READ | e::CAP_WRITE); }
         cb = e::wait(b) as i64;
     }
     e::log(0x6382 | (((ca as u64) & 0xf) << 16) | (((cb as u64) & 0xf) << 20));

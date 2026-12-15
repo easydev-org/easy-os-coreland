@@ -122,15 +122,15 @@ pub extern "C" fn _start() -> ! {
         e::exit(1);
     }
 
-    let qslot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) {
+    let qslot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"scratch-page-rw.0") {
         Some(s) => s, None => { e::log(BAD); e::exit(1); }
     };
-    let evslot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 1) {
+    let evslot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"scratch-page-rw.1") {
         Some(s) => s, None => { e::log(BAD); e::exit(1); }
     };
-    let cfgslot = e::find_cap_nth(e::CAP_SHAREDPAGE, 2);
-    let ringslot = e::find_cap_nth(e::CAP_SHAREDPAGE, 3);
-    let notif_sig = e::find_cap_nth(e::CAP_NOTIFICATION, 1);
+    let cfgslot = e::cap_slot_named(e::CAP_SHAREDPAGE, b"input-cfg-page");
+    let ringslot = e::cap_slot_named(e::CAP_SHAREDPAGE, b"input-ring-rw");
+    let notif_sig = e::cap_slot_named(e::CAP_NOTIFICATION, b"input-notif-send");
 
     let qphys = e::shared_phys(qslot);
     let qva = match e::map_shared(qslot) {
@@ -207,7 +207,7 @@ pub extern "C" fn _start() -> ! {
         // SAFETY: volatile MMIO/device-register access (side-effecting I/O; not ordinary memory).
         let gsi = unsafe { core::ptr::read_volatile(cfg as *const u64) } as u8;
         if gsi != 0xff {
-            if let Some(slot) = e::find_cap_nth(e::CAP_NOTIFICATION, 0) {
+            if let Some(slot) = e::cap_slot_named(e::CAP_NOTIFICATION, b"irq-notif-recv") {
                 let _ = e::irq_bind(slot, gsi);
             }
         }

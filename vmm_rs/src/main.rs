@@ -646,7 +646,7 @@ pub extern "C" fn _start() -> ! {
         if vb != 0 && sec != 0 {
             VIRT_BASE = vb;
             DISK_SECTORS = sec;
-            let dslot = e::find_cap_nth(e::CAP_REGION, 1);
+            let dslot = e::cap_slot_named(e::CAP_REGION, manifest::iface_name(manifest::iface::DISK_REGION).as_bytes());
             e::log(0xDEA4u64 | ((dslot.map(|s| s as u64).unwrap_or(0xffff)) & 0xffff) << 16);
             if let Some(dslot) = dslot {
                 if let Some(dva) = e::region_map(dslot) { DISK_VA = dva; }

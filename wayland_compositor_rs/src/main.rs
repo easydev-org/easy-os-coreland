@@ -59,7 +59,7 @@ fn server_main() -> ! {
             e::log(COMMITTED | (counter << 16));
             e::log(0xA002 | (hash << 16));
             // Wake the display driver: a new frame is ready to scan out.
-            e::notify_bits(e::find_cap_nth(e::CAP_NOTIFICATION, 1).unwrap_or(FB_NOTIF_SLOT), 1);
+            e::notify_bits(e::cap_slot_named(e::CAP_NOTIFICATION, b"display-notif-send").unwrap_or(FB_NOTIF_SLOT), 1);
         }
         OutEvent::ProtocolError => e::log(ERR),
     };
@@ -68,7 +68,7 @@ fn server_main() -> ! {
     // disconnect (Closed) at any time; we keep running as a persistent desktop
     // service, draining input events as they arrive. No phase blocks forever on a
     // dead client endpoint.
-    let evslot = e::find_cap_kind(e::CAP_SHAREDPAGE);
+    let evslot = e::cap_slot_named(e::CAP_SHAREDPAGE, b"input-ring-rw");
     let ev = match evslot.and_then(|s| e::map_shared(s)) { Some(p) => p, None => e::exit(0) };
     // Multi-device input ring: up to MAX_INPUT_DEV slots of 64 bytes each. Each
     // device driver (keyboard, tablet, …) owns one slot (single writer); we scan
@@ -78,7 +78,7 @@ fn server_main() -> ! {
     for i in 0..MAX_INPUT_DEV {
         last_seq[i] = e::volatile_read_u64(ev, i * 64);
     }
-    let in_notif = e::find_cap_nth(e::CAP_NOTIFICATION, 0).unwrap_or(INPUT_NOTIF_SLOT);
+    let in_notif = e::cap_slot_named(e::CAP_NOTIFICATION, b"input-notif-recv").unwrap_or(INPUT_NOTIF_SLOT);
     let mut client_open = true;
     loop {
         let mut did_work = false;
@@ -145,7 +145,7 @@ fn server_main() -> ! {
             }
             // Re-render and present the new frame to the GPU.
             let _h = sess.render_frame();
-            e::notify_bits(e::find_cap_nth(e::CAP_NOTIFICATION, 1).unwrap_or(FB_NOTIF_SLOT), 1);
+            e::notify_bits(e::cap_slot_named(e::CAP_NOTIFICATION, b"display-notif-send").unwrap_or(FB_NOTIF_SLOT), 1);
         }
 
         // (3) Nothing to do: block on the input notification (wakes on a real event),

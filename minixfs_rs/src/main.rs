@@ -788,7 +788,7 @@ pub extern "C" fn _start() -> ! {
     }
     // The block driver DMAs into a shared page we own (SharedPage#0): the DISK I/O
     // buffer, independent of per-client sessions.
-    let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
+    let slot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
     // SAFETY: single-task static written once at startup.
     unsafe { PG = page_va; }
