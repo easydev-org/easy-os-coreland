@@ -60,10 +60,8 @@ impl calc_rpc::Server for Calc {
     }
 }
 
-#[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
-#[no_mangle]
 #[allow(unsafe_code)]
-pub extern "C" fn _start() -> ! {
+fn main() -> ! {
     e::log(0x9700); // CALC_UP
     let svc = core::cell::RefCell::new(Calc);
     // Modern IDL transport: `buffer`/`region` params arrive as a shared-buffer
@@ -80,3 +78,5 @@ pub extern "C" fn _start() -> ! {
             calc_rpc::dispatch_v(&mut *svc.borrow_mut(), op, inw, out).map(|n| (n, -1))
         })
 }
+
+easyrt::easy_entry!(main);
