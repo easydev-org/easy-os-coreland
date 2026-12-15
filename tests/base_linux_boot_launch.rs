@@ -50,7 +50,9 @@ fn main() -> ! {
     //    Give the whole chain a bounded window to finish, then exit so the harness
     //    evaluates the serial log deterministically (init stays alive).
     e::log(0xA0_0060); // BOOT_LAUNCHER_DONE
-    e::sleep(4000);
+    // Give the whole chain a generous window to finish (spawns + named routing +
+    // one RPC round-trip). 1 tick == 1 ms in base-linux.
+    e::sleep(8000);
     e::exit(0);
 }
 
