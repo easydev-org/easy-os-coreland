@@ -17,11 +17,11 @@ const WB: &[u8] = include_bytes!("fsconc_worker.elf");
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(0x6351); // FSCONC_UP
-    let open_ep = match e::endpoint_named(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0x6352);e::exit(1)}};
+    let open_ep = match e::endpoint_named(manifest::endpoint::INIT_FS_REQ){Some(x)=>x,None=>{e::log(0x6352);e::exit(1)}};
     // Capture the OPEN endpoint's CAP SLOT now, before we open our own session
     // (opening adds a reply + session endpoint to our table, which would shift
     // find_cap_nth(CAP_ENDPOINT, 0)).
-    let open_slot = e::cap_slot_named(0, manifest::endpoint::REQ);
+    let open_slot = e::cap_slot_named(0, manifest::endpoint::INIT_FS_REQ);
 
     // Sanity: the fs must be alive (a single read must succeed) before we race.
     {
