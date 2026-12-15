@@ -6,4 +6,5 @@ edition="2021"
 name="fsver"
 path="src/main.rs"
 [dependencies]
+manifest = { workspace = true }
 libeasyrt={workspace=true}

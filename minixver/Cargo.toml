@@ -6,4 +6,5 @@ edition="2021"
 name="minixver"
 path="src/main.rs"
 [dependencies]
+manifest = { workspace = true }
 libeasyrt={workspace=true}

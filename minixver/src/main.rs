@@ -29,8 +29,8 @@ fn server_main() -> ! {
     e::log(0x6301);
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s)=>s, None=>{e::log(0x6302);e::exit(1)} };
     let mut ctl = match e::SharedPage::map(slot, 4096) { Some(p)=>p, None=>{e::log(0x6303);e::exit(1)} };
-    let fs_req = match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
-    let fs_rep = match e::find_endpoint_nth(1){Some(x)=>x,None=>{e::log(0xEA02);e::exit(1)}};
+    let fs_req = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
+    let fs_rep = match e::find_endpoint_nth(manifest::endpoint::REP){Some(x)=>x,None=>{e::log(0xEA02);e::exit(1)}};
 
     // ---- Phase A: read the pre-populated files ----
     let files: [&[u8]; 5] = [b"/small", b"/frag", b"/direct7k", b"/multi", b"/big"];

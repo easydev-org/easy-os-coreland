@@ -26,8 +26,8 @@
 use libeasyrt as e;
 
 // fs endpoints discovered by capability order (no numeric ids): EP#0=req, EP#1=rep.
-#[inline] fn fs_req() -> u64 { e::find_endpoint_nth(0).unwrap_or(u64::MAX) }
-#[inline] fn fs_rep() -> u64 { e::find_endpoint_nth(1).unwrap_or(u64::MAX) }
+#[inline] fn fs_req() -> u64 { e::find_endpoint_nth(manifest::endpoint::REQ).unwrap_or(u64::MAX) }
+#[inline] fn fs_rep() -> u64 { e::find_endpoint_nth(manifest::endpoint::REP).unwrap_or(u64::MAX) }
 
 // easyfs page layout (match easyfs_rs)
 const FS_P_PATH: usize = 1024;

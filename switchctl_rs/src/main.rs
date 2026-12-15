@@ -33,7 +33,7 @@ const DONE: u64 = 0xC5D0;
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
-    let ctl = match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(0xC5B0);e::exit(1);}};
+    let ctl = match e::find_endpoint_nth(manifest::endpoint::CTL){Some(x)=>x,None=>{e::log(0xC5B0);e::exit(1);}};
     // Send a SWITCH, then a ROLLBACK. The control page (if the caller wrote a new
     // manifest there before invoking) drives what SWITCH applies; init owns the
     // generation store and restores gen1 on ROLLBACK.

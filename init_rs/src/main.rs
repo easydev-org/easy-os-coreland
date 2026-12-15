@@ -110,9 +110,9 @@ pub extern "C" fn _start() -> ! {
     // Resolve fs + ctl endpoints from capability order (no numeric ids).
     {
         use core::sync::atomic::Ordering;
-        FS_REQ_EP.store(match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
-        FS_REP_EP.store(match e::find_endpoint_nth(1){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
-        unsafe { CTL_EP_ID = match e::find_endpoint_nth(2){Some(x)=>x,None=>0}; }
+        FS_REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::INIT_FS_REQ){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
+        FS_REP_EP.store(match e::find_endpoint_nth(manifest::endpoint::INIT_FS_REP){Some(x)=>x,None=>{e::log(0xEFE0);e::exit(1);}}, Ordering::Relaxed);
+        unsafe { CTL_EP_ID = match e::find_endpoint_nth(manifest::endpoint::INIT_CTL){Some(x)=>x,None=>0}; }
     } // INIT_RS_UP
 
     // Capture the fs control page (bootinit granted it as SharedPage#0) BEFORE we

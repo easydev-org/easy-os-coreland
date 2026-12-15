@@ -88,11 +88,15 @@ fn load(name: &[u8]) -> Option<&'static [u8]> {
 /// Bootstrap endpoint order (nth cap of kind Endpoint granted by the kernel).
 /// NO numeric endpoint ids are used for IPC; these indices only select which of
 /// the kernel-granted Endpoint OBJECT caps to forward.
-const EP_BLK_REQ: usize = 0;
-const EP_BLK_REP: usize = 1;
-const EP_FS_REQ: usize = 2;
-const EP_FS_REP: usize = 3;
-const EP_CTL: usize = 4;
+// These index BOOTINIT'S OWN kernel-granted endpoint caps (the bootstrap order
+// the kernel mints them in), NOT a child's view. A child (sqfs/init) indexes the
+// caps bootinit FORWARDS to it (see manifest::endpoint::{FS_*,INIT_*}); those are
+// a different index space. Keep bootinit's source order explicit and documented.
+const EP_BLK_REQ: usize = 0; // kernel bootstrap order: blk_req
+const EP_BLK_REP: usize = 1; //                         blk_rep
+const EP_FS_REQ: usize  = 2; //                         fs_req
+const EP_FS_REP: usize  = 3; //                         fs_rep
+const EP_CTL: usize     = 4; //                         init ctl
 
 /// Grant child `t` the endpoint cap at bootstrap order `nth` with `rights`.
 fn grant_ep(t: usize, nth: usize, rights: u8) {

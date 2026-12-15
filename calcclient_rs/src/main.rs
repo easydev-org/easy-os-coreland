@@ -15,8 +15,8 @@ e::impl_client_for_session!(calc_rpc::Client);
 
 // Endpoints discovered by capability order (no numeric ids): EP#0 request SEND,
 // EP#1 reply RECV, granted by the launcher as Endpoint objects.
-#[inline] fn req_ep() -> u64 { e::find_endpoint_nth(0).unwrap_or(u64::MAX) }
-#[inline] fn rep_ep() -> u64 { e::find_endpoint_nth(1).unwrap_or(u64::MAX) }
+#[inline] fn req_ep() -> u64 { e::find_endpoint_nth(manifest::endpoint::REQ).unwrap_or(u64::MAX) }
+#[inline] fn rep_ep() -> u64 { e::find_endpoint_nth(manifest::endpoint::REP).unwrap_or(u64::MAX) }
 
 #[allow(unsafe_code)] // scoped: only for the #[no_mangle] entry symbol
 #[no_mangle]

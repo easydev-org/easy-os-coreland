@@ -15,8 +15,8 @@ mod calc_rpc {
 
 // Endpoints are discovered by capability order (no numeric ids): the launcher
 // grants EP#0 (request, RECV) and EP#1 (reply, SEND) as Endpoint objects.
-#[inline] fn req_ep() -> u64 { e::find_endpoint_nth(0).unwrap_or(u64::MAX) }
-#[inline] fn rep_ep() -> u64 { e::find_endpoint_nth(1).unwrap_or(u64::MAX) }
+#[inline] fn req_ep() -> u64 { e::find_endpoint_nth(manifest::endpoint::REQ).unwrap_or(u64::MAX) }
+#[inline] fn rep_ep() -> u64 { e::find_endpoint_nth(manifest::endpoint::REP).unwrap_or(u64::MAX) }
 
 struct Calc;
 impl calc_rpc::Server for Calc {

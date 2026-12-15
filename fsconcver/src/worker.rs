@@ -28,11 +28,11 @@ pub extern "C" fn _start() -> ! {
     // the caps appear (avoids the spawn-before-grant race).
     let mut tries = 0u64;
     let req = loop {
-        if let Some(x) = e::find_endpoint_nth(0) { break x; }
+        if let Some(x) = e::find_endpoint_nth(manifest::endpoint::REQ) { break x; }
         e::yield_now(); tries += 1;
         if tries > 5_000_000 { e::log(0x6363); e::exit(1); }
     };
-    let rep = match e::find_endpoint_nth(1){Some(x)=>x,None=>{e::log(0x6364);e::exit(1)}};
+    let rep = match e::find_endpoint_nth(manifest::endpoint::REP){Some(x)=>x,None=>{e::log(0x6364);e::exit(1)}};
     let mut ctl = match e::SharedPage::map(e::find_cap_nth(e::CAP_SHAREDPAGE, 0).unwrap_or(0), 4096) {
         Some(p)=>p, None=>{e::log(0x6365);e::exit(1)}
     };

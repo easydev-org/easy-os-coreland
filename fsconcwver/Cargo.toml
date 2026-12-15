@@ -9,4 +9,5 @@ path="src/main.rs"
 name="fsconcw_worker"
 path="src/worker.rs"
 [dependencies]
+manifest = { workspace = true }
 libeasyrt={workspace=true}

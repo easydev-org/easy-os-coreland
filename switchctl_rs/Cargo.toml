@@ -8,5 +8,6 @@ name = "switchctl_rs"
 path = "src/main.rs"
 
 [dependencies]
+manifest = { workspace = true }
     libeasyrt = { workspace = true }
 

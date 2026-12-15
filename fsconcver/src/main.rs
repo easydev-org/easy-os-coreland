@@ -17,8 +17,8 @@ const WB: &[u8] = include_bytes!("fsconc_worker.elf");
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(0x6351); // FSCONC_UP
-    let req = match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(0x6352);e::exit(1)}};
-    let rep = match e::find_endpoint_nth(1){Some(x)=>x,None=>{e::log(0x6353);e::exit(1)}};
+    let req = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0x6352);e::exit(1)}};
+    let rep = match e::find_endpoint_nth(manifest::endpoint::REP){Some(x)=>x,None=>{e::log(0x6353);e::exit(1)}};
 
     // Sanity: the fs must be alive (a single read must succeed) before we race.
     {
@@ -38,14 +38,14 @@ pub extern "C" fn _start() -> ! {
     let b = e::spawn(WB);
     if let Some(a) = a {
         // req SEND, rep RECV, ctl SharedPage.
-        if let Some(reqslot) = e::find_cap_nth(e::CAP_ENDPOINT, 0) { let _ = e::cap_copy(reqslot, a, e::CAP_SEND | e::CAP_GRANT); }
-        if let Some(repslot) = e::find_cap_nth(e::CAP_ENDPOINT, 1) { let _ = e::cap_copy(repslot, a, e::CAP_RECV | e::CAP_GRANT); }
+        if let Some(reqslot) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REQ) { let _ = e::cap_copy(reqslot, a, e::CAP_SEND | e::CAP_GRANT); }
+        if let Some(repslot) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REP) { let _ = e::cap_copy(repslot, a, e::CAP_RECV | e::CAP_GRANT); }
         if let Some(pslot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(pslot, a, e::CAP_READ | e::CAP_WRITE); }
         ca = e::wait(a) as i64;
     }
     if let Some(b) = b {
-        if let Some(reqslot) = e::find_cap_nth(e::CAP_ENDPOINT, 0) { let _ = e::cap_copy(reqslot, b, e::CAP_SEND | e::CAP_GRANT); }
-        if let Some(repslot) = e::find_cap_nth(e::CAP_ENDPOINT, 1) { let _ = e::cap_copy(repslot, b, e::CAP_RECV | e::CAP_GRANT); }
+        if let Some(reqslot) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REQ) { let _ = e::cap_copy(reqslot, b, e::CAP_SEND | e::CAP_GRANT); }
+        if let Some(repslot) = e::find_cap_nth(e::CAP_ENDPOINT, manifest::endpoint::REP) { let _ = e::cap_copy(repslot, b, e::CAP_RECV | e::CAP_GRANT); }
         if let Some(pslot) = e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { let _ = e::cap_copy(pslot, b, e::CAP_READ | e::CAP_WRITE); }
         cb = e::wait(b) as i64;
     }

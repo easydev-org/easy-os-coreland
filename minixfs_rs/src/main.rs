@@ -688,10 +688,10 @@ pub extern "C" fn _start() -> ! {
     e::log(UP);
     {
         use core::sync::atomic::Ordering;
-        REQ_EP.store(match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-        REP_EP.store(match e::find_endpoint_nth(1){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-        DRV_REQ.store(match e::find_endpoint_nth(2){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
-        DRV_REP.store(match e::find_endpoint_nth(3){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        REQ_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        REP_EP.store(match e::find_endpoint_nth(manifest::endpoint::FS_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        DRV_REQ.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
+        DRV_REP.store(match e::find_endpoint_nth(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
     }
     let slot = match e::find_cap_nth(e::CAP_SHAREDPAGE, 0) { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
     let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };

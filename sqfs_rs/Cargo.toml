@@ -8,6 +8,7 @@ name = "sqfs_rs"
 path = "src/main.rs"
 
 [dependencies]
+manifest = { workspace = true }
     libeasyrt = { workspace = true }
     miniz_oxide = { workspace = true }
 

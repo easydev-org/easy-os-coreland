@@ -24,8 +24,8 @@ fn server_main() -> ! {
     e::log(0x6104 | (((slot as u64)&0xffff)<<16));
     let mut ctl = match e::SharedPage::map(slot, 4096) { Some(p)=>p, None=>{e::log(0x6103);e::exit(1)} };
     // FS endpoints by cap order (no numeric ids): EP#0=req, EP#1=rep.
-    let fs_req = match e::find_endpoint_nth(0){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
-    let fs_rep = match e::find_endpoint_nth(1){Some(x)=>x,None=>{e::log(0xEA02);e::exit(1)}};
+    let fs_req = match e::find_endpoint_nth(manifest::endpoint::REQ){Some(x)=>x,None=>{e::log(0xEA01);e::exit(1)}};
+    let fs_rep = match e::find_endpoint_nth(manifest::endpoint::REP){Some(x)=>x,None=>{e::log(0xEA02);e::exit(1)}};
 
     let files: [&[u8]; 7] = [
         b"/small.txt", b"/frag.txt", b"/direct7k.bin", b"/multi.bin", b"/big1m.bin", b"/huge.bin", b"/sparse.bin",
