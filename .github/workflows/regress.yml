@@ -33,11 +33,17 @@ jobs:
       - name: Checkout servers
         uses: actions/checkout@v4
 
-      - name: Checkout userland (easyrt, manifest, idl, tools)
+      - name: Checkout userland (manifest, idl, tools)
         uses: actions/checkout@v4
         with:
           repository: ${{ env.ORG }}/easy-os-userland
           path: userland
+
+      - name: Checkout easyrt (the runtime the tests build against)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-easyrt
+          path: userland/build/deps/easy-os-easyrt
 
       - name: Install Rust + linux-gnu target
         run: |
