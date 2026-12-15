@@ -91,15 +91,22 @@ jobs:
         env:
           EASY_KERNEL: ${{ github.workspace }}/kernel-layout
           EASY_USERLAND: ${{ github.workspace }}/userland
+          # Nested-virtualization runners do not expose VMX to the guest. The product
+          # kernel does not need guest VMX (the VMM is a userspace service), so drop
+          # `+vmx` from the CPU model. Still KVM — never TCG.
+          EASY_QEMU_CPU: host
         run: |
           set -o pipefail
           cd userland/build/deps/easy-os-servers
-          bash tests/run_regress.sh | tee /tmp/regress.log
+          bash tests/run_regress.sh 2>&1 | tee "${{ github.workspace }}/regress.log"
 
-      - name: Upload serial logs on failure
+      - name: Upload regress + serial logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: serial-logs
-          path: /tmp/**/*.log
+          name: regress-logs
+          path: |
+            ${{ github.workspace }}/regress.log
+            /tmp/*.log
+            /tmp/*/serial.log
           if-no-files-found: ignore

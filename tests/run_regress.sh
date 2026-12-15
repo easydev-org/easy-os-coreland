@@ -27,7 +27,17 @@ for t in $TESTS; do
   echo "$t $((te-ts))s :: ${out:-<no marker>}"
   case "$out" in
     *PASS*) ;;
-    *) fail=1 ;;
+    *)
+      fail=1
+      # Surface WHY: dump the tail of whatever serial/log files this test wrote.
+      for L in /tmp/*.log /tmp/*/serial.log; do
+        [ -f "$L" ] || continue
+        # only recent logs (this test just ran)
+        if [ "$(find "$L" -mmin -1 2>/dev/null)" ]; then
+          echo "----- tail $L -----"; tail -n 15 "$L" || true
+        fi
+      done
+      ;;
   esac
   pkill -9 qemu-system >/dev/null 2>&1
   pkill -f host.py >/dev/null 2>&1

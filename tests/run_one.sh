@@ -37,7 +37,7 @@ echo "[run_one] booting $CRATE as root task (6s) ..."
 #   * the kernel panicking
 # all indicate FAILURE. Otherwise (still serving) it is a PASS.
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 6 "runs=1" -- \
- -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 512M \
+ -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 512M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -initrd "$W/$CRATE.elf" -kernel "$K/build/kernel.elf" || true
 

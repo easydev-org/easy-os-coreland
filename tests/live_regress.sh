@@ -24,7 +24,7 @@ strip -s -o "$W/livever.elf" "$TGT/livever"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
 # Watchdog stops early on LIVE_OK (0x6390=25488) or LIVE_FAIL (0x639F=25503).
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 20 "rdi=25488|rdi=25503" -- \
- -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 512M \
+ -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 512M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -initrd "$W/livever.elf" -kernel "$K/build/kernel.elf"
 python3 - "$W/serial.log" <<'PY'

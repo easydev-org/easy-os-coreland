@@ -21,7 +21,7 @@ rm -rf "$W"; mkdir -p "$W"
 strip -s -o "$W/namever.elf" "$TGT/namever"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 20 "rdi=25408|rdi=25423" -- \
- -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 512M \
+ -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 512M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -initrd "$W/namever.elf" -kernel "$K/build/kernel.elf"
 python3 - "$W/serial.log" <<'PY'

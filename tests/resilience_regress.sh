@@ -23,7 +23,7 @@ rm -rf "$W"; mkdir -p "$W"
 strip -s -o "$W/resolverver.elf" "$TGT/resolverver"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 30 "rdi=29072|rdi=29087" -- \
- -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 512M \
+ -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 512M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -initrd "$W/resolverver.elf" -kernel "$K/build/kernel.elf"
 python3 - "$W/serial.log" <<'PY'

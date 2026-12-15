@@ -23,7 +23,7 @@ cargo build --release --offline -p sessionver --bin sessionver >/dev/null 2>&1
 strip -s -o "$W/sessionver.elf" "$TGT/sessionver"
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 40 "rdi=25408|rdi=25423" -- \
- -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 512M \
+ -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 512M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -initrd "$W/sessionver.elf" -kernel "$K/build/kernel.elf"
 python3 - "$W/serial.log" <<'PY'

@@ -75,7 +75,7 @@ python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
   DIR:/bin DIR:/etc >/dev/null 2>&1
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 60 "rdi=25472|rdi=25475" -- \
- -machine microvm,accel=kvm -cpu host,+vmx -smp 2 -m 1024M \
+ -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$W/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -device virtio-gpu-device -device virtio-keyboard-device \
