@@ -17,16 +17,18 @@ pub extern "C" fn _start() -> ! {
     e::log(0x6381);
     let mut ca = 1i64;
     let mut cb = 1i64;
-    let a = e::spawn(WA);
+    let a = e::spawn_suspended(WA);
     if let Some(a) = a {
         if let Some(s) = e::cap_slot_named(0, manifest::endpoint::INIT_FS_REQ) { let _ = e::cap_copy_named(s, a, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
         if let Some(s) = e::find_cap_kind(e::CAP_SHAREDPAGE) { let _ = e::cap_copy(s, a, e::CAP_READ | e::CAP_WRITE); }
+        let _ = e::start_task(a);
         ca = e::wait(a) as i64;
     }
-    let b = e::spawn(WA);
+    let b = e::spawn_suspended(WA);
     if let Some(b) = b {
         if let Some(s) = e::cap_slot_named(0, manifest::endpoint::INIT_FS_REQ) { let _ = e::cap_copy_named(s, b, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
         if let Some(s) = e::find_cap_kind(e::CAP_SHAREDPAGE) { let _ = e::cap_copy(s, b, e::CAP_READ | e::CAP_WRITE); }
+        let _ = e::start_task(b);
         cb = e::wait(b) as i64;
     }
     e::log(0x6382 | (((ca as u64) & 0xf) << 16) | (((cb as u64) & 0xf) << 20));

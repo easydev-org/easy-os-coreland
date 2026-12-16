@@ -567,16 +567,21 @@ run_fs_test fs "rdi=25087"
 # new one and reads it back; it logs 0x63ff only if every phase succeeded (any failure
 # exits early with 0x84/0x8a). Covers both the minix (read) and minix_write tests.
 run_minix_test() {
-  local name="$1" marker="$2"
+  local name="$1" marker="$2" mode="${3:-populate}" initcrate="${4:-$S/minixver/src/main.rs}"
   local cd="$W/$name"; mkdir -p "$cd"
   buildp2() { rustc --edition 2021 --target aarch64-unknown-none $FF -C linker=rust-lld \
       --extern easyrt="$W/libeasyrt.rlib" --extern manifest="$W/libmanifest.rlib" "$@" ; }
   buildp2 -o "$cd/bootinit" "$S/bootinit_rs/src/main.rs" 2>/dev/null
   buildp2 -o "$cd/blk" "$S/virtio_blk_rs/src/main.rs" 2>/dev/null
   buildp2 -o "$cd/minixfs" "$S/minixfs_rs/src/main.rs" 2>/dev/null
-  buildp2 -o "$cd/minixver" "$S/minixver/src/main.rs" 2>/dev/null
+  # Build the init/verifier. fs_concw needs its worker embedded first.
+  if printf '%s' "$initcrate" | grep -q fsconcwver; then
+    buildp2 -o "$cd/fsconcw_worker" "$S/fsconcwver/src/worker.rs" 2>/dev/null
+    cp "$cd/fsconcw_worker" "$S/fsconcwver/src/fsconcw_worker.elf"
+  fi
+  buildp2 -o "$cd/init" "$initcrate" 2>/dev/null
   buildp2 -o "$cd/switchctl" "$S/switchctl_rs/src/main.rs" 2>/dev/null
-  if ! { [ -s "$cd/blk" ] && [ -s "$cd/minixfs" ] && [ -s "$cd/minixver" ]; }; then
+  if ! { [ -s "$cd/blk" ] && [ -s "$cd/minixfs" ] && [ -s "$cd/init" ]; }; then
     echo "$name :: FAIL (build)"; fail=1; return
   fi
   if ! command -v mkfs.minix >/dev/null; then echo "$name :: FAIL (mkfs.minix missing)"; fail=1; return; fi
@@ -617,13 +622,13 @@ PY
   rustc -O -o "$cd/populate" "$cd/populate.rs" 2>"$cd/populate.log" || { echo "$name :: FAIL (populate)"; fail=1; return; }
   dd if=/dev/zero of="$cd/disk.img" bs=1M count=8 status=none
   mkfs.minix -1 -n 30 "$cd/disk.img" >/dev/null
-  "$cd/populate" "$cd/disk.img" >/dev/null
+  if [ "$mode" = "populate" ]; then "$cd/populate" "$cd/disk.img" >/dev/null; fi
   local MK="$EASY_KERNEL/testprog/mkmanifest.py"
   [ -f "$MK" ] || MK="$(find "$EASY_KERNEL" -name mkmanifest.py 2>/dev/null | head -1)"
   if [ -n "$MK" ] && [ -f "$MK" ]; then python3 "$MK" "$cd/manifest.bin" "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true; fi
   [ -f "$cd/manifest.bin" ] || : > "$cd/manifest.bin"
   python3 "$EASY_USERLAND/tools/mkcpio.py" "$cd/boot.cpio" \
-    "$cd/bootinit:/init" "$cd/blk:/bin/blk" "$cd/minixfs:/bin/sqfs" "$cd/minixver:/bin/init" \
+    "$cd/bootinit:/init" "$cd/blk:/bin/blk" "$cd/minixfs:/bin/sqfs" "$cd/init:/bin/init" \
     "$cd/switchctl:/bin/switchctl" "$cd/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
   local sz end; sz=$(stat -c%s "$cd/boot.cpio"); end=$((0x44000000+sz))
   sed "s|chosen {|chosen { linux,initrd-start = <0x44000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/mnx.dts"
@@ -640,4 +645,5 @@ PY
 
 run_minix_test minix "rdi=25599"
 run_minix_test minix_write "rdi=25599"
+run_minix_test fs_concw "rdi=25472" empty "$S/fsconcwver/src/main.rs"
 [ "$fail" -eq 0 ] && echo "AARCH64_REGRESS_PASS" || { echo "AARCH64_REGRESS_FAIL"; exit 1; }
