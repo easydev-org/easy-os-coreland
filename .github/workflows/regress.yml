@@ -291,7 +291,9 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup target add aarch64-unknown-none
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-arm device-tree-compiler
+          # ipxe-qemu provides efi-virtio.rom, which -device virtio-gpu-device needs;
+          # --no-install-recommends would otherwise omit it and qemu fails to start.
+          sudo apt-get install -y --no-install-recommends qemu-system-arm device-tree-compiler ipxe-qemu
           rustc --version
 
       - name: Lay out repo the tests expect
