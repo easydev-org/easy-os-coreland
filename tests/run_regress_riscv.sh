@@ -48,6 +48,7 @@ run_test() { # name crate gitkeep... mainsrc marker [child srcpath:elfname]...
   sed "s|chosen {|chosen { linux,initrd-start = <0x84000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/t.dts"
   dtc -I dts -O dtb "$W/t.dts" -o "$W/t.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
+  pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
   timeout 25 qemu-system-riscv64 -machine virt -bios none -m 512M -nographic -no-reboot -nic none \
     -device loader,file="$W/t.dtb",addr=0x87000000,force-raw=on \
     -device loader,file="$cd/root",addr=0x84000000,force-raw=on \
@@ -129,6 +130,7 @@ PY
   local log="$cd/serial.log"; : > "$log"
   local qm=512 qto=40
   [ "$name" = "fs_conc" ] && { qm=1024; qto=150; }
+  pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
   timeout $qto qemu-system-riscv64 -machine virt -bios none -m ${qm}M -nographic -no-reboot -nic none \
     -global virtio-mmio.force-legacy=false \
     -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
@@ -212,6 +214,7 @@ PY
   sed "s|chosen {|chosen { linux,initrd-start = <0x84000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/mnx.dts"
   dtc -I dts -O dtb "$W/mnx.dts" -o "$W/mnx.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
+  pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
   timeout 45 qemu-system-riscv64 -machine virt -bios none -m 512M -nographic -no-reboot -nic none \
     -global virtio-mmio.force-legacy=false \
     -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
@@ -266,6 +269,7 @@ run_route_test() {
   sed "s|chosen {|chosen { linux,initrd-start = <0x84000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/route.dts"
   dtc -I dts -O dtb "$W/route.dts" -o "$W/route.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
+  pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
   timeout 150 qemu-system-riscv64 -machine virt -bios none -m 2048M -nographic -no-reboot -nic none \
     -global virtio-mmio.force-legacy=false \
     -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
@@ -317,6 +321,7 @@ run_desktop_test() {
   sed "s|chosen {|chosen { linux,initrd-start = <0x84000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/desk.dts"
   dtc -I dts -O dtb "$W/desk.dts" -o "$W/desk.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
+  pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
   timeout 240 qemu-system-riscv64 -machine virt -bios none -m 2048M -nographic -no-reboot \
     -global virtio-mmio.force-legacy=false \
     -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
@@ -393,6 +398,7 @@ PY
   python3 "$cd/host.py" > "$cd/host.log" 2>&1 &
   local HP=$!
   local log="$cd/serial.log"; : > "$log"
+  pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
   timeout 60 qemu-system-riscv64 -machine virt -bios none -m 1024M -nographic -no-reboot \
     -global virtio-mmio.force-legacy=false \
     -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
@@ -504,6 +510,7 @@ PY
   sed "s|chosen {|chosen { linux,initrd-start = <0x84000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/fetch.dts"
   dtc -I dts -O dtb "$W/fetch.dts" -o "$W/fetch.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
+  pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
   timeout 150 qemu-system-riscv64 -machine virt -bios none -m 1024M -nographic -no-reboot \
     -global virtio-mmio.force-legacy=false \
     -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
