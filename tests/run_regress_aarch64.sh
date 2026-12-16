@@ -846,6 +846,143 @@ PY
   fi
 }
 
+# SIMPLEFETCH: REAL public fetch end-to-end on qemu-aarch64. Host resolves
+# example.org, writes /fetch.cfg onto a minix data disk populated with
+# netstack + simplefetch; the guest boots minixfs (VFS) + netstack + simplefetch
+# (preset=fetch), fetches example.org:80 over slirp NAT, strips headers, and writes
+# the body to /download.html on the same disk. Host reads the disk and asserts the
+# real example.org page. Same test as x86's simplefetch_regress.sh.
+run_fetch_test() {
+  local cd="$W/fetch"; mkdir -p "$cd/root/bin"
+  buildp2() { rustc --edition 2021 --target aarch64-unknown-none $FF -C linker=rust-lld \
+      --extern easyrt="$W/libeasyrt.rlib" --extern manifest="$W/libmanifest.rlib" "$@" ; }
+  if ! command -v mkfs.minix >/dev/null; then echo "simplefetch :: SKIP (mkfs.minix missing)"; return; fi
+  local IP
+  IP=$(python3 -c 'import socket;print(socket.getaddrinfo("example.org",80,socket.AF_INET)[0][4][0])' 2>/dev/null) || {
+    echo "simplefetch :: SKIP (no public network / DNS)"; return; }
+  printf '%s:80\nexample.org\n' "$IP" > "$cd/fetch.cfg"
+  buildp2 -o "$cd/bootinit" "$S/bootinit_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/blk" "$S/virtio_blk_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/minixfs" "$S/minixfs_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/init" "$S/init_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/switchctl" "$S/switchctl_rs/src/main.rs" 2>/dev/null
+  ( cd "$S" && cargo build --release --target aarch64-unknown-none -p netstack_rs -p simplefetch >/dev/null 2>&1 || true )
+  cp "$S/target/aarch64-unknown-none/release/netstack_rs" "$cd/root/bin/netstack" 2>/dev/null
+  cp "$S/target/aarch64-unknown-none/release/simplefetch"  "$cd/root/bin/fetch"    2>/dev/null
+  if ! { [ -s "$cd/blk" ] && [ -s "$cd/minixfs" ] && [ -s "$cd/init" ] && [ -s "$cd/root/bin/netstack" ] && [ -s "$cd/root/bin/fetch" ]; }; then
+    echo "simplefetch :: FAIL (build)"; fail=1; return
+  fi
+  # Populate a minix -1 data disk with /bin/netstack, /bin/fetch and /fetch.cfg,
+  # reusing the real minixfs Fs implementation (same technique as run_minix_test).
+  python3 - "$S/minixfs_rs/src/main.rs" "$cd/pop.rs" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+def grab(a,b):
+    i=src.index(a); j=src.index(b,i); return src[i:j]
+consts=grab("const BS: usize = 1024;", "fn drv_read"); helpers=grab("#[inline] fn rd16", "/// Read `n` bytes")
+struct_sb=grab("struct Sb {", "impl Fs {"); k=src.index("impl Fs {"); d=0; m=k
+while m<len(src):
+    if src[m]=='{': d+=1
+    elif src[m]=='}':
+        d-=1
+        if d==0: break
+    m+=1
+impl_fs=src[k:m+1]
+scratch="\n".join(l for l in src.splitlines() if l.startswith(("static mut WHOLE","static mut DIRSCRATCH","static mut FS_STATIC","static mut LAST_ALLOC","static mut CACHE_LEN","static mut CACHE_VALID")))+"\n"
+splitpath=grab("struct SplitPath<'a>", "struct MinixSrv")
+harness=r"""
+use std::fs::{File, read}; use std::os::unix::fs::FileExt; use std::cell::RefCell;
+thread_local! { static IMG: RefCell<Option<File>> = RefCell::new(None); }
+fn img_open(p:&str){ IMG.with(|c| *c.borrow_mut()=Some(File::options().read(true).write(true).open(p).unwrap())); }
+fn read_bytes(off:u64,dst:&mut[u8])->bool{ IMG.with(|c|{let b=c.borrow();let f=b.as_ref().unwrap();f.read_exact_at(dst,off).is_ok()}) }
+fn write_bytes_at(off:u64,src:&[u8])->bool{ IMG.with(|c|{let b=c.borrow();let f=b.as_ref().unwrap();f.write_all_at(src,off).is_ok()}) }
+fn mkdir_dot(fs:&Fs,name:&[u8],parent:usize)->usize{
+    let ino=fs.alloc_inode(); let mut ib=[0u8;INO_SIZE];
+    wr16(&mut ib,0,0o040755); wr32(&mut ib,4,(2*DIR_ENTRY) as u32); ib[13]=2; fs.write_inode(ino,&ib);
+    let mut body=[0u8;2*DIR_ENTRY]; wr16(&mut body,0,ino as u16); body[2]=b'.';
+    wr16(&mut body,DIR_ENTRY,parent as u16); body[DIR_ENTRY+2]=b'.'; body[DIR_ENTRY+3]=b'.';
+    fs.write_file(ino,&body); fs.dir_add(parent,name,ino); fs.bump_nlinks(parent,1); ino
+}
+fn put(fs:&Fs,dir:usize,name:&[u8],data:&[u8]){
+    let ino=fs.alloc_inode(); let mut ib=[0u8;INO_SIZE]; wr16(&mut ib,0,0o100644); ib[13]=1; fs.write_inode(ino,&ib);
+    assert!(fs.write_file(ino,data)==data.len()); assert!(fs.dir_add(dir,name,ino));
+}
+fn main(){
+  let img=std::env::args().nth(1).unwrap();
+  let net=read(std::env::args().nth(2).unwrap()).unwrap();
+  let fetch=read(std::env::args().nth(3).unwrap()).unwrap();
+  let cfg=read(std::env::args().nth(4).unwrap()).unwrap();
+  img_open(&img);
+  let mut fs=Fs{ sb: Sb{ninodes:0,nzones:0,imap_blk:0,zmap_blk:0,firstdata:0,inode_tbl_blk:0} }; assert!(Fs::load_into(&mut fs),"load");
+  let bin=mkdir_dot(&fs,b"bin",1);
+  put(&fs,bin,b"netstack",&net);
+  put(&fs,bin,b"fetch",&fetch);
+  put(&fs,1,b"fetch.cfg",&cfg);
+  println!("populated fetch disk (/bin/netstack /bin/fetch /fetch.cfg)");
+}
+"""
+open(sys.argv[2],"w").write("#![allow(dead_code,unused_variables,unused_mut)]\nmod e { pub fn log(_v: u64) {} }\n"+consts+helpers+struct_sb+scratch+impl_fs+"\n"+splitpath+"\n"+harness)
+PY
+  rustc -O -o "$cd/pop" "$cd/pop.rs" 2>"$cd/pop.log" || { echo "simplefetch :: FAIL (populate compile)"; fail=1; return; }
+  dd if=/dev/zero of="$cd/disk.img" bs=1M count=32 status=none
+  mkfs.minix -1 -n 30 "$cd/disk.img" >/dev/null
+  "$cd/pop" "$cd/disk.img" "$cd/root/bin/netstack" "$cd/root/bin/fetch" "$cd/fetch.cfg" >/dev/null || { echo "simplefetch :: FAIL (populate)"; fail=1; return; }
+  local MK="$EASY_KERNEL/testprog/mkmanifest.py"
+  [ -f "$MK" ] || MK="$(find "$EASY_KERNEL" -name mkmanifest.py 2>/dev/null | head -1)"
+  if [ -n "$MK" ] && [ -f "$MK" ]; then
+    python3 "$MK" "$cd/manifest.bin" \
+      "name=net,path=/bin/netstack,need=0,persist=1,preset=net" \
+      "name=fetch,path=/bin/fetch,need=0,persist=0,preset=fetch" >/dev/null 2>&1 || true
+  fi
+  [ -f "$cd/manifest.bin" ] || : > "$cd/manifest.bin"
+  python3 "$EASY_USERLAND/tools/mkcpio.py" "$cd/boot.cpio" \
+    "$cd/bootinit:/init" "$cd/blk:/bin/blk" "$cd/minixfs:/bin/sqfs" "$cd/init:/bin/init" \
+    "$cd/switchctl:/bin/switchctl" "$cd/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
+  local sz end; sz=$(stat -c%s "$cd/boot.cpio"); end=$((0x44000000+sz))
+  sed "s|chosen {|chosen { linux,initrd-start = <0x44000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/fetch.dts"
+  dtc -I dts -O dtb "$W/fetch.dts" -o "$W/fetch.dtb" 2>/dev/null
+  local log="$cd/serial.log"; : > "$log"
+  timeout 150 qemu-system-aarch64 -machine virt,secure=on -cpu cortex-a57 -m 1024M -nographic -no-reboot \
+    -global virtio-mmio.force-legacy=false \
+    -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
+    -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
+    -device loader,file="$W/fetch.dtb",addr=0x48000000,force-raw=on \
+    -device loader,file="$cd/boot.cpio",addr=0x44000000,force-raw=on \
+    -kernel "$KERNEL" > "$log" 2>&1 || true
+  # Verify /download.html off the disk is the real example.org page.
+  python3 - "$cd/disk.img" <<'PY'
+import sys, struct
+raw=open(sys.argv[1],"rb").read()
+sb=raw[1024:1056]; ninodes,nzones,imap,zmap,firstdata=struct.unpack_from("<5H",sb,0)
+ino_blk=2+imap+zmap
+def read_file(n):
+    o=ino_blk*1024+(n-1)*32; ib=raw[o:o+32]
+    size=struct.unpack_from("<I",ib,4)[0]
+    zs=[struct.unpack_from("<H",ib,14+2*i)[0] for i in range(9)]
+    out=b""
+    for z in zs:
+        if len(out)>=size or z==0: break
+        out+=raw[z*1024:(z+1)*1024]
+    return out[:size]
+# locate download.html in root dir (inode 1)
+ino=None; body=read_file(1)
+for off in range(0,len(body),32):
+    chunk=body[off:off+32]
+    if len(chunk)<2: break
+    num=struct.unpack_from("<H",chunk,0)[0]; nm=chunk[2:].split(b"\x00")[0]
+    if nm==b"download.html": ino=num; break
+if ino is None:
+    print("FAIL: /download.html not on disk"); sys.exit(1)
+d=read_file(ino).lower()
+print("DISK /download.html len=%d"%len(d))
+ok=(b"<!doctype html" in d or b"<html" in d) and b"example" in d
+print("looks like example.org:", ok)
+sys.exit(0 if ok else 1)
+PY
+  if [ $? -eq 0 ]; then echo "simplefetch :: PASS"; else echo "simplefetch :: FAIL (bad/absent download.html; see $log)"; fail=1; fi
+}
+
 run_desktop_test
 run_net_test
+run_fetch_test
 [ "$fail" -eq 0 ] && echo "AARCH64_REGRESS_PASS" || { echo "AARCH64_REGRESS_FAIL"; exit 1; }
