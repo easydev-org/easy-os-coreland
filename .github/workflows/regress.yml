@@ -261,6 +261,85 @@ jobs:
   # portable (non-virtio-blk) microkernel tests (idl/session/name/live/reap/resilience)
   # under qemu-system-aarch64, asserting AARCH64_REGRESS_PASS. This is the arm analogue
   # of the x86 `regress` job for the tests that don't need a block device.
+
+  riscv-system:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout servers (tests + this repo)
+        uses: actions/checkout@v4
+
+      - name: Checkout userland (manifest, idl, tools)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-userland
+          path: userland
+
+      - name: Checkout easyrt
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-easyrt
+          path: userland/build/deps/easy-os-easyrt
+
+      - name: Checkout kernel (source, for the full riscv64 build)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-kernel
+          path: kernel-src
+
+      - name: Install Rust + riscv64-none target + qemu-system-riscv64 + dtc
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add riscv64gc-unknown-none-elf
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-misc device-tree-compiler ipxe-qemu
+          qemu-system-riscv64 --version | head -1
+          rustc --version
+
+      - name: Lay out repo the tests expect
+        run: |
+          set -euo pipefail
+          mkdir -p userland/build/deps
+          ln -sfn "$PWD" userland/build/deps/easy-os-servers
+
+      - name: Build the full riscv64 microkernel
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd kernel-src
+          mkdir -p "$GITHUB_WORKSPACE/kernel-layout/build"
+          bash scripts/build-full-arch.sh riscv64 "$GITHUB_WORKSPACE/kernel-layout/build/kernel-riscv64.elf"
+          ls -l "$GITHUB_WORKSPACE/kernel-layout/build/kernel-riscv64.elf"
+
+      - name: Build riscv64 miniz_oxide (for sqfs) + stage mkmanifest
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p kernel-layout/testprog
+          cp kernel-src/testprog/mkmanifest.py kernel-layout/testprog/
+          cargo fetch 2>&1 | tail -3
+          cargo build --release --target riscv64gc-unknown-none-elf -p miniz_oxide 2>&1 | tail -3
+          test -n "$(find target/riscv64gc-unknown-none-elf -name 'libminiz_oxide.rlib' | head -1)"
+          echo "miniz_oxide riscv rlib present"
+
+      - name: Run riscv microkernel regress under qemu-system-riscv64
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export EASY_KERNEL="$GITHUB_WORKSPACE/kernel-layout"
+          export EASY_USERLAND="$PWD/userland"
+          bash tests/run_regress_riscv.sh 2>&1 | tee riscv_regress.log
+
+      - name: Upload log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: riscv-system-log
+          path: |
+            riscv_regress.log
+            /tmp/reg_a64/**/serial.log
+          if-no-files-found: ignore
+
   aarch64-system:
     runs-on: ubuntu-latest
     timeout-minutes: 30
