@@ -490,7 +490,15 @@ run_test() { # name crate gitkeep... mainsrc marker [child srcpath:elfname]...
     -device loader,file="$W/t.dtb",addr=0x48000000,force-raw=on \
     -device loader,file="$cd/root",addr=0x44000000,force-raw=on \
     -kernel "$KERNEL" > "$log" 2>&1 || true
-  if grep -qaE "$marker" "$log"; then echo "$name :: PASS"; else echo "$name :: FAIL (want $marker)"; fail=1; fi
+  if [ "$name" = "route" ]; then
+    if grep -qaE "rdi=61191\b" "$log" && grep -qaE "rdi=29044\b" "$log" && ! grep -qaE "rdi=29087\b" "$log"; then
+      echo "$name :: PASS"
+    else
+      echo "$name :: FAIL (want routed EF07 + cli_ok, no cli_fail)"; fail=1
+    fi
+  else
+    if grep -qaE "$marker" "$log"; then echo "$name :: PASS"; else echo "$name :: FAIL (want $marker)"; fail=1; fi
+  fi
 }
 
 run_test idl        idlver/src     idlver/src/main.rs   "rdi=25408" \
@@ -646,4 +654,56 @@ PY
 run_minix_test minix "rdi=25599"
 run_minix_test minix_write "rdi=25599"
 run_minix_test fs_concw "rdi=25472" empty "$S/fsconcwver/src/main.rs"
+# Named-session routing via the REAL init_rs: bootinit + blk + sqfs + init_rs (as
+# /bin/init) read /etc/manifest and route echosrv(provides=echo)/echocli(wants=echo)
+# BY NAME; the services live on the squashfs rootfs (/bin/echo*). Success = EF07
+# (routed) + echosrv/echocli OK (74482/74356... -> use the stable 0xEF07/0x7162/0x7174).
+run_route_test() {
+  local name="$1" marker="$2"
+  local cd="$W/$name"; mkdir -p "$cd"
+  buildp2() { rustc --edition 2021 --target aarch64-unknown-none $FF -C linker=rust-lld \
+      --extern easyrt="$W/libeasyrt.rlib" --extern manifest="$W/libmanifest.rlib" "$@" ; }
+  local MZ; MZ=$(find "$S/target/aarch64-unknown-none" -name libminiz_oxide.rlib 2>/dev/null|head -1)
+  local MZD; MZD=$(dirname "$(find "$S/target/aarch64-unknown-none" -name 'libadler2*.rlib' 2>/dev/null|head -1)")
+  buildp2 -o "$cd/bootinit" "$S/bootinit_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/blk" "$S/virtio_blk_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/sqfs" "$S/sqfs_rs/src/main.rs" --extern miniz_oxide="$MZ" -L "$MZD" 2>/dev/null
+  buildp2 -o "$cd/init_rs" "$S/init_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/switchctl" "$S/switchctl_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/echosrv" "$S/routever/src/srv.rs" 2>/dev/null
+  buildp2 -o "$cd/echocli" "$S/routever/src/cli.rs" 2>/dev/null
+  if ! { [ -s "$cd/blk" ] && [ -s "$cd/sqfs" ] && [ -s "$cd/init_rs" ] && [ -s "$cd/echosrv" ]; }; then
+    echo "$name :: FAIL (build)"; fail=1; return
+  fi
+  # rootfs: services live on the squashfs disk (init loads them via load_from_fs).
+  mkdir -p "$cd/root/bin"
+  cp "$cd/echosrv" "$cd/root/bin/echosrv"; cp "$cd/echocli" "$cd/root/bin/echocli"
+  printf "x\n" > "$cd/root/placeholder.txt"
+  mksquashfs "$cd/root" "$cd/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
+  # v5 manifest: echocli wants echo, echosrv provides echo.
+  local MK="$EASY_KERNEL/testprog/mkmanifest.py"
+  [ -f "$MK" ] || MK="$(find "$EASY_KERNEL" -name mkmanifest.py 2>/dev/null|head -1)"
+  if [ -n "$MK" ] && [ -f "$MK" ]; then
+    python3 "$MK" "$cd/manifest.bin" \
+      "name=echosrv,path=/bin/echosrv,persist=1,provides=echo" \
+      "name=echocli,path=/bin/echocli,persist=0,wants=echo" >/dev/null 2>&1 || true
+  fi
+  [ -f "$cd/manifest.bin" ] || : > "$cd/manifest.bin"
+  python3 "$EASY_USERLAND/tools/mkcpio.py" "$cd/boot.cpio" \
+    "$cd/bootinit:/init" "$cd/blk:/bin/blk" "$cd/sqfs:/bin/sqfs" "$cd/init_rs:/bin/init" \
+    "$cd/switchctl:/bin/switchctl" "$cd/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
+  local sz end; sz=$(stat -c%s "$cd/boot.cpio"); end=$((0x44000000+sz))
+  sed "s|chosen {|chosen { linux,initrd-start = <0x44000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/route.dts"
+  dtc -I dts -O dtb "$W/route.dts" -o "$W/route.dtb" 2>/dev/null
+  local log="$cd/serial.log"; : > "$log"
+  timeout 150 qemu-system-aarch64 -machine virt,secure=on -cpu cortex-a57 -m 2048M -nographic -no-reboot -nic none \
+    -global virtio-mmio.force-legacy=false \
+    -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
+    -device loader,file="$W/route.dtb",addr=0x48000000,force-raw=on \
+    -device loader,file="$cd/boot.cpio",addr=0x44000000,force-raw=on \
+    -kernel "$KERNEL" > "$log" 2>&1 || true
+  if grep -qaE "$marker" "$log"; then echo "$name :: PASS"; else echo "$name :: FAIL (want $marker)"; fail=1; fi
+}
+
+run_route_test route "rdi=29044|rdi=29074"
 [ "$fail" -eq 0 ] && echo "AARCH64_REGRESS_PASS" || { echo "AARCH64_REGRESS_FAIL"; exit 1; }
