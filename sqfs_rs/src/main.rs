@@ -167,8 +167,8 @@ impl Fs {
         let size = hv & 0x7FFF;
         let unc = hv & 0x8000 != 0;
         if size > META_BS { return None; }
-        // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
-        let raw = unsafe { &mut *core::ptr::addr_of_mut!(MB0) };
+        let mut mb0 = [0u8; META_BS];
+        let raw = &mut mb0[..];
         if !read_bytes(pos + 2, &mut raw[..size]) { return None; }
         if unc { out[..size].copy_from_slice(&raw[..size]); Some((size, pos + 2 + size as u64)) }
         else if self.sb.comp == 1 { let n = inflate(&raw[..size], out)?; Some((n, pos + 2 + size as u64)) }
@@ -176,16 +176,16 @@ impl Fs {
     }
 
     fn meta_at(&self, tbl: u64, blk: u64, off: usize, need: usize, out: &mut [u8]) -> Option<usize> {
-        // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
-        let first = unsafe { &mut *core::ptr::addr_of_mut!(MB1) };
+        let mut mb1a = [0u8; META_BS];
+        let first = &mut mb1a[..];
         let (n0, mut nxt) = self.meta_block(tbl + blk, first)?;
         if off >= n0 { return None; }
         let take = core::cmp::min(n0 - off, need);
         out[..take].copy_from_slice(&first[off..off + take]);
         let mut copied = take;
         while copied < need && n0 == META_BS {
-            // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
-            let nb = unsafe { &mut *core::ptr::addr_of_mut!(MB1) };
+            let mut mb1b = [0u8; META_BS];
+            let nb = &mut mb1b[..];
             let (nn, np) = self.meta_block(nxt, nb)?;
             let t = core::cmp::min(nn, need - copied);
             out[copied..copied + t].copy_from_slice(&nb[..t]);
@@ -369,8 +369,8 @@ impl Fs {
         if file_size > out.len() { return None; }
         let mut loc = blocks_start;
         let mut produced = 0usize;
-        // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
-        let cb = unsafe { &mut *core::ptr::addr_of_mut!(CBUF) };
+        let mut cb_buf = [0u8; MAX_BLOCK];
+        let cb = &mut cb_buf[..];
         for i in 0..nblk {
             let bsz = rd32(inode, sizes_at + i * 4);
             let sz = (bsz & 0xFFFFFF) as usize;
@@ -415,8 +415,8 @@ impl Fs {
                 if func {
                     for k in 0..tail { out[produced + k] = cb[block_off + k]; }
                 } else {
-                    // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
-                    let frag = unsafe { &mut *core::ptr::addr_of_mut!(FBUF) };
+                    let mut frag_buf = [0u8; MAX_BLOCK];
+                    let frag = &mut frag_buf[..];
                     let dn = inflate(&cb[..fsz2], frag)?;
                     for k in 0..tail { if block_off + k < dn { out[produced + k] = frag[block_off + k]; } }
                 }
@@ -441,8 +441,8 @@ impl Fs {
             let block_off = rd16(&ibuf, 26) as usize;
             if file_size < 4 { return None; }
             let total = file_size - 3;
-            // SAFETY: single-task no_std access to a program-lifetime static; this server never aliases it.
-            let dbuf = unsafe { &mut *core::ptr::addr_of_mut!(DBUF) };
+            let mut dbuf_buf = [0u8; META_BS];
+            let dbuf = &mut dbuf_buf[..];
             let got = self.meta_at(self.sb.dir_tbl, block_idx, block_off, total, &mut dbuf[..])?;
             let mut p = 0usize;
             let mut matched: Option<(u64, u16)> = None;
@@ -496,7 +496,7 @@ impl e::Server for SqfsServer {
     fn handle(&mut self, req: e::Request) -> e::Action {
         let fs = &self.fs;
         let buf = req.data;
-        let ibuf = unsafe { &mut *core::ptr::addr_of_mut!(IBUF) };
+        let mut ibuf = [0u8; INODE_MAX];
         let op = req.op;
         // Every op returns Result<u64, errno>; encoded once at the end via the
         // unified reply envelope (bit63=error). This distinguishes "missing file"
