@@ -184,7 +184,7 @@ pub extern "C" fn _start() -> ! {
     // 2) Bootstrap: block driver + filesystem server (needed before any VFS).
     let mut fs_dpage: Option<usize> = None;
     if let (Some(bsl), Some(blk_img)) = (find_dev(2), load(b"bin/blk").or_else(|| load(b"/bin/blk"))) {
-        if let Some(t) = e::spawn(blk_img) {
+        if let Some(t) = e::spawn_suspended(blk_img) {
             let q = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
             let d = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
             if let (Some(q), Some(d)) = (q, d) {
@@ -193,12 +193,14 @@ pub extern "C" fn _start() -> ! {
                 let _ = e::cap_copy_named(d, t, e::CAP_READ | e::CAP_WRITE, b"blk-data");
                 grant_ep_named(t, EP_BLK_REQ, manifest::endpoint::BLK_REQ, e::CAP_RECV);
                 grant_ep_named(t, EP_BLK_REP, manifest::endpoint::BLK_REP, e::CAP_SEND);
+                let _ = e::start_task(t);
                 if let Some(fs_img) = load(b"bin/sqfs").or_else(|| load(b"/bin/sqfs")) {
-                    if let Some(ft) = e::spawn(fs_img) {
+                    if let Some(ft) = e::spawn_suspended(fs_img) {
                         let _ = e::cap_copy_named(d, ft, e::CAP_READ | e::CAP_WRITE, b"blk-data");
                         grant_ep_named(ft, EP_FS_OPEN, manifest::endpoint::FS_REQ, e::CAP_RECV);
                         grant_ep_named(ft, EP_BLK_REQ, manifest::endpoint::FS_BLK_REQ, e::CAP_SEND);
                         grant_ep_named(ft, EP_BLK_REP, manifest::endpoint::FS_BLK_REP, e::CAP_RECV);
+                        let _ = e::start_task(ft);
                         fs_dpage = Some(d);
                         e::log(DONE); // bootstrap fs up
                         // NOTE: fstest is spawned by init (the sole owner of the fs
@@ -227,7 +229,7 @@ pub extern "C" fn _start() -> ! {
                 if let Some(mva) = e::region_map(mr) {
                     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
                     unsafe { core::ptr::copy_nonoverlapping(manifest.as_ptr(), mva as *mut u8, mlen); }
-                    if let Some(it) = e::spawn(init_img) {
+                    if let Some(it) = e::spawn_suspended(init_img) {
                         let _ = e::cap_copy_named(mr, it, e::CAP_READ | e::CAP_WRITE, b"manifest-region");
                         // init is the SOLE owner of the fs channel and may forward
                         // the data page + endpoints to a serialized self-test client,
@@ -235,6 +237,7 @@ pub extern "C" fn _start() -> ! {
                         if let Some(dp) = fs_dpage { let _ = e::cap_copy_named(dp, it, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, b"blk-data"); }
                         grant_ep_named(it, EP_FS_OPEN, manifest::endpoint::INIT_FS_REQ, e::CAP_SEND | e::CAP_GRANT);
                         grant_ep_named(it, EP_CTL, manifest::endpoint::INIT_CTL, e::CAP_RECV); // init listens here for RECONCILE (switch)
+                        let _ = e::start_task(it);
                         e::log(0xB0D2);
                         switch_handle = Some((mva, mr, it, mlen));
                     }
