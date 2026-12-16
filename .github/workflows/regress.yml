@@ -309,6 +309,14 @@ jobs:
           bash scripts/build-full-arch.sh aarch64 "$GITHUB_WORKSPACE/kernel-layout/build/kernel-aarch64.elf"
           ls -l "$GITHUB_WORKSPACE/kernel-layout/build/kernel-aarch64.elf"
 
+      - name: Build aarch64 miniz_oxide (for sqfs) + stage mkmanifest
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p kernel-layout/testprog
+          cp kernel-src/testprog/mkmanifest.py kernel-layout/testprog/ 2>/dev/null || true
+          cargo build --release --target aarch64-unknown-none -p miniz_oxide --offline 2>&1 | tail -3 || true
+
       - name: Run aarch64 microkernel regress under qemu-system-aarch64
         run: |
           set -o pipefail
