@@ -562,4 +562,82 @@ PY
 }
 
 run_fs_test fs "rdi=25087"
+# minixfs service-boot: same shape as run_fs_test but the fs server is minixfs and the
+# disk is a populated minix -1 image. minixver (as /bin/init) reads the files, writes a
+# new one and reads it back; it logs 0x63ff only if every phase succeeded (any failure
+# exits early with 0x84/0x8a). Covers both the minix (read) and minix_write tests.
+run_minix_test() {
+  local name="$1" marker="$2"
+  local cd="$W/$name"; mkdir -p "$cd"
+  buildp2() { rustc --edition 2021 --target aarch64-unknown-none $FF -C linker=rust-lld \
+      --extern easyrt="$W/libeasyrt.rlib" --extern manifest="$W/libmanifest.rlib" "$@" ; }
+  buildp2 -o "$cd/bootinit" "$S/bootinit_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/blk" "$S/virtio_blk_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/minixfs" "$S/minixfs_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/minixver" "$S/minixver/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/switchctl" "$S/switchctl_rs/src/main.rs" 2>/dev/null
+  if ! { [ -s "$cd/blk" ] && [ -s "$cd/minixfs" ] && [ -s "$cd/minixver" ]; }; then
+    echo "$name :: FAIL (build)"; fail=1; return
+  fi
+  if ! command -v mkfs.minix >/dev/null; then echo "$name :: FAIL (mkfs.minix missing)"; fail=1; return; fi
+  python3 - "$S/minixfs_rs/src/main.rs" "$cd/populate.rs" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+def grab(a,b):
+    i=src.index(a); j=src.index(b,i); return src[i:j]
+consts=grab("const BS: usize = 1024;", "fn drv_read"); helpers=grab("#[inline] fn rd16", "/// Read `n` bytes")
+struct_sb=grab("struct Sb {", "impl Fs {"); k=src.index("impl Fs {"); d=0; m=k
+while m<len(src):
+    if src[m]=='{': d+=1
+    elif src[m]=='}':
+        d-=1
+        if d==0: break
+    m+=1
+impl_fs=src[k:m+1]
+scratch="\n".join(l for l in src.splitlines() if l.startswith(("static mut WHOLE","static mut DIRSCRATCH","static mut FS_STATIC","static mut LAST_ALLOC","static mut CACHE_LEN","static mut CACHE_VALID")))+"\n"
+splitpath=grab("struct SplitPath<'a>", "struct MinixSrv")
+harness=r'''
+use std::fs::File; use std::os::unix::fs::FileExt; use std::cell::RefCell;
+thread_local! { static IMG: RefCell<Option<File>> = RefCell::new(None); }
+fn img_open(p:&str){ IMG.with(|c| *c.borrow_mut()=Some(File::options().read(true).write(true).open(p).unwrap())); }
+fn read_bytes(off:u64,dst:&mut[u8])->bool{ IMG.with(|c|{let b=c.borrow();let f=b.as_ref().unwrap();f.read_exact_at(dst,off).is_ok()}) }
+fn write_bytes_at(off:u64,src:&[u8])->bool{ IMG.with(|c|{let b=c.borrow();let f=b.as_ref().unwrap();f.write_all_at(src,off).is_ok()}) }
+fn mkfile(fs:&Fs,name:&[u8],data:&[u8]){ let ino=fs.alloc_inode(); assert!(ino!=0,"alloc"); let mut ib=[0u8;INO_SIZE]; wr16(&mut ib,0,0o100644); ib[13]=1; fs.write_inode(ino,&ib); assert!(fs.write_file(ino,data)==data.len(),"write"); assert!(fs.dir_add(1,name,ino),"link"); }
+fn main(){ let path=std::env::args().nth(1).expect("image"); img_open(&path);
+ let mut fs=Fs{ sb: Sb{ninodes:0,nzones:0,imap_blk:0,zmap_blk:0,firstdata:0,inode_tbl_blk:0} }; assert!(Fs::load_into(&mut fs),"load");
+ mkfile(&fs,b"small",b"hello\n");
+ let mut v=vec![0u8;3000];   for i in 0..v.len(){v[i]=(i*5+1) as u8;}  mkfile(&fs,b"frag",&v);
+ let mut v=vec![0u8;7168];   for i in 0..v.len(){v[i]=(i*7+3) as u8;}  mkfile(&fs,b"direct7k",&v);
+ let mut v=vec![0u8;65536];  for i in 0..v.len(){v[i]=(i*11+7) as u8;} mkfile(&fs,b"multi",&v);
+ let mut v=vec![0u8;400000]; for i in 0..v.len(){v[i]=(i*13+2) as u8;} mkfile(&fs,b"big",&v);
+ println!("populated image"); }
+'''
+open(sys.argv[2],"w").write("#![allow(dead_code,unused_variables,unused_mut)]\nmod e { pub fn log(_v: u64) {} }\n"+consts+helpers+struct_sb+scratch+impl_fs+"\n"+splitpath+"\n"+harness)
+PY
+  rustc -O -o "$cd/populate" "$cd/populate.rs" 2>"$cd/populate.log" || { echo "$name :: FAIL (populate)"; fail=1; return; }
+  dd if=/dev/zero of="$cd/disk.img" bs=1M count=8 status=none
+  mkfs.minix -1 -n 30 "$cd/disk.img" >/dev/null
+  "$cd/populate" "$cd/disk.img" >/dev/null
+  local MK="$EASY_KERNEL/testprog/mkmanifest.py"
+  [ -f "$MK" ] || MK="$(find "$EASY_KERNEL" -name mkmanifest.py 2>/dev/null | head -1)"
+  if [ -n "$MK" ] && [ -f "$MK" ]; then python3 "$MK" "$cd/manifest.bin" "name=x,path=/bin/none,need=0,persist=0" >/dev/null 2>&1 || true; fi
+  [ -f "$cd/manifest.bin" ] || : > "$cd/manifest.bin"
+  python3 "$EASY_USERLAND/tools/mkcpio.py" "$cd/boot.cpio" \
+    "$cd/bootinit:/init" "$cd/blk:/bin/blk" "$cd/minixfs:/bin/sqfs" "$cd/minixver:/bin/init" \
+    "$cd/switchctl:/bin/switchctl" "$cd/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
+  local sz end; sz=$(stat -c%s "$cd/boot.cpio"); end=$((0x44000000+sz))
+  sed "s|chosen {|chosen { linux,initrd-start = <0x44000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/mnx.dts"
+  dtc -I dts -O dtb "$W/mnx.dts" -o "$W/mnx.dtb" 2>/dev/null
+  local log="$cd/serial.log"; : > "$log"
+  timeout 45 qemu-system-aarch64 -machine virt,secure=on -cpu cortex-a57 -m 512M -nographic -no-reboot -nic none \
+    -global virtio-mmio.force-legacy=false \
+    -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
+    -device loader,file="$W/mnx.dtb",addr=0x48000000,force-raw=on \
+    -device loader,file="$cd/boot.cpio",addr=0x44000000,force-raw=on \
+    -kernel "$KERNEL" > "$log" 2>&1 || true
+  if grep -qaE "$marker" "$log"; then echo "$name :: PASS"; else echo "$name :: FAIL (want $marker)"; fail=1; fi
+}
+
+run_minix_test minix "rdi=25599"
+run_minix_test minix_write "rdi=25599"
 [ "$fail" -eq 0 ] && echo "AARCH64_REGRESS_PASS" || { echo "AARCH64_REGRESS_FAIL"; exit 1; }
