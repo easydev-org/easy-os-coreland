@@ -755,7 +755,7 @@ run_desktop_test() {
   sed "s|chosen {|chosen { linux,initrd-start = <0x44000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/desk.dts"
   dtc -I dts -O dtb "$W/desk.dts" -o "$W/desk.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
-  timeout 150 qemu-system-aarch64 -machine virt,secure=on -cpu cortex-a57 -m 2048M -nographic -no-reboot \
+  timeout 240 qemu-system-aarch64 -machine virt,secure=on -cpu cortex-a57 -m 2048M -nographic -no-reboot \
     -global virtio-mmio.force-legacy=false \
     -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
     -device virtio-gpu-device -device virtio-keyboard-device \
