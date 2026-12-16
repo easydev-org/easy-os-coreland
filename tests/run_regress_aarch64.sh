@@ -517,7 +517,7 @@ run_test resilience resolverver/src resolverver/src/main.rs "rdi=29072" \
 # Build the aarch64 pieces for a service-boot test (bootinit + /bin services + /bin/init),
 # pack a cpio, and boot with a virtio-blk disk image. Asserts the marker.
 run_fs_test() {
-  local name="$1" marker="$2"
+  local name="$1" marker="$2" initcrate="${3:-$S/fsver/src/main.rs}"
   local cd="$W/$name"; mkdir -p "$cd"
   # Build services for aarch64.
   buildp2() { rustc --edition 2021 --target aarch64-unknown-none $FF -C linker=rust-lld \
@@ -527,7 +527,12 @@ run_fs_test() {
   buildp2 -o "$cd/bootinit" "$S/bootinit_rs/src/main.rs" 2>/dev/null
   buildp2 -o "$cd/blk" "$S/virtio_blk_rs/src/main.rs" 2>/dev/null
   buildp2 -o "$cd/sqfs" "$S/sqfs_rs/src/main.rs" --extern miniz_oxide="$MZ" -L "$MZD" 2>/dev/null
-  buildp2 -o "$cd/init" "$S/fsver/src/main.rs" 2>/dev/null
+  # Build the init/verifier. fs_conc needs its worker embedded first.
+  if printf '%s' "$initcrate" | grep -q fsconcver; then
+    buildp2 -o "$cd/fsconc_worker" "$S/fsconcver/src/worker.rs" 2>/dev/null
+    cp "$cd/fsconc_worker" "$S/fsconcver/src/fsconc_worker.elf"
+  fi
+  buildp2 -o "$cd/init" "$initcrate" 2>/dev/null
   buildp2 -o "$cd/switchctl" "$S/switchctl_rs/src/main.rs" 2>/dev/null
   if ! { [ -s "$cd/blk" ] && [ -s "$cd/sqfs" ] && [ -s "$cd/bootinit" ]; }; then
     echo "$name :: FAIL (build: blk/sqfs/bootinit missing; MZ=$MZ)"; fail=1; return
@@ -560,7 +565,9 @@ PY
   sed "s|chosen {|chosen { linux,initrd-start = <0x44000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/fs.dts"
   dtc -I dts -O dtb "$W/fs.dts" -o "$W/fs.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
-  timeout 40 qemu-system-aarch64 -machine virt,secure=on -cpu cortex-a57 -m 512M -nographic -no-reboot -nic none \
+  local qm=512 qto=40
+  [ "$name" = "fs_conc" ] && { qm=1024; qto=150; }
+  timeout $qto qemu-system-aarch64 -machine virt,secure=on -cpu cortex-a57 -m ${qm}M -nographic -no-reboot -nic none \
     -global virtio-mmio.force-legacy=false \
     -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
     -device loader,file="$W/fs.dtb",addr=0x48000000,force-raw=on \
@@ -570,6 +577,7 @@ PY
 }
 
 run_fs_test fs "rdi=25087"
+run_fs_test fs_conc "rdi=25434" "$S/fsconcver/src/main.rs"
 # minixfs service-boot: same shape as run_fs_test but the fs server is minixfs and the
 # disk is a populated minix -1 image. minixver (as /bin/init) reads the files, writes a
 # new one and reads it back; it logs 0x63ff only if every phase succeeded (any failure
