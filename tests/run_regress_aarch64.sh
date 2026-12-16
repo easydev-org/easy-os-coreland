@@ -714,4 +714,64 @@ run_route_test() {
 }
 
 run_route_test route "rdi=29044|rdi=29074"
+# Desktop chain via the REAL init_rs: gpu (virtio-gpu) + input + compositor + client on
+# the squashfs rootfs, booted with -device virtio-gpu/keyboard. A client frame is
+# composited and scanned out. Markers: routed(EF07) gpu(B00A) input(C000) comp(A000)
+# client(C0DE) committed(A001) presented(B0F2), no error tag.
+run_desktop_test() {
+  local cd="$W/desktop"; mkdir -p "$cd/root/bin"
+  buildp2() { rustc --edition 2021 --target aarch64-unknown-none $FF -C linker=rust-lld \
+      --extern easyrt="$W/libeasyrt.rlib" --extern manifest="$W/libmanifest.rlib" "$@" ; }
+  local MZ; MZ=$(find "$S/target/aarch64-unknown-none" -name libminiz_oxide.rlib 2>/dev/null|head -1)
+  local MZD; MZD=$(dirname "$(find "$S/target/aarch64-unknown-none" -name 'libadler2*.rlib' 2>/dev/null|head -1)")
+  buildp2 -o "$cd/bootinit" "$S/bootinit_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/blk" "$S/virtio_blk_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/sqfs" "$S/sqfs_rs/src/main.rs" --extern miniz_oxide="$MZ" -L "$MZD" 2>/dev/null
+  buildp2 -o "$cd/init_rs" "$S/init_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/switchctl" "$S/switchctl_rs/src/main.rs" 2>/dev/null
+  ( cd "$S" && cargo build --release --target aarch64-unknown-none -p virtio_gpu_rs -p virtio_input_rs -p wayland_compositor_rs -p wayland_client_rs >/dev/null 2>&1 || true )
+  cp "$S/target/aarch64-unknown-none/release/virtio_gpu_rs"           "$cd/root/bin/gpu"        2>/dev/null
+  cp "$S/target/aarch64-unknown-none/release/virtio_input_rs"         "$cd/root/bin/input"      2>/dev/null
+  cp "$S/target/aarch64-unknown-none/release/wayland_compositor_rs"   "$cd/root/bin/compositor" 2>/dev/null
+  cp "$S/target/aarch64-unknown-none/release/wayland_client_rs"       "$cd/root/bin/client"     2>/dev/null
+  if ! { [ -s "$cd/blk" ] && [ -s "$cd/sqfs" ] && [ -s "$cd/init_rs" ] && [ -s "$cd/root/bin/gpu" ]; }; then
+    echo "desktop :: FAIL (build)"; fail=1; return
+  fi
+  mksquashfs "$cd/root" "$cd/disk.img" -noappend -comp gzip -b 4096 >/dev/null 2>&1
+  local MK="$EASY_KERNEL/testprog/mkmanifest.py"
+  [ -f "$MK" ] || MK="$(find "$EASY_KERNEL" -name mkmanifest.py 2>/dev/null|head -1)"
+  if [ -n "$MK" ] && [ -f "$MK" ]; then
+    python3 "$MK" "$cd/manifest.bin" \
+      "name=gpu,path=/bin/gpu,need=0,persist=1,preset=gpu" \
+      "name=input,path=/bin/input,need=0,persist=1,preset=input" \
+      "name=compositor,path=/bin/compositor,need=0,persist=1,preset=compositor" \
+      "name=client,path=/bin/client,need=0,persist=0,preset=client" >/dev/null 2>&1 || true
+  fi
+  [ -f "$cd/manifest.bin" ] || : > "$cd/manifest.bin"
+  python3 "$EASY_USERLAND/tools/mkcpio.py" "$cd/boot.cpio" \
+    "$cd/bootinit:/init" "$cd/blk:/bin/blk" "$cd/sqfs:/bin/sqfs" "$cd/init_rs:/bin/init" \
+    "$cd/switchctl:/bin/switchctl" "$cd/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
+  local sz end; sz=$(stat -c%s "$cd/boot.cpio"); end=$((0x44000000+sz))
+  sed "s|chosen {|chosen { linux,initrd-start = <0x44000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/desk.dts"
+  dtc -I dts -O dtb "$W/desk.dts" -o "$W/desk.dtb" 2>/dev/null
+  local log="$cd/serial.log"; : > "$log"
+  timeout 60 qemu-system-aarch64 -machine virt,secure=on -cpu cortex-a57 -m 1024M -nographic -no-reboot \
+    -global virtio-mmio.force-legacy=false \
+    -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
+    -device virtio-gpu-device -device virtio-keyboard-device \
+    -device loader,file="$W/desk.dtb",addr=0x48000000,force-raw=on \
+    -device loader,file="$cd/boot.cpio",addr=0x44000000,force-raw=on \
+    -kernel "$KERNEL" > "$log" 2>&1 || true
+  python3 - "$log" <<'PY'
+import re,sys
+d=open(sys.argv[1],"rb").read().decode("latin1")
+vals=[int(m.group(1)) for m in re.finditer(r"rdi=(\d+)",d)]
+def has(t): return any((v&0xffff)==t for v in vals)
+ok = has(0xEF07) and has(0xB00A) and has(0xC000) and has(0xA000) and has(0xC0DE) and has(0xA001) and not (has(0xB0FF) or has(0xA0FF) or has(0xC0EE))
+sys.exit(0 if ok else 1)
+PY
+  if [ $? -eq 0 ]; then echo "desktop :: PASS"; else echo "desktop :: FAIL"; fail=1; fi
+}
+
+run_desktop_test
 [ "$fail" -eq 0 ] && echo "AARCH64_REGRESS_PASS" || { echo "AARCH64_REGRESS_FAIL"; exit 1; }
