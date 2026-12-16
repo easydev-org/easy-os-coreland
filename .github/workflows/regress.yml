@@ -314,8 +314,14 @@ jobs:
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           mkdir -p kernel-layout/testprog
-          cp kernel-src/testprog/mkmanifest.py kernel-layout/testprog/ 2>/dev/null || true
-          cargo build --release --target aarch64-unknown-none -p miniz_oxide --offline 2>&1 | tail -3 || true
+          cp kernel-src/testprog/mkmanifest.py kernel-layout/testprog/
+          # miniz_oxide is a foreign GIT dep: cargo fetch materialises the git checkout
+          # (and its own adler2), then build it for the aarch64-none target so sqfs can
+          # link it. Not offline — the fetch needs the network on a clean runner.
+          cargo fetch 2>&1 | tail -3
+          cargo build --release --target aarch64-unknown-none -p miniz_oxide 2>&1 | tail -3
+          test -n "$(find target/aarch64-unknown-none -name 'libminiz_oxide.rlib' | head -1)"
+          echo "miniz_oxide rlib present"
 
       - name: Run aarch64 microkernel regress under qemu-system-aarch64
         run: |

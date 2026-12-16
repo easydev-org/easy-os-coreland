@@ -514,14 +514,16 @@ run_fs_test() {
   # Build services for aarch64.
   buildp2() { rustc --edition 2021 --target aarch64-unknown-none $FF -C linker=rust-lld \
       --extern easyrt="$W/libeasyrt.rlib" --extern manifest="$W/libmanifest.rlib" "$@" ; }
-  local MZ; MZ=$(find "$S/target/aarch64-unknown-none/release" -maxdepth 1 -name "libminiz_oxide.rlib"|head -1)
+  local MZ; MZ=$(find "$S/target/aarch64-unknown-none" -name "libminiz_oxide.rlib" 2>/dev/null | head -1)
   local MZD; MZD=$(dirname "$(find "$S/target/aarch64-unknown-none" -name 'libadler2*.rlib'|head -1)")
   buildp2 -o "$cd/bootinit" "$S/bootinit_rs/src/main.rs" 2>/dev/null
   buildp2 -o "$cd/blk" "$S/virtio_blk_rs/src/main.rs" 2>/dev/null
   buildp2 -o "$cd/sqfs" "$S/sqfs_rs/src/main.rs" --extern miniz_oxide="$MZ" -L "$MZD" 2>/dev/null
   buildp2 -o "$cd/init" "$S/fsver/src/main.rs" 2>/dev/null
   buildp2 -o "$cd/switchctl" "$S/switchctl_rs/src/main.rs" 2>/dev/null
-  [ -s "$cd/blk" ] && [ -s "$cd/sqfs" ] && [ -s "$cd/bootinit" ] || { echo "$name :: SKIP (build)"; return; }
+  if ! { [ -s "$cd/blk" ] && [ -s "$cd/sqfs" ] && [ -s "$cd/bootinit" ]; }; then
+    echo "$name :: FAIL (build: blk/sqfs/bootinit missing; MZ=$MZ)"; fail=1; return
+  fi
   # squashfs disk with the fs_regress files.
   rm -rf "$cd/root"; mkdir -p "$cd/root"
   ( cd "$cd/root" && printf "hello\n" > small.txt && : > empty.txt && python3 - <<'PY'
