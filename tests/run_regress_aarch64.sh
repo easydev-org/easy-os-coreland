@@ -773,5 +773,79 @@ PY
   if [ $? -eq 0 ]; then echo "desktop :: PASS"; else echo "desktop :: FAIL"; fail=1; fi
 }
 
+# NET: real TCP terminal end-to-end over virtio-net. Boots bootinit + virtio-blk +
+# squashfs (netstack+tcpver on the disk), and the root task's init spawns netstack
+# (role NET) and tcpver (role NETCLIENT). tcpver connects to a host echo server on
+# 10.0.2.2:9999 (qemu slirp), writes 4096 bytes, reads them back and verifies.
+# The host server logs "match=True"; the guest logs 0x71FF (29183) on success.
+run_net_test() {
+  local name="net" cd="$W/net"; mkdir -p "$cd/root/bin"
+  buildp2() { rustc --edition 2021 --target aarch64-unknown-none $FF -C linker=rust-lld \
+      --extern easyrt="$W/libeasyrt.rlib" --extern manifest="$W/libmanifest.rlib" "$@" ; }
+  local MZ; MZ=$(find "$S/target/aarch64-unknown-none" -name libminiz_oxide.rlib 2>/dev/null|head -1)
+  local MZD; MZD=$(dirname "$(find "$S/target/aarch64-unknown-none" -name 'libadler2*.rlib' 2>/dev/null|head -1)")
+  buildp2 -o "$cd/bootinit" "$S/bootinit_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/blk" "$S/virtio_blk_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/sqfs" "$S/sqfs_rs/src/main.rs" --extern miniz_oxide="$MZ" -L "$MZD" 2>/dev/null
+  buildp2 -o "$cd/init_rs" "$S/init_rs/src/main.rs" 2>/dev/null
+  buildp2 -o "$cd/switchctl" "$S/switchctl_rs/src/main.rs" 2>/dev/null
+  ( cd "$S" && cargo build --release --target aarch64-unknown-none -p netstack_rs -p tcpver >/dev/null 2>&1 || true )
+  cp "$S/target/aarch64-unknown-none/release/netstack_rs" "$cd/root/bin/netstack" 2>/dev/null
+  cp "$S/target/aarch64-unknown-none/release/tcpver"      "$cd/root/bin/tcpver"   2>/dev/null
+  if ! { [ -s "$cd/blk" ] && [ -s "$cd/sqfs" ] && [ -s "$cd/root/bin/netstack" ] && [ -s "$cd/root/bin/tcpver" ]; }; then
+    echo "$name :: FAIL (build)"; fail=1; return
+  fi
+  mksquashfs "$cd/root" "$cd/disk.img" -noappend -comp gzip -b 4096 >/dev/null 2>&1
+  local MK="$EASY_KERNEL/testprog/mkmanifest.py"
+  [ -f "$MK" ] || MK="$(find "$EASY_KERNEL" -name mkmanifest.py 2>/dev/null|head -1)"
+  if [ -n "$MK" ] && [ -f "$MK" ]; then
+    python3 "$MK" "$cd/manifest.bin" \
+      "name=net,path=/bin/netstack,need=0,persist=1,preset=net" \
+      "name=tcpver,path=/bin/tcpver,need=0,persist=0,preset=netclient" >/dev/null 2>&1 || true
+  fi
+  [ -f "$cd/manifest.bin" ] || : > "$cd/manifest.bin"
+  python3 "$EASY_USERLAND/tools/mkcpio.py" "$cd/boot.cpio" \
+    "$cd/bootinit:/init" "$cd/blk:/bin/blk" "$cd/sqfs:/bin/sqfs" "$cd/init_rs:/bin/init" \
+    "$cd/switchctl:/bin/switchctl" "$cd/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
+  local sz end; sz=$(stat -c%s "$cd/boot.cpio"); end=$((0x44000000+sz))
+  sed "s|chosen {|chosen { linux,initrd-start = <0x44000000>; linux,initrd-end = <0x$(printf %x $end)>;|" "$W/base.dts" > "$W/net.dts"
+  dtc -I dts -O dtb "$W/net.dts" -o "$W/net.dtb" 2>/dev/null
+  # Host echo server on 127.0.0.1:9999; slirp maps guest 10.0.2.2 -> host loopback.
+  cat > "$cd/host.py" <<'PY'
+import socket
+srv=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+srv.bind(("127.0.0.1",9999)); srv.listen(1); srv.settimeout(60)
+try:
+    c,_=srv.accept(); c.settimeout(30); data=b""
+    while len(data)<4096:
+        d=c.recv(4096-len(data))
+        if not d: break
+        data+=d
+    exp=bytes((i*7+11)&0xff for i in range(4096))
+    print("NETREGRESS got=%d match=%s" % (len(data), data==exp), flush=True)
+    c.sendall(data); c.close()
+except Exception as ex:
+    print("NETREGRESS server error:", repr(ex), flush=True)
+PY
+  python3 "$cd/host.py" > "$cd/host.log" 2>&1 &
+  local HP=$!
+  local log="$cd/serial.log"; : > "$log"
+  timeout 60 qemu-system-aarch64 -machine virt,secure=on -cpu cortex-a57 -m 1024M -nographic -no-reboot \
+    -global virtio-mmio.force-legacy=false \
+    -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
+    -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
+    -device loader,file="$W/net.dtb",addr=0x48000000,force-raw=on \
+    -device loader,file="$cd/boot.cpio",addr=0x44000000,force-raw=on \
+    -kernel "$KERNEL" > "$log" 2>&1 || true
+  kill -9 $HP 2>/dev/null; wait $HP 2>/dev/null
+  if grep -qaE "rdi=29183\b" "$log" && grep -qa "match=True" "$cd/host.log"; then
+    echo "$name :: PASS"
+  else
+    echo "$name :: FAIL (want rdi=29183 + host match=True; host: $(cat "$cd/host.log" 2>/dev/null | tail -1))"; fail=1
+  fi
+}
+
 run_desktop_test
+run_net_test
 [ "$fail" -eq 0 ] && echo "AARCH64_REGRESS_PASS" || { echo "AARCH64_REGRESS_FAIL"; exit 1; }

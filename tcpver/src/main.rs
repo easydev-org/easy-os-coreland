@@ -56,8 +56,13 @@ fn server_main() -> ! {
         let r = e::tcp_read(req, rep, &buf, want as usize) as usize;
         if r == 0 { e::sleep(2); rguard += 1; if rguard > 2000 { e::log(0x710B); e::exit(1); } continue; }
         // Re-staged at the front by netstack; verify then advance.
+        // Snapshot into local memory before verifying: the dataspace is shared with
+        // the netstack service, so its contents can change between reads; a client
+        // must copy out what it received and validate the copy.
+        let mut snap = [0u8; N];
+        let r = { let src = buf.as_slice(); let k = core::cmp::min(r, snap.len()); snap[..k].copy_from_slice(&src[..k]); k };
         let mut bad = 0usize;
-        for i in 0..r { if buf.as_slice()[i] != pat(got + i) { bad += 1; } }
+        for i in 0..r { if snap[i] != pat(got + i) { bad += 1; } }
         if bad != 0 { e::log(0x710C | (((bad & 0xffff) as u64) << 16)); e::exit(1); }
         got += r;
     }

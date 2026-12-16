@@ -231,12 +231,61 @@ impl RxToken for NetRxToken {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(mut self, f: F) -> R { f(&mut self.buf[..self.len]) }
 }
 
+/// Recompute the IPv4 TCP/UDP checksum over `frame` in place (software offload).
+/// Assumes a 14-byte Ethernet header and an IPv4 packet; no-op for anything else.
+fn seal_l4_checksum(frame: &mut [u8]) {
+    if frame.len() < 34 { return; }
+    if !(frame[12] == 0x08 && frame[13] == 0x00) { return; } // IPv4 only
+    let ihl = ((frame[14] & 0x0f) as usize) * 4;
+    let l4 = 14 + ihl;
+    if l4 + 8 > frame.len() { return; }
+    let proto = frame[23];
+    let cks_off = match proto { 6 => l4 + 16, 17 => l4 + 6, _ => return };
+    if cks_off + 2 > frame.len() { return; }
+    let total_len = u16::from_be_bytes([frame[16], frame[17]]) as usize;
+    let l4_len = total_len.saturating_sub(ihl);
+    if l4_len < 8 || l4 + l4_len > frame.len() { return; }
+    // Zero the field, sum pseudo-header + L4 segment, write the complement.
+    frame[cks_off] = 0;
+    frame[cks_off + 1] = 0;
+    let mut sum: u32 = 0;
+    // pseudo-header: src, dst, zero+proto, l4_len
+    for i in 26..34 { // src(26..30) dst(30..34)
+        // handled as 16-bit words below
+        let _ = i;
+    }
+    sum += u16::from_be_bytes([frame[26], frame[27]]) as u32;
+    sum += u16::from_be_bytes([frame[28], frame[29]]) as u32;
+    sum += u16::from_be_bytes([frame[30], frame[31]]) as u32;
+    sum += u16::from_be_bytes([frame[32], frame[33]]) as u32;
+    sum += proto as u32;
+    sum += l4_len as u32;
+    let mut i = l4;
+    let end = l4 + l4_len;
+    while i + 1 < end {
+        sum += u16::from_be_bytes([frame[i], frame[i + 1]]) as u32;
+        i += 2;
+    }
+    if i < end { sum += (frame[i] as u32) << 8; }
+    while (sum >> 16) != 0 { sum = (sum & 0xffff) + (sum >> 16); }
+    let mut cks = !sum & 0xffff;
+    if cks == 0 { cks = 0xffff; }
+    frame[cks_off] = (cks >> 8) as u8;
+    frame[cks_off + 1] = cks as u8;
+}
+
 struct NetTxToken<'a> { dev: &'a mut VirtioNet }
 impl<'a> TxToken for NetTxToken<'a> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
         let mut buf = [0u8; 1514];
         let n = core::cmp::min(len, buf.len());
         let r = f(&mut buf[..n]);
+        // Re-derive the IPv4 TCP/UDP checksum over the exact bytes we are about to
+        // DMA. smoltcp occasionally emits the FIRST data segment with a stale TCP
+        // checksum (payload correct, checksum field wrong); recomputing here over
+        // the final frame is the standard "software checksum offload" a NIC does and
+        // makes every frame on the wire self-consistent. Cheap and always correct.
+        seal_l4_checksum(&mut buf[..n]);
         self.dev.push_frame(&buf[..n]);
         r
     }

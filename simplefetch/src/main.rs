@@ -26,9 +26,11 @@ const MAX: usize = 1 << 20; // 1 MiB
 static mut DLBUF: [u8; MAX] = [0u8; MAX];
 static mut DLEN: usize = 0;
 
-#[allow(unsafe_code)]
-#[no_mangle]
-pub extern "C" fn _start() -> ! { main_() }
+// Cross-world entry: on the microkernel this is a plain `_start` shim; on
+// base-linux it additionally runs `adopt()` to rebuild the inherited cap/name
+// tables from the parent (see easyrt `easy_entry!` / `linux::adopt`). A hand
+// written `_start` skips adopt() and crashes before any log on base-linux.
+easyrt::easy_entry!(main_);
 
 fn main_() -> ! {
     e::log(0x7101); // simplefetch up
@@ -43,7 +45,13 @@ fn main_() -> ! {
     let net_rep = match e::endpoint_named(manifest::ep_name(manifest::iface::TCP_REP_RECV).as_bytes()) { Some(x)=>x, None=>{e::log(0x7103);e::exit(1)} };
 
     // Open a per-client fs SESSION on the fs server's OPEN endpoint (FETCH: nth 2).
-    let fs_open = match e::endpoint_named(manifest::ep_name(manifest::iface::FS_OPEN_SEND).as_bytes()) {
+    // The fs OPEN-session endpoint is named "fs-open-send" on the microkernel
+    // (init grants iface_name(FS_OPEN_SEND) for preset=fetch). base-linux wires the
+    // same interface under the provides-side name "fs-open"; accept either so one
+    // source runs on both targets. (The canonical microkernel name is tried first.)
+    let fs_open = match e::endpoint_named(manifest::ep_name(manifest::iface::FS_OPEN_SEND).as_bytes())
+        .or_else(|| e::endpoint_named(b"fs-open"))
+    {
         Some(a) => a, None => { e::log(0x7106); e::exit(1) }
     };
     let fs_sess = match e::FsSession::open(fs_open) { Some(s)=>s, None=>{e::log(0x7106); e::exit(1) } };
