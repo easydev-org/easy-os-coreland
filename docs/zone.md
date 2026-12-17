@@ -51,9 +51,22 @@ Privileged ops on the plain endpoint are denied (`0x6396`) and return
 - **Subzones**: `OP_SUBZONE` spawns a child zone-manager with its own private
   fragment region (from `/etc/zone-sub.manifest`) and the manager's `fs-open`
   cap only. It cannot reach the parent zone's services.
-- **Hot fragment update**: `OP_UPDATE_FRAG` takes a SharedPage cap
-  `[u64 len][fragment]`, replaces the active fragment and converges immediately
-  (removed services killed, added services spawned, named sessions re-routed).
+- **Hot fragment update / rollback**: `OP_UPDATE_FRAG` takes a SharedPage cap
+  `[u64 len][fragment]`, pushes a new fragment generation and converges
+  immediately (removed services killed, added services spawned, named sessions
+  re-routed). The manager keeps a ring of up to 8 generations; `OP_ROLLBACK_FRAG`
+  steps back one generation (repeatable), `OP_GEN` returns the generation count.
+- **Per-zone memory quota**: the manager is the zone's memory broker. It owns an
+  untyped pool; `OP_SET_MEM_QUOTA`/`OP_MEM_QUOTA`/`OP_ALLOC_PAGES`/`OP_FREE_PAGES`/
+  `OP_MEM_USED` let an admin cap and account the zone's page budget (requests over
+  quota are refused, `0x639B`).
+- **Zone-scoped nameserver**: every service in the zone gets SEND on the zone's
+  private `zone-ns` endpoint (`NS_REGISTER`/`NS_RESOLVE`); names registered in a
+  zone are invisible to other zones.
+- **Per-zone resource isolation**: the manager forwards device/shared-buffer caps
+  (`blk-data-rw`, `net-device`, `disk-region`, `guest-ram-region`) to a service
+  only if the manager itself holds that cap (i.e. init/manifest authorized the
+  zone). Otherwise the request is denied (`0x63DA`).
 
 ## Dynamic zones (init)
 
