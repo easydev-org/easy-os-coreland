@@ -86,9 +86,10 @@ denied_priv  = has(0x63B2) and has(0x6396)  # privileged op denied on plain zone
 quota_ok     = has(0x63B3)  # per-zone dynamic quota enforced
 upd_ok       = has(0x63B5) and has(0x6398) and has(0x639A)  # hot update + rollback
 mem_ok       = has(0x63B8)  # per-zone memory quota enforced
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and dyn_ok
+ns_ok        = has(0x63B9) and has(0x63D2) and has(0x63D3) and has(0x63D4)  # zone-scoped nameserver
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and dyn_ok
 print("SEQ: ZONE_SUB_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

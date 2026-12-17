@@ -26,6 +26,10 @@ const OP_MEM_QUOTA: u64 = 1021;
 const OP_ALLOC_PAGES: u64 = 1022;
 const OP_FREE_PAGES: u64 = 1023;
 const OP_MEM_USED: u64 = 1024;
+const NS_REGISTER: u64 = 0x7301;
+const NS_RESOLVE: u64 = 0x7302;
+const NS_OK: u64 = 1;
+const NS_ERR: u64 = 0;
 
 fn put_u64(buf: &mut [u8], off: usize, v: u64) -> usize {
     let b = v.to_le_bytes();
@@ -211,12 +215,51 @@ fn main() -> ! {
         None => false,
     };
     e::log(0x63B8 | ((mem_ok as u64) << 16));
+    // Zone-scoped nameserver: register a name with our own endpoint cap, resolve
+    // it back (must get a cap), and resolve an unknown name (must fail). This
+    // exercises the per-zone registry only services of THIS zone can reach.
+    let ns_ok = match e::endpoint_named(b"zone-ns") {
+        Some(ns) => {
+            let my_ep = e::create_endpoint(e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT);
+            let rep2 = e::create_endpoint(e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT);
+            match (my_ep, rep2) {
+                (Some(mine), Some(rep_s)) => {
+                    let mine_id = e::cap_objid(mine).unwrap_or(0);
+                    let rep2_id = e::cap_objid(rep_s).unwrap_or(0);
+                    let nm: u64 = 0x6d796563; // "myec"
+                    // Register: the transferred cap is our endpoint; the manager
+                    // replies on it with NS_OK.
+                    e::send_cap(ns, NS_REGISTER | (nm << 16), mine);
+                    let reg_r = e::recv(mine_id);
+                    // Resolve: pass our reply endpoint as the transferred cap.
+                    e::send_cap(ns, NS_RESOLVE | (nm << 16), rep_s);
+                    let got = e::recv(rep2_id);
+                    let got_cap = e::last_cap_slot();
+                    let ok1 = reg_r == NS_OK && got == NS_OK && got_cap >= 0;
+                    // Unknown name must be refused.
+                    let rep3 = e::create_endpoint(e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT);
+                    let ok2 = match rep3 {
+                        Some(r3) => {
+                            let r3_id = e::cap_objid(r3).unwrap_or(0);
+                            e::send_cap(ns, NS_RESOLVE | ((0xdead_beefu64) << 16), r3);
+                            e::recv(r3_id) == NS_ERR
+                        }
+                        None => false,
+                    };
+                    ok1 && ok2
+                }
+                _ => false,
+            }
+        }
+        None => false,
+    };
+    e::log(0x63B9 | ((ns_ok as u64) << 16));
     // The subzone manager starts its own service asynchronously; wait until it
     // logs its CFG_OK marker (0x6394) so the test observes a live subzone.
     let mut wt = 0u64;
     while !e::task_alive(sub as usize) && wt < 50 { e::sleep(10); wt += 1; }
     e::sleep(100);
-    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && sub != u64::MAX && upd_ok {
+    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && sub != u64::MAX && upd_ok {
         e::log(0x63B0); // ZONE_DYN_OK
         e::exit(0)
     } else {

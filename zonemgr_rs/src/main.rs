@@ -36,6 +36,13 @@ const OP_MEM_QUOTA: u64 = 1021;     // -> memory quota in pages
 const OP_ALLOC_PAGES: u64 = 1022;   // arg = pages -> 1 / u64::MAX (quota exceeded)
 const OP_FREE_PAGES: u64 = 1023;    // arg = pages -> 1
 const OP_MEM_USED: u64 = 1024;      // -> pages currently allocated by the zone
+// Zone-scoped name service (plain zone-ctl endpoint; per-zone private registry).
+// Wire: word0 = (name bytes up to 6, bits 16..63) | (op bits 0..15), with a cap.
+const NS_REGISTER: u64 = 0x7301;
+const NS_RESOLVE: u64 = 0x7302;
+const NS_OK: u64 = 1;
+const NS_ERR: u64 = 0;
+const NS_MAX: usize = 16;
 const POOL_PAGES: u64 = 512;
 const SUBZONE_FRAG: &[u8] = b"/etc/zone-sub.manifest";
 const SUBZONE_NAME: &[u8] = b"sub";
@@ -141,6 +148,57 @@ fn reg_find(name: &[u8]) -> Option<usize> {
     None
 }
 
+/// Zone-scoped name registry: names registered by services of THIS zone only.
+/// The endpoint is granted only to the zone's own services, so name resolution
+/// is isolated per zone (a foreign zone cannot resolve names here).
+#[derive(Clone, Copy)]
+struct NsEnt { used: bool, name: u64, cap: usize }
+const NS_EMPTY: NsEnt = NsEnt { used: false, name: 0, cap: usize::MAX };
+static mut NS_TABLE: [NsEnt; NS_MAX] = [NS_EMPTY; NS_MAX];
+
+fn ns_register(name: u64, cap_slot: usize) -> bool {
+    unsafe {
+        let mut idx: Option<usize> = None;
+        for i in 0..NS_MAX { if NS_TABLE[i].used && NS_TABLE[i].name == name { idx = Some(i); break; } }
+        if idx.is_none() { for i in 0..NS_MAX { if !NS_TABLE[i].used { idx = Some(i); break; } } }
+        if let Some(i) = idx {
+            NS_TABLE[i] = NsEnt { used: true, name, cap: cap_slot };
+            e::log(0x63D2 | ((i as u64) << 16));
+            true
+        } else { false }
+    }
+}
+
+fn ns_resolve(name: u64) -> Option<usize> {
+    unsafe {
+        for i in 0..NS_MAX { if NS_TABLE[i].used && NS_TABLE[i].name == name { return Some(NS_TABLE[i].cap); } }
+    }
+    None
+}
+
+/// Handle one zone-ns message: word0 = op | name<<16, plus a transferred cap
+/// that is the caller's reply/serve endpoint. The manager always replies to that
+/// endpoint (plain word for REGISTER/errors, the resolved cap for RESOLVE).
+fn zone_ns_handle(w: u64) -> (u64, Option<usize>, u64) {
+    let op = w & 0xffff;
+    let name = w >> 16;
+    let cap_slot = e::last_cap_slot();
+    if cap_slot < 0 { return (NS_ERR, None, 0); }
+    let reply_ep = e::cap_objid(cap_slot as usize).unwrap_or(0);
+    match op {
+        NS_REGISTER => {
+            if ns_register(name, cap_slot as usize) { (NS_OK, None, reply_ep) } else { (NS_ERR, None, reply_ep) }
+        }
+        NS_RESOLVE => {
+            match ns_resolve(name) {
+                Some(cap) => { e::log(0x63D3 | ((name & 0xffff) << 16)); (NS_OK, Some(cap), reply_ep) }
+                None => { e::log(0x63D4 | ((name & 0xffff) << 16)); (NS_ERR, None, reply_ep) }
+            }
+        }
+        _ => (NS_ERR, None, reply_ep),
+    }
+}
+
 // Tids already routed (boot + reconcile); new tids get routed exactly once.
 const ROUTED_MAX: usize = 32;
 static mut ROUTED_TIDS: [usize; ROUTED_MAX] = [0; ROUTED_MAX];
@@ -222,6 +280,11 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
             if let Some(adm) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-admin-ctl") {
                 let _ = e::cap_copy_named(adm, t, e::CAP_SEND | e::CAP_GRANT, b"zone-admin-ctl");
             }
+        }
+        // Zone-scoped nameserver: every service in this zone gets SEND on the
+        // zone's private NS endpoint (services in other zones never receive it).
+        if let Some(ns) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ns") {
+            let _ = e::cap_copy_named(ns, t, e::CAP_SEND | e::CAP_GRANT, b"zone-ns");
         }
         for k in 0..svc.wants.len() {
             let want = match svc.wants.get(k) { Some(x) => x, None => continue };
@@ -524,6 +587,16 @@ fn main() -> ! {
             None => 0,
         },
     };
+    let ns = match e::endpoint_named(b"zone-ns") {
+        Some(x) => x,
+        None => match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
+            Some(slot) => {
+                let _ = e::cap_copy_named(slot, e::self_tid() as usize, e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT, b"zone-ns");
+                e::cap_objid(slot).unwrap_or(0)
+            }
+            None => 0,
+        },
+    };
     let adm = match e::endpoint_named(b"zone-admin-ctl") {
         Some(x) => x,
         None => match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
@@ -563,6 +636,16 @@ fn main() -> ! {
                 _ => u64::MAX,
             };
             let _ = e::reply(r);
+            continue;
+        }
+        if ns != 0 && e::recvv_nb(ns, &mut w) > 0 {
+            let (r, cap, reply_ep) = zone_ns_handle(w[0]);
+            if reply_ep != 0 {
+                match cap {
+                    Some(c) => { e::send_cap(reply_ep, r, c); }
+                    None => { e::send(reply_ep, r); }
+                }
+            }
             continue;
         }
         if ctl != 0 && e::recvv_nb(ctl, &mut w) > 0 {
