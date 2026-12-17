@@ -27,29 +27,23 @@ jobs:
   # base-linux: run easyos programs NATIVELY on Linux (direction 2) — no KVM, no
   # QEMU, no VM. The cheap, always-available correctness net; runs on any runner.
   base-linux:
-    name: base-linux (${{ matrix.arch }})
+    name: ${{ matrix.job_name }}
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: x86_64
+          - job_name: regress-amd64-base-linux
+            arch: x86_64
             runs_on: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - arch: aarch64
+          - job_name: regress-aarch64-base-linux
+            arch: aarch64
             runs_on: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          - arch: riscv64
-            runs_on: ubuntu-latest
-            target: riscv64gc-unknown-linux-gnu
-          - arch: aarch64-qemu
-            runs_on: ubuntu-latest
             target: aarch64-unknown-linux-gnu
     env:
       EASY_LINUX_TARGET: ${{ matrix.target }}
-      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: riscv64-linux-gnu-gcc
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
     steps:
       - name: Checkout servers
         uses: actions/checkout@v4
@@ -65,22 +59,6 @@ jobs:
         with:
           repository: ${{ env.ORG }}/easy-os-easyrt
           path: userland/build/deps/easy-os-easyrt
-
-      - name: Set up QEMU user-mode (for riscv64 / qemu-aarch64 foreign binaries)
-        if: matrix.arch == 'riscv64' || matrix.arch == 'aarch64-qemu'
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: ${{ matrix.arch == 'riscv64' && 'riscv64' || 'arm64' }}
-
-      - name: Install cross toolchain (riscv64 / aarch64-qemu)
-        if: matrix.arch == 'riscv64' || matrix.arch == 'aarch64-qemu'
-        run: |
-          sudo apt-get update
-          if [ "${{ matrix.arch }}" = "riscv64" ]; then
-            sudo apt-get install -y --no-install-recommends gcc-riscv64-linux-gnu qemu-user qemu-user-binfmt
-          else
-            sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu qemu-user qemu-user-binfmt
-          fi
 
       - name: Install Rust + linux-gnu target
         run: |
@@ -263,6 +241,7 @@ jobs:
   # of the x86 `regress` job for the tests that don't need a block device.
 
   riscv-system:
+    name: regress-riscv64-vm
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -341,6 +320,7 @@ jobs:
           if-no-files-found: ignore
 
   aarch64-system:
+    name: regress-aarch64-vm
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -424,6 +404,7 @@ jobs:
 
 
   regress:
+    name: regress-amd64-vm
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
