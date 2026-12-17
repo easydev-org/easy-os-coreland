@@ -25,9 +25,11 @@ pub extern "C" fn _start() -> ! {
 
     // Sanity: the fs must be alive (a single read must succeed) before we race.
     {
-        let _ctl = match e::SharedPage::map(e::find_cap_kind(e::CAP_SHAREDPAGE).unwrap_or(0), 4096) {
-            Some(p)=>p, None=>{e::log(0x6354);e::exit(1)}
-        };
+        // blk-data is a SharedRegion now (was a SharedPage); sanity-map it instead
+        // of the (never-used) ctl SharedPage.
+        if let Some(slot) = e::cap_slot_named(e::CAP_REGION, b"blk-data") {
+            let _ = e::region_map(slot);
+        } else { e::log(0x6354); e::exit(1); }
         match e::FsSession::open(open_ep).and_then(|sess| sess.read_all(b"/small.txt")) {
             Some(_) => e::log(0x6356),
             None => { e::log(0x6355); e::exit(1); }
@@ -42,13 +44,11 @@ pub extern "C" fn _start() -> ! {
     if let Some(a) = a {
         // req SEND, rep RECV, ctl SharedPage.
         if let Some(es) = open_slot { let _ = e::cap_copy_named(es, a, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
-        if let Some(pslot) = e::find_cap_kind(e::CAP_SHAREDPAGE) { let _ = e::cap_copy(pslot, a, e::CAP_READ | e::CAP_WRITE); }
         let _ = e::start_task(a);
         ca = e::wait(a) as i64;
     }
     if let Some(b) = b {
         if let Some(es) = open_slot { let _ = e::cap_copy_named(es, b, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
-        if let Some(pslot) = e::find_cap_kind(e::CAP_SHAREDPAGE) { let _ = e::cap_copy(pslot, b, e::CAP_READ | e::CAP_WRITE); }
         let _ = e::start_task(b);
         cb = e::wait(b) as i64;
     }

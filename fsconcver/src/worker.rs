@@ -33,9 +33,7 @@ pub extern "C" fn _start() -> ! {
         if tries > 50_000 { e::log(0x6363); e::exit(1); }
     };
     let sess = match e::FsSession::open(open_ep) { Some(s)=>s, None=>{e::log(0x6364);e::exit(1)} };
-    let _ctl = match e::SharedPage::map(e::find_cap_kind(e::CAP_SHAREDPAGE).unwrap_or(0), 4096) {
-        Some(p)=>p, None=>{e::log(0x6365);e::exit(1)}
-    };
+
     let mut r = 0u64;
     let mut ok = 0u64;
     let mut bad = 0u64;

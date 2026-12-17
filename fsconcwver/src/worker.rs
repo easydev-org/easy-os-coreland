@@ -21,9 +21,7 @@ pub extern "C" fn _start() -> ! {
         if tries > 50_000 { e::log(0x6373); e::exit(1); }
     };
     let sess = match e::FsSession::open(open_ep) { Some(s)=>s, None=>{e::log(0x6374);e::exit(1)} };
-    let _ctl = match e::SharedPage::map(e::find_cap_kind(e::CAP_SHAREDPAGE).unwrap_or(0), 4096) {
-        Some(p)=>p, None=>{e::log(0x6375);e::exit(1)}
-    };
+    
 
     // Unique path from our tid: /wNN.bin
     let tid = (e::self_tid() & 0x7f) as u8;
