@@ -10,6 +10,7 @@
 set -u
 : "${EASY_KERNEL:?set EASY_KERNEL}"
 : "${EASY_USERLAND:?set EASY_USERLAND}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 S="$EASY_USERLAND/build/deps/easy-os-servers"
 R="$EASY_USERLAND/build/deps/easy-os-easyrt"
 KERNEL="$EASY_KERNEL/build/kernel-riscv64.elf"
