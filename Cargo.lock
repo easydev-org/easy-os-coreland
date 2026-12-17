@@ -138,7 +138,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=cf0984a#cf0984ac2b3c9dd7de98f81e19993e78d116e4d3"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=735a6a6#735a6a69505156b03647405f520aff114f467831"
 
 [[package]]
 name = "minixfs_rs"
@@ -334,6 +334,14 @@ version = "0.1.0"
 dependencies = [
  "easyrt",
  "wayland",
+]
+
+[[package]]
+name = "zoneadm"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+ "manifest",
 ]
 
 [[package]]

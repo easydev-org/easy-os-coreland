@@ -241,7 +241,7 @@ pub extern "C" fn _start() -> ! {
                         // so it needs GRANT on them (seL4 delegation rule).
                         if let Some(dp) = fs_dpage { let _ = e::cap_copy_named(dp, it, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, b"blk-data"); }
                         grant_ep_named(it, EP_FS_OPEN, manifest::endpoint::INIT_FS_REQ, e::CAP_SEND | e::CAP_GRANT);
-                        grant_ep_named(it, EP_CTL, manifest::endpoint::INIT_CTL, e::CAP_RECV); // init listens here for RECONCILE (switch)
+                        grant_ep_named(it, EP_CTL, manifest::endpoint::INIT_CTL, e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT); // init listens here; SEND+GRANT lets init forward a SEND cap to zone-admin services
                         let _ = e::start_task(it);
                         e::log(0xB0D2);
                         switch_handle = Some((mva, mr, it, mlen));

@@ -408,6 +408,8 @@ fn main() -> ! {
     const RECONCILE: u64 = 1001; // re-read the manifest region and converge
     const SWITCH: u64 = 1002;    // apply a staged manifest (from the control page)
     const ROLLBACK: u64 = 1003;  // restore the previous generation, then converge
+    const CREATE_ZONE: u64 = 1004;  // dynamic zone: fragment SharedPage cap + mgr path id
+    const DESTROY_ZONE: u64 = 1005; // kill a dynamically created zone's manager
 
     // Generation store: init owns the generations (it owns the manifest region).
     // gen1 = the boot manifest, saved now; the control page (SharedPage#1, if
@@ -464,7 +466,7 @@ fn main() -> ! {
         loop {
             let mut w = [0u64; 1];
             if e::recvv_nb(unsafe { CTL_EP_ID }, &mut w) == 0 { break; }
-            match w[0] {
+            match w[0] & 0xffff_ffff {
                 RECONCILE => {
                     if let Some(mb) = e::region_map(manifest_slot) {
                         nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rzone, &mut rzlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
@@ -485,6 +487,15 @@ fn main() -> ! {
                         nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rzone, &mut rzlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                         e::log(0xEF06 | ((nalive as u64) << 16));
                     }
+                }
+                CREATE_ZONE => {
+                    let r = do_create_zone(notif);
+                    e::log(0xEF63 | ((r & 0xffff) << 16));
+                }
+                DESTROY_ZONE => {
+                    // zone id encoded in the upper 32 bits of the control word.
+                    let r = do_destroy_zone(w[0] >> 32);
+                    e::log(0xEF64 | ((r & 0xffff) << 16));
                 }
                 _ => {}
             }
@@ -634,6 +645,71 @@ fn r64m(p: *const u8, off: usize) -> u64 {
     e::rd_u64(e::slice_at(p as usize, off + 8), off)
 }
 
+
+// ---- Dynamic zones (CREATE_ZONE / DESTROY_ZONE) ---------------------------
+// A zone can be created at runtime just like `docker run`: the caller holds the
+// zone-admin cap (SEND to this control endpoint, granted by manifest iface
+// ZONE_ADMIN) and passes a SharedPage carrying
+//   [u64 name_len][zone name pad8][u64 frag_len][fragment pad8]
+// as the transferred cap of the message. init copies it into a private
+// SharedRegion ("zone-cfg"), spawns /bin/zonemgr with that region + fs-open, and
+// starts it. The manager's services are its children, so DESTROY_ZONE just kills
+// the manager and the kernel's subtree-kill reclaims the whole zone.
+const MAX_DYN_ZONES: usize = 8;
+#[derive(Clone, Copy)]
+struct DynZone { used: bool, name: [u8; 32], nlen: usize, mgr_tid: usize }
+const EMPTY_DZ: DynZone = DynZone { used: false, name: [0; 32], nlen: 0, mgr_tid: 0 };
+static mut DYN_ZONES: [DynZone; MAX_DYN_ZONES] = [EMPTY_DZ; MAX_DYN_ZONES];
+
+fn do_create_zone(notif: usize) -> u64 {
+    // Fragment page delivered with the control message (installed by recv).
+    let src_slot = e::last_cap_slot();
+    if src_slot < 0 { return u64::MAX; }
+    let src_va = match e::map_shared(src_slot as usize) { Some(v) => v, None => return u64::MAX };
+    let name_len = unsafe { core::ptr::read_unaligned(src_va as *const u64) } as usize;
+    if name_len > 31 { return u64::MAX; }
+    let hdr = 8 + ((name_len + 7) & !7);
+    let flen = unsafe { core::ptr::read_unaligned((src_va + hdr) as *const u64) } as usize;
+    if flen == 0 || flen > 3900 { return u64::MAX; }
+    let total = hdr + 8 + ((flen + 7) & !7);
+    let pages = ((total + 4095) / 4096) as u64;
+    let rgn = match e::region_create_scatter(pages) { Some(r) => r, None => return u64::MAX };
+    let dst_va = match e::region_map(rgn) { Some(v) => v, None => return u64::MAX };
+    unsafe {
+        let sp = src_va as *const u8;
+        let dp = dst_va as *mut u8;
+        for k in 0..total { *dp.add(k) = *sp.add(k); }
+    }
+    let img = match load_from_fs(b"/bin/zonemgr") { Some(i) => i, None => return u64::MAX };
+    let t = match e::spawn_suspended(img) { Some(t) => t, None => return u64::MAX };
+    let _ = e::set_supervisor(t, notif);
+    let _ = e::cap_copy_named(rgn, t, e::CAP_READ | e::CAP_WRITE, b"zone-cfg");
+    if let Some(se) = e::cap_slot_named(e::CAP_ENDPOINT, manifest::endpoint::INIT_FS_REQ) {
+        let _ = e::cap_copy_named(se, t, e::CAP_SEND | e::CAP_GRANT,
+            manifest::iface_name(manifest::iface::FS_OPEN_SEND).as_bytes());
+    }
+    let _ = e::start_task(t);
+    let mut slot = None;
+    for i in 0..MAX_DYN_ZONES { if !unsafe { DYN_ZONES[i] }.used { slot = Some(i); break; } }
+    let Some(s) = slot else { let _ = e::task_kill(t); return u64::MAX };
+    unsafe {
+        let mut name = [0u8; 32];
+        let sp = (src_va + 8) as *const u8;
+        for k in 0..name_len { name[k] = *sp.add(k); }
+        DYN_ZONES[s] = DynZone { used: true, name, nlen: name_len, mgr_tid: t };
+    }
+    (s + 1) as u64
+}
+
+fn do_destroy_zone(id: u64) -> u64 {
+    if id == 0 || id as usize > MAX_DYN_ZONES { return 0; }
+    let s = (id as usize) - 1;
+    let dz = unsafe { DYN_ZONES[s] };
+    if !dz.used { return 0; }
+    let _ = e::task_kill(dz.mgr_tid);
+    unsafe { DYN_ZONES[s].used = false; DYN_ZONES[s].mgr_tid = 0; }
+    1
+}
 
 /// Converge the running set to the manifest's desired set:
 ///   - service in manifest but not running  -> load from VFS + spawn + grant
@@ -928,6 +1004,19 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
         I::DISK_REGION => {
             let d = unsafe { VMM_DISK_REGION };
             if d >= 0 { let _ = e::cap_copy_named(d as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, manifest::iface_name(I::DISK_REGION).as_bytes()); }
+        }
+        I::ZONE_ADMIN => {
+            // Zone-admin authority: the SEND cap to init's control endpoint
+            // ("init-ctl"), which lets the holder send CREATE_ZONE/DESTROY_ZONE.
+            // Only manifest-declared services get it; no privilege amplification
+            // is possible because init only ever grants caps it already holds.
+            let ctl = unsafe { CTL_EP_ID };
+            if ctl != 0 {
+                if let Some(slot) = e::cap_slot_named(e::CAP_ENDPOINT, manifest::endpoint::INIT_CTL) {
+                    let _ = e::cap_copy_named(slot, target, e::CAP_SEND, manifest::endpoint::INIT_CTL);
+                }
+                let _ = ctl;
+            }
         }
         _ => {}
     }
