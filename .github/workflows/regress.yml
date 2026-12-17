@@ -36,11 +36,11 @@ jobs:
         include:
           - job_name: regress-amd64-base-linux
             arch: x86_64
-            runs_on: ubuntu-latest
+            runs_on: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
           - job_name: regress-aarch64-base-linux
             arch: aarch64
-            runs_on: ubuntu-24.04-arm
+            runs_on: ubuntu-26.04-arm
             target: aarch64-unknown-linux-gnu
     env:
       EASY_LINUX_TARGET: ${{ matrix.target }}
@@ -242,7 +242,7 @@ jobs:
 
   riscv-system:
     name: regress-riscv64-vm
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     steps:
       - name: Checkout servers (tests + this repo)
@@ -321,7 +321,7 @@ jobs:
 
   aarch64-system:
     name: regress-aarch64-vm
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Checkout servers (tests + this repo)
@@ -405,7 +405,7 @@ jobs:
 
   regress:
     name: regress-amd64-vm
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     steps:
       - name: Checkout servers (tests + this repo)
