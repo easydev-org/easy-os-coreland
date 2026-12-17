@@ -119,7 +119,11 @@ fn main() -> ! {
     // frame (issue #8 follow-up: load_from_fs got None because of this race).
     // SAFETY: single-task static, written once at startup.
     unsafe {
-        if let Some(slot) = e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") {
+        // blk-data is now a 256 KiB SharedRegion (fallback: 1-page SharedPage).
+        if let Some(slot) = e::cap_slot_named(e::CAP_REGION, b"blk-data") {
+            FS_PAGE_SLOT = slot as i64;
+            if let Some(va) = e::region_map(slot) { VFS_PAGE = va; }
+        } else if let Some(slot) = e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") {
             FS_PAGE_SLOT = slot as i64;
             if let Some(va) = e::map_shared(slot) { VFS_PAGE = va; }
         }
@@ -761,7 +765,7 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
         I::BLK_DATA_RW => {
             // The shared block-DMA page, named "blk-data" (the name the block driver
             // and the fs server both resolve via cap_slot_named(CAP_SHAREDPAGE,...)).
-            let _ = e::cap_copy_named(unsafe { CAP[8] }, target, e::CAP_READ | e::CAP_WRITE, b"blk-data");
+            let _ = e::cap_copy_named(unsafe { FS_PAGE_SLOT } as usize, target, e::CAP_READ | e::CAP_WRITE, b"blk-data");
         }
         I::FS_OPEN_SEND => {
             // Grant the client the fs server's OPEN endpoint (SEND|GRANT) so it can

@@ -76,13 +76,16 @@ fn drv_bulk_read(start: u64, slot: u64, nsec: u64) -> u64 {
 }
 
 static mut PG: usize = 0;
+static mut PG_LEN: usize = 0;
+/// DMA region size (must match bootinit's blk-data region: 64 frames = 256 KiB).
+const DMA_REGION_BYTES: usize = 256 * 1024;
 
 /// The shared data page as a byte slice (4 KiB frame mapped at PG).
 #[inline]
 fn page() -> &'static mut [u8] {
-    // SAFETY: PG is the 4 KiB shared frame mapped once at startup; this server is
-    // single-threaded and its sole user, so access is exclusive.
-    unsafe { core::slice::from_raw_parts_mut(PG as *mut u8, 4096) }
+    // SAFETY: PG is the whole blk-data DMA region (256 KiB) mapped once at startup;
+    // this server is single-threaded and its sole user, so access is exclusive.
+    unsafe { core::slice::from_raw_parts_mut(PG as *mut u8, PG_LEN) }
 }
 #[inline]
 fn rd64_at(off: usize) -> u64 {
@@ -114,7 +117,10 @@ fn read_bytes(off: u64, dst: &mut [u8]) -> bool {
         let within = (abs % 512) as usize;
         let remaining = dst.len() - done;
         let need_bytes = within + remaining;
-        let nsec = core::cmp::min((need_bytes + 511) / 512, 8);
+        // One DMA reads as many sectors as the region can hold (region_bytes/512),
+        // covering the whole block remainder in a single request.
+        let max_nsec = (unsafe { PG_LEN } / 512).max(1);
+        let nsec = core::cmp::min((need_bytes + 511) / 512, max_nsec);
         let got = drv_bulk_read(sec0, 0, nsec as u64) as usize;
         if got == 0 {
             // Defensive single-sector fallback.
@@ -369,8 +375,8 @@ impl Fs {
         if file_size > out.len() { return None; }
         let mut loc = blocks_start;
         let mut produced = 0usize;
-        let mut cb_buf = [0u8; MAX_BLOCK];
-        let cb = &mut cb_buf[..];
+        // static CBUF (BSS), NOT a 128 KiB stack frame (x86 stack is 128 KiB total)
+        let cb = unsafe { &mut *core::ptr::addr_of_mut!(CBUF) };
         for i in 0..nblk {
             let bsz = rd32(inode, sizes_at + i * 4);
             let sz = (bsz & 0xFFFFFF) as usize;
@@ -392,7 +398,7 @@ impl Fs {
                     // the file still needs. Passing out[produced..] directly lets a
                     // full block write past a shorter tail buffer (miniz overruns
                     // the client buffer near EOF -> store fault).
-                    let mut blk = [0u8; MAX_BLOCK];
+                    let blk = unsafe { &mut *core::ptr::addr_of_mut!(FBUF) };
                     let d = inflate(&cb[..sz], &mut blk[..])?;
                     let n = core::cmp::min(d, file_size - produced);
                     out[produced..produced + n].copy_from_slice(&blk[..n]);
@@ -422,8 +428,7 @@ impl Fs {
                 if func {
                     for k in 0..tail { out[produced + k] = cb[block_off + k]; }
                 } else {
-                    let mut frag_buf = [0u8; MAX_BLOCK];
-                    let frag = &mut frag_buf[..];
+                    let frag = unsafe { &mut *core::ptr::addr_of_mut!(FBUF) };
                     let dn = inflate(&cb[..fsz2], frag)?;
                     for k in 0..tail { if block_off + k < dn { out[produced + k] = frag[block_off + k]; } }
                 }
@@ -599,11 +604,22 @@ fn main() -> ! {
         DRV_REQ_EP.store(match e::endpoint_named(manifest::endpoint::FS_BLK_REQ){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
         DRV_REP_EP.store(match e::endpoint_named(manifest::endpoint::FS_BLK_REP){Some(x)=>x,None=>{e::log(BAD);e::exit(1);}}, Ordering::Relaxed);
     }
-    // Disk-I/O DMA page (blk driver writes here); independent of client sessions.
-    let slot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
-    let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
+    // Disk-I/O DMA region (blk driver DMAs a whole block here); independent of
+    // client sessions. Prefer the 256 KiB SharedRegion; fall back to a 1-page
+    // SharedPage if an older boot chain granted only that.
+    let (page_va, page_len) = match e::cap_slot_named(e::CAP_REGION, b"blk-data") {
+        Some(slot) => {
+            let va = match e::region_map(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
+            (va, DMA_REGION_BYTES)
+        }
+        None => {
+            let slot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
+            let va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
+            (va, 4096)
+        }
+    };
     // SAFETY: single-task static, written once at startup.
-    unsafe { PG = page_va; }
+    unsafe { PG = page_va; PG_LEN = page_len; }
     let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
     e::log(PARSED);
     e::serve_server_session(req_ep(), SqfsServer { fs })

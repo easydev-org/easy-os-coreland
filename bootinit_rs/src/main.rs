@@ -186,7 +186,12 @@ pub extern "C" fn _start() -> ! {
     if let (Some(bsl), Some(blk_img)) = (find_dev(2), load(b"bin/blk").or_else(|| load(b"/bin/blk"))) {
         if let Some(t) = e::spawn_suspended(blk_img) {
             let q = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
-            let d = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT);
+            // blk-data: a contiguous 256 KiB SharedRegion (64 frames) so the block
+            // driver can DMA a whole squashfs block (<=128 KiB) into shared memory in
+            // ONE request, and sqfs inflates in place. (Was a single 4 KiB page.)
+            const DMA_PAGES: u64 = 64;
+            let d = e::untyped_create(DMA_PAGES)
+                .and_then(|u| e::region_create_from_untyped(u, 0, DMA_PAGES));
             if let (Some(q), Some(d)) = (q, d) {
                 if let Some(dev) = e::platform_device(bsl) { let _ = e::cap_copy_named(dev, t, e::CAP_READ | e::CAP_WRITE, b"blk-device"); }
                 let _ = e::cap_copy_named(q, t, e::CAP_READ | e::CAP_WRITE, b"blk-queue");

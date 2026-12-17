@@ -77,12 +77,13 @@ fn bulk(sector: u64, nsec: u64, slot: u64, write: bool) -> bool {
 }
 
 static mut PG: usize = 0;
+static mut PG_LEN: usize = 0;
+const DMA_REGION_BYTES: usize = 256 * 1024;
 /// The shared data page as a byte slice (4 KiB frame mapped at PG).
 #[inline]
 fn page() -> &'static mut [u8] {
-    // SAFETY: PG is the 4 KiB shared frame mapped once at startup; this server is
-    // single-threaded and its sole user, so access is exclusive.
-    unsafe { core::slice::from_raw_parts_mut(PG as *mut u8, 4096) }
+    // SAFETY: PG is the whole blk-data DMA region (256 KiB) mapped once at startup.
+    unsafe { core::slice::from_raw_parts_mut(PG as *mut u8, PG_LEN) }
 }
 #[inline] fn rd16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o+1]]) }
 #[inline] fn rd32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes([b[o],b[o+1],b[o+2],b[o+3]]) }
@@ -99,7 +100,8 @@ fn read_bytes(off: u64, dst: &mut [u8]) -> bool {
         let within = (abs % 512) as usize;
         let remaining = dst.len() - done;
         let need_bytes = within + remaining;
-        let nsec = core::cmp::min((need_bytes + 511) / 512, 8) as u64;
+        let max_nsec = (unsafe { PG_LEN } / 512).max(1) as u64;
+        let nsec = core::cmp::min(((need_bytes + 511) / 512) as u64, max_nsec);
         if !bulk(sec0, nsec, 0, false) { return false; }
         let avail = nsec as usize * 512;
         if within >= avail { return false; }
@@ -787,10 +789,19 @@ fn main() -> ! {
     }
     // The block driver DMAs into a shared page we own (SharedPage#0): the DISK I/O
     // buffer, independent of per-client sessions.
-    let slot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
-    let page_va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
+    let (page_va, page_len) = match e::cap_slot_named(e::CAP_REGION, b"blk-data") {
+        Some(slot) => {
+            let va = match e::region_map(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
+            (va, DMA_REGION_BYTES)
+        }
+        None => {
+            let slot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
+            let va = match e::map_shared(slot) { Some(p) => p, None => { e::log(BAD); e::exit(1); } };
+            (va, 4096)
+        }
+    };
     // SAFETY: single-task static written once at startup.
-    unsafe { PG = page_va; }
+    unsafe { PG = page_va; PG_LEN = page_len; }
     // FS_STATIC is .bss-resident so the mount never lives on the (small) stack.
     if !Fs::load_into(unsafe { &mut *core::ptr::addr_of_mut!(FS_STATIC) }) { e::log(BAD); e::exit(1); }
 

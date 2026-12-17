@@ -289,16 +289,21 @@ pub extern "C" fn _start() -> ! {
         None => { e::log(BAD); e::exit(1); }
     };
     e::log(READY);
-    // Data page (shared with client) — discovered as SharedPage#1.
-    let dslot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") {
-        Some(s) => s,
-        None => { e::log(BAD); e::exit(1); }
+    // Data region (shared with the fs client) — a contiguous 256 KiB SharedRegion
+    // named "blk-data". One DMA can land a whole squashfs block here (shared memory,
+    // no copy). Fall back to accepting a SharedPage too for compatibility.
+    let (dva, dphys) = match e::cap_slot_named(e::CAP_REGION, b"blk-data") {
+        Some(slot) => {
+            let va = match e::region_map(slot) { Some(v) => v, None => { e::log(BAD); e::exit(1); } };
+            (va, e::region_phys(slot))
+        }
+        None => {
+            // legacy 1-page SharedPage
+            let slot = match e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data") { Some(s) => s, None => { e::log(BAD); e::exit(1); } };
+            let va = match e::map_shared(slot) { Some(v) => v, None => { e::log(BAD); e::exit(1); } };
+            (va, e::shared_phys(slot))
+        }
     };
-    let dva = match e::map_shared(dslot) {
-        Some(v) => v,
-        None => { e::log(BAD); e::exit(1); }
-    };
-    let dphys = e::shared_phys(dslot);
 
     loop {
         let w = e::recv(req_ep());
@@ -321,7 +326,7 @@ pub extern "C" fn _start() -> ! {
             // start is 32 bits at bits 24..55; bits 56..63 are the 0xBB tag, so the
             // mask must be 32-bit (a wider mask would fold the tag into the sector).
             let start = (w >> 24) & 0xFFFF_FFFF;
-            if nsec == 0 || slot + nsec > 8 {
+            if nsec == 0 || slot + nsec > 512 {
                 e::send(rep_ep(), u64::MAX);
                 continue;
             }
@@ -343,7 +348,7 @@ pub extern "C" fn _start() -> ! {
             let nsec = (w & 0xFFFF) as u64;
             let slot = ((w >> 16) & 0xF) as u64;
             let start = (w >> 24) & 0xFFFF_FFFF;
-            if nsec == 0 || slot + nsec > 8 {
+            if nsec == 0 || slot + nsec > 512 {
                 e::send(rep_ep(), u64::MAX);
                 continue;
             }
