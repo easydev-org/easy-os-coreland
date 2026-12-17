@@ -79,11 +79,48 @@ fixed (so this is coverage, not just more tests):
   without keeping the endpoint live). Also fully #14 (`route_regress` named-routing
   test) and #8 (real public fetch — `base_linux_net` covers the netstack logically).
 
-**"The exact 15-test microkernel suite passes on qemu-aarch64/riscv" is NOT true
-today.** Closing the rest requires either porting the full microkernel boot
-(EL0 svc→dispatch, paging/context-switch, virtio-blk, init from initrd) so the real
-kernel boots init+services on arm/riscv under qemu-system — OR extending the
-base-linux backend with fault/kill/deadline semantics (live) and a fault-supervisor
-(resilience) plus shared-buffer concurrency (fs_conc). What IS CI-verified: the
-base-linux suite (a4/boot/fs/fs_init/net/desktop/sqfs/name/session/reap/product)
-passes on aarch64 + riscv64 under qemu, and x86 runs the full 15-test regress green.
+**UPDATE: the exact 15-test microkernel suite NOW passes on qemu-aarch64 and
+qemu-riscv64 too.** The full microkernel (not the base-linux subset) is built for
+each arch (`scripts/build-full-arch.sh aarch64|riscv64`) and booted under
+`qemu-system-aarch64` / `qemu-system-riscv64` by `tests/run_regress_aarch64.sh` and
+`tests/run_regress_riscv.sh`. CI jobs (workflow `regress`, manual `workflow_dispatch`
+only):
+
+| job | runner | asserts |
+|---|---|---|
+| `regress-amd64-vm` | ubuntu-26.04 + KVM | `REGRESS_ALL_PASS` (15/15) |
+| `regress-aarch64-vm` | ubuntu-26.04 | `AARCH64_REGRESS_PASS` (15/15) |
+| `regress-riscv64-vm` | ubuntu-26.04 | `RISCV_REGRESS_PASS` (15/15) |
+| `regress-amd64-base-linux` | ubuntu-26.04 (native) | base-linux suite |
+| `regress-aarch64-base-linux` | ubuntu-26.04-arm (native) | base-linux suite |
+
+Verified locally at kernel `2081a64` / easyrt `43cc729` / servers `c8ffd57`:
+x86 `REGRESS_ALL_PASS`, aarch64 `AARCH64_REGRESS_PASS`, riscv `RISCV_REGRESS_PASS`.
+
+### riscv64 bring-up bugs fixed to get there
+
+- **trap prologue/epilogue clobbered user t0/t1** (`easy-os-kernel 1a1f864`,
+  `ecdb097`): the trap vector used t0 to read mstatus before saving it, and the
+  epilogue used t0/t1 after restoring GPRs. Every timer preemption/syscall
+  corrupted live user registers (miniz `decompress_fast` store fault in fs_conc).
+  Fixed by stashing t0 in `sscratch` and computing mscratch from the saved mstatus
+  before restoring GPRs (`ld sp, 8(sp)` last).
+- **pmm/mmu init order** (`1a1f864`): `new_kernel_space()` allocated the root page
+  table via `pmm::alloc_frame()` before `pmm::init()`, which then handed that
+  physical frame out as free RAM and overwrote the L2 entries. `pmm::init` now runs
+  before `mmu_on`.
+- **Sv39 SharedRegion VA exhaustion** (`1a1f864`): `REGION_VA_BASE=0x28_0000_0000`
+  + 256 MiB stride gives only ~384 slots below the 39-bit user limit (0x40_0000_0000);
+  concurrent fs clients create/destroy a SharedBuffer per read. `unmap_frame` is now
+  implemented for riscv (was a no-op) and va_slots are recycled after unmaps
+  (`object.rs`).
+- **clock page VA** (`2081a64`, easyrt `43cc729`): `CLOCK_VA=0x80_2000_0000` is
+  non-canonical under Sv39; riscv now uses `0x23_0000_0000` (kernel + easyrt).
+- **cargo image base** (`servers c8ffd57`): `.cargo/config.toml` forced
+  `--image-base=0x8000000000` for all targets; riscv services (gpu/input/
+  compositor/netstack/simplefetch) faulted at entry. Per-target rustflags: riscv
+  uses `0x2000000000`.
+- **init `manifest_len_at`** (`servers c8ffd57`): walked the old flat-u64-tag wire
+  layout instead of the v1 named-iface + provides/wants layout; init faulted on
+  the generation snapshot in net/simplefetch.
+
