@@ -96,7 +96,7 @@ jobs:
             set -o pipefail
             local script="$1" log="$2"
             if bash "$script" 2>&1 | tee "$log"; then return 0; fi
-            echo "::warning::$script failed once (load/qemu flake); retrying once"
+            echo "::warning::$script failed once (host load flake); retrying once"
             bash "$script" 2>&1 | tee "$log"
           }
           export -f run_test
