@@ -1,12 +1,15 @@
-//! delegver — issue #4/#5/#6 regression: syscall delegation to a supervisor.
+//! delegver — shared trap-frame delegation regression (seL4-style handler).
 //!
-//! 1. Spawns deleg_guest, registers itself as its Unix supervisor
-//!    (set_unix_sup), then services 3 delegated calls + a final report call:
-//!    reads the guest's parked register frame (sup_getregs), writes each return
-//!    value (sup_set_ret), and verifies the guest observed 0x1000/0x2000/0x3000
-//!    in %rax (issue #6: resume frame + PC advance across back-to-back calls).
+//! 1. Creates a Frame (shared trap-frame page), spawns deleg_guest (a raw
+//!    `int 0x80` guest), binds the Frame with TCB.SetTrapFrame, registers itself
+//!    as the handler (TCB.SetHandler) and starts the guest. On each handler
+//!    notification it reads the arch register frame directly from the shared
+//!    page, writes the translated return value + the next RIP (PC advance is
+//!    done by the kernel on resume), and calls TCB.Resume. The guest must observe
+//!    0x1000/0x2000/0x3000 in %rax across 3 back-to-back calls.
 //! 2. Spawns deleg_bad (non-delegated) with the parent's tid in its STARTUP page
-//!    and verifies the child's cross-task attacks are all denied (issue #5).
+//!    and verifies its cross-task kill/set_handler/set_trap_frame/set_tls
+//!    attacks are all denied (ownership gates).
 //! Success marker: 0x64E0 DELEG_ALL_OK.
 #![no_std]
 #![no_main]
@@ -15,47 +18,82 @@ use easyrt as e;
 const G: &[u8] = include_bytes!("deleg_guest.elf");
 const B: &[u8] = include_bytes!("deleg_bad.elf");
 
-// Arch GPR indices in the saved TrapFrame (mirror of the kernel's arch layout).
 #[cfg(target_arch = "x86_64")]
-mod reg { pub const NR: usize = 14; pub const A0: usize = 9; pub const A1: usize = 10; pub const A2: usize = 11; }
+mod reg {
+    pub const NR: usize = 14; // rax
+    pub const A0: usize = 9;  // rdi
+    pub const A1: usize = 10; // rsi
+    pub const A2: usize = 11; // rdx
+}
 #[cfg(target_arch = "aarch64")]
-mod reg { pub const NR: usize = 8; pub const A0: usize = 0; pub const A1: usize = 1; pub const A2: usize = 2; }
+mod reg {
+    pub const NR: usize = 8;  // x8
+    pub const A0: usize = 0;
+    pub const A1: usize = 1;
+    pub const A2: usize = 2;
+}
 #[cfg(target_arch = "riscv64")]
-mod reg { pub const NR: usize = 16; pub const A0: usize = 9; pub const A1: usize = 10; pub const A2: usize = 11; }
+mod reg {
+    pub const NR: usize = 16; // a7
+    pub const A0: usize = 9;  // a0
+    pub const A1: usize = 10; // a1
+    pub const A2: usize = 11; // a2
+}
 
 fn main() -> ! {
     e::log(0x64A0); // DELEGVER_UP
     let notif = match e::create_notification(e::CAP_RECV | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x64A1); e::exit(1) }
     };
-    // ---- Part 1: delegated guest ----
+    // ---- Part 1: delegated guest with a shared trap-frame page ----
     let g = match e::spawn_suspended(G) { Some(t) => t, None => { e::log(0x64A2); e::exit(1) } };
-    if !e::set_unix_sup(g, notif) { e::log(0x64A3); e::exit(1); }
-    if !e::start_task(g) { e::log(0x64A4); e::exit(1); }
+    let tf = match e::frame_create() { Some(f) => f, None => { e::log(0x64A3); e::exit(1) } };
+    let tf_va = match e::map_frame(tf) { Some(v) => v, None => { e::log(0x64A4); e::exit(1) } };
+    if !e::set_trap_frame(g, Some(tf)) { e::log(0x64A5); e::exit(1); }
+    if !e::set_handler(g, notif) { e::log(0x64A6); e::exit(1); }
+    if !e::start_task(g) { e::log(0x64A7); e::exit(1); }
     let mut calls = 0u64;
     let mut observed = [0u64; 3];
     loop {
         let _ = e::wait_notify(notif);
-        let nr = e::sup_getregs(g, reg::NR);
-        if nr == u64::MAX { break; }
+        // Read the arch trap frame straight out of the shared page.
+        let frame = e::slice_at(tf_va, 64 * 8);
+        let rd = |idx: usize| -> u64 {
+            let mut v = 0u64;
+            for k in 0..8 { v |= (frame[idx * 8 + k] as u64) << (k * 8); }
+            v
+        };
+        let event = rd(e::TF_EVENT);
+        if event != e::TF_EVENT_SYSCALL { break; }
+        let nr = rd(reg::NR);
         if nr == 0xE0 {
-            observed[0] = e::sup_getregs(g, reg::A0);
-            observed[1] = e::sup_getregs(g, reg::A1);
-            observed[2] = e::sup_getregs(g, reg::A2);
-            let _ = e::sup_set_ret(g, 0);
+            observed[0] = rd(reg::A0);
+            observed[1] = rd(reg::A1);
+            observed[2] = rd(reg::A2);
+            let _ = e::resume_task(g);
             break;
         }
         let ret = match nr { 0x11 => 0x1000, 0x12 => 0x2000, 0x13 => 0x3000, _ => 0xBAD };
         calls += 1;
-        if !e::sup_set_ret(g, ret) { e::log(0x64A5 | ((nr & 0xffff) << 16)); e::exit(1); }
-        if calls > 8 { e::log(0x64A6); e::exit(1); }
+        // Write the translated return value into the shared frame, then resume.
+        let mut buf = [0u64; 64];
+        for i in 0..64 {
+            let mut v = 0u64;
+            for k in 0..8 { v |= (frame[i * 8 + k] as u64) << (k * 8); }
+            buf[i] = v;
+        }
+        buf[reg::NR] = ret;
+        let dst = e::slice_at_mut(tf_va, 64 * 8);
+        for i in 0..64 { for k in 0..8 { dst[i * 8 + k] = (buf[i] >> (k * 8)) as u8; } }
+        if !e::resume_task(g) { e::log(0x64A8 | ((nr & 0xffff) << 16)); e::exit(1); }
+        if calls > 8 { e::log(0x64A9); e::exit(1); }
     }
     let _ = e::task_kill(g);
     let deleg_ok = calls == 3 && observed[0] == 0x1000 && observed[1] == 0x2000 && observed[2] == 0x3000;
     e::log(0x64B0 | ((calls & 0xffff) << 16));
     e::log(0x64B1 | ((observed[0] & 0xffff) << 16));
 
-    // ---- Part 2: ownership gates (issue #5) ----
+    // ---- Part 2: ownership gates ----
     let me = e::self_tid();
     let mut tidstr = [0u8; 24];
     let mut v = me; let mut n = 0usize;
@@ -64,13 +102,13 @@ fn main() -> ! {
     while v > 0 { tmp[n] = b'0' + (v % 10) as u8; n += 1; v /= 10; }
     for k in 0..n { tidstr[k] = tmp[n - 1 - k]; }
     let page = e::build_startup_page(&[&tidstr[..n]], &[], &[]);
-    let b = match e::spawn_suspended(B) { Some(t) => t, None => { e::log(0x64A7); e::exit(1) } };
+    let b = match e::spawn_suspended(B) { Some(t) => t, None => { e::log(0x64AA); e::exit(1) } };
     let mut mapped = true;
     match page {
         Some(s) => { if e::map_into(b, s, e::STARTUP_VA).is_none() { mapped = false; } }
         None => { mapped = false; }
     }
-    if !mapped { e::log(0x64A8); e::exit(1); }
+    if !mapped { e::log(0x64AB); e::exit(1); }
     let _ = e::start_task(b);
     let code = e::wait(b);
     let issue5_ok = code == 0;

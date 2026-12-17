@@ -1,8 +1,7 @@
-//! deleg_bad — a NON-delegated child that tries the cross-zone task-control
-//! attacks from issue #5: kill its parent, read its parent's registers, hijack
-//! its parent's syscalls, and force-resume it. All must be DENIED by the kernel's
-//! ownership checks (may_control / is_supervisor_of).
-//! The parent's tid arrives through the STARTUP page (argv[0]).
+//! deleg_bad — a NON-delegated child that tries the cross-task attacks from
+//! issue #5: kill its parent, register as its parent's handler, bind a trap
+//! frame to it, set its TLS, and resume it. All must be DENIED by the kernel's
+//! ownership checks (may_control). The parent's tid arrives via the STARTUP page.
 #![no_std]
 #![no_main]
 use easyrt as e;
@@ -18,16 +17,16 @@ fn main() -> ! {
     }
     if tid == 0 { e::log(0x64C1); e::exit(2); }
     let kill_ok = e::task_kill(tid);
-    let reg_ok = e::sup_getregs(tid, 0) != u64::MAX;
-    let sup_ok = e::set_unix_sup(tid, 0);
-    let ret_ok = e::sup_set_ret(tid, 0);
-    // Denied means: kill false, getregs u64::MAX, set_unix_sup false, set_ret false.
-    if !kill_ok && !reg_ok && !sup_ok && !ret_ok {
+    let handler_ok = e::set_handler(tid, 0);
+    let tf_ok = e::set_trap_frame(tid, None);
+    let tls_ok = e::set_tls(tid, 0);
+    let res_ok = e::resume_task(tid);
+    if !kill_ok && !handler_ok && !tf_ok && !tls_ok && !res_ok {
         e::log(0x64D0); // ISSUE5_DENIED_OK
         e::exit(0)
     } else {
-        e::log(0x64DF | ((kill_ok as u64) << 16) | ((reg_ok as u64) << 17)
-                     | ((sup_ok as u64) << 18) | ((ret_ok as u64) << 19));
+        e::log(0x64DF | ((kill_ok as u64) << 16) | ((handler_ok as u64) << 17)
+                     | ((tf_ok as u64) << 18) | ((tls_ok as u64) << 19) | ((res_ok as u64) << 20));
         e::exit(1)
     }
 }
