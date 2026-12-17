@@ -17,6 +17,7 @@ use easyrt as e;
 
 const G: &[u8] = include_bytes!("deleg_guest.elf");
 const B: &[u8] = include_bytes!("deleg_bad.elf");
+const UD: &[u8] = include_bytes!("deleg_ud.elf");
 
 #[cfg(target_arch = "x86_64")]
 mod reg {
@@ -55,6 +56,8 @@ fn main() -> ! {
     let mut calls = 0u64;
     let mut observed = [0u64; 3];
     let mut callee = [0u64; 3];
+    let mut xgetbv_val = 0u64;
+    let mut avx_val = 0u64;
     loop {
         let _ = e::wait_notify(notif);
         // Read the arch trap frame straight out of the shared page.
@@ -78,6 +81,12 @@ fn main() -> ! {
             callee[0] = rd(reg::A0);
             callee[1] = rd(reg::A1);
             callee[2] = rd(reg::A2);
+            let _ = e::resume_task(g);
+            continue;
+        }
+        if nr == 0xE2 {
+            xgetbv_val = rd(reg::A0);
+            avx_val = rd(reg::A1);
             let _ = e::resume_task(g);
             continue;
         }
@@ -139,8 +148,40 @@ fn main() -> ! {
     e::log(0x64C3 | (((rr as u64) & 0xffff) << 16));
     e::log(0x64C4 | (((wr as u64) & 0xffff) << 16));
     e::log(0x64C5 | ((tls_ok as u64) << 16) | ((regs_ok as u64) << 17) | ((callee_ok as u64) << 18));
+    #[cfg(target_arch = "x86_64")]
+    let avx_ok = xgetbv_val == 7 && avx_val == 1;
+    #[cfg(not(target_arch = "x86_64"))]
+    let avx_ok = true;
+    // #14 part 2: a second guest with a shared trap frame that executes UD2 must
+    // be parked ST_FAULTED and deliver TF_EVENT_FAULT to the handler; the handler
+    // then kills it (no kernel halt / no infinite spin).
+    let u = match e::spawn_suspended(UD) { Some(t) => t, None => { e::log(0x64AB); e::exit(1) } };
+    let utf = match e::frame_create() { Some(f) => f, None => { e::log(0x64AC); e::exit(1) } };
+    let utv = match e::map_frame(utf) { Some(v) => v, None => { e::log(0x64AD); e::exit(1) } };
+    if !e::set_trap_frame(u, Some(utf)) { e::log(0x64AE); e::exit(1); }
+    if !e::set_handler(u, notif) { e::log(0x64AF); e::exit(1); }
+    if !e::start_task(u) { e::log(0x64B3); e::exit(1); }
+    let mut fault_ok = false;
+    for _ in 0..8 {
+        let _ = e::wait_notify(notif);
+        let f2 = e::slice_at(utv, 64 * 8);
+        let rd2 = |idx: usize| -> u64 {
+            let mut v = 0u64;
+            for k in 0..8 { v |= (f2[idx * 8 + k] as u64) << (k * 8); }
+            v
+        };
+        if rd2(e::TF_EVENT) == e::TF_EVENT_FAULT {
+            // fault pc must be the UD2 address (nonzero) and the task is faulted
+            fault_ok = rd2(e::TF_FAULT_PC) != 0 && e::task_state(u) == e::TASK_FAULTED;
+            break;
+        }
+    }
+    let _ = e::task_kill(u);
     let deleg_ok = calls == 3 && observed[0] == 0x1000 && observed[1] == 0x2000 && observed[2] == 0x3000
-        && callee_ok && regs_ok && tls_ok;
+        && callee_ok && regs_ok && tls_ok && avx_ok && fault_ok;
+    e::log(0x64C9 | ((xgetbv_val & 0xffff) << 16));
+    e::log(0x64CA | ((avx_ok as u64) << 16));
+
     e::log(0x64B0 | ((calls & 0xffff) << 16));
     e::log(0x64B1 | ((observed[0] & 0xffff) << 16));
 

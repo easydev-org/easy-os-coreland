@@ -66,6 +66,36 @@ pub extern "C" fn _start() -> ! {
         #[cfg(not(target_arch = "x86_64"))]
         { c1 = 0x1111222233334444; c2 = 0x5555666677778888; c3 = 0x9999aaaabbbbcccc; let _ = trap(0x14, 0, 0, 0); }
         let _ = trap(0xE1, c1, c2, c3);
+        // #14: xgetbv / AVX probe (only on x86_64): with XSAVE/OSXSAVE enabled the
+        // kernel must let these execute (no #UD). Report the observed XCR0 and an
+        // AVX instruction result back through the trap args.
+        let mut xcr0: u64 = 0;
+        let mut avx_out: u64 = 0;
+        #[cfg(target_arch = "x86_64")]
+        {
+            core::arch::asm!(
+                "xor ecx, ecx",
+                "xgetbv",
+                "shl rdx, 32", "or rax, rdx",
+                "mov {x}, rax",
+                x = out(reg) xcr0,
+                lateout("rax") _, lateout("rcx") _, lateout("rdx") _,
+                options(nostack),
+            );
+            // Execute AVX/AVX2 instructions: zero ymm, then store a constant.
+            let mut outv = [0u64; 4];
+            core::arch::asm!(
+                "vpxor ymm0, ymm0, ymm0",
+                "vpcmpeqd ymm1, ymm1, ymm1",
+                "vmovdqu [{}], ymm1",
+                "vzeroupper",
+                in(reg) outv.as_mut_ptr(),
+                out("ymm0") _, out("ymm1") _,
+                options(nostack),
+            );
+            avx_out = if outv[0] == 0xffff_ffff_ffff_ffff { 1 } else { 0 };
+        }
+        let _ = trap(0xE2, xcr0, avx_out, 0);
         let r1 = trap(0x11, 0x101, 0, 0);
         let r2 = trap(0x12, 0x202, 0, 0);
         let r3 = trap(0x13, 0x303, 0, 0);

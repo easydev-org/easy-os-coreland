@@ -9,6 +9,9 @@ path="src/main.rs"
 name="deleg_guest"
 path="src/guest.rs"
 [[bin]]
+name="deleg_ud"
+path="src/ud.rs"
+[[bin]]
 name="deleg_bad"
 path="src/bad.rs"
 [dependencies]
