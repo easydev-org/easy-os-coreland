@@ -217,6 +217,30 @@ fn main() -> ! {
         None => { e::log(0xEFB2); e::exit(1) }
     };
 
+    // v3 zones section: each zone names its manager service and the VFS path of
+    // its own manifest fragment. init copies the fragment into a private
+    // SharedRegion and hands it ONLY to that zone's manager (named "zone-cfg").
+    let mut znames = [[0u8; 32]; MAX_SVC];
+    let mut zlens = [0usize; MAX_SVC];
+    let mut zcfgs = [[0u8; 40]; MAX_SVC];
+    let mut zclens = [0usize; MAX_SVC];
+    let mut zmgrs = [[0u8; 32]; MAX_SVC];
+    let mut zmlens = [0usize; MAX_SVC];
+    let mut nzones = 0usize;
+    {
+        let _ = manifest::parse_zones(buf, |z: manifest::Zone| {
+            if nzones >= MAX_SVC { return; }
+            let n = core::cmp::min(z.name.len(), 32);
+            znames[nzones][..n].copy_from_slice(&z.name[..n]); zlens[nzones] = n;
+            let c = core::cmp::min(z.cfg_path.len(), 40);
+            zcfgs[nzones][..c].copy_from_slice(&z.cfg_path[..c]); zclens[nzones] = c;
+            let m = core::cmp::min(z.manager.len(), 32);
+            zmgrs[nzones][..m].copy_from_slice(&z.manager[..m]); zmlens[nzones] = m;
+            nzones += 1;
+        });
+        if nzones > 0 { e::log(0xEF60 | ((nzones as u64) << 16)); }
+    }
+
     let mut tids = [0usize; MAX_SVC];
     let mut persist = [false; MAX_SVC];
     let mut snames = [[0u8; 32]; MAX_SVC]; // logical name per tid slot (for name routing)
@@ -266,6 +290,45 @@ fn main() -> ! {
                 szlens[idx] = zl;
                 let _ = e::set_supervisor(t, notif);
                 grant(svc, t);
+                // Zone manager: copy its zone's manifest fragment from the VFS into
+                // a private SharedRegion cap named "zone-cfg" and grant it here.
+                let mut wants_zcfg = false;
+                for k in 0..svc.ifaces.len() {
+                    if let Some(it) = svc.ifaces.get(k) {
+                        if it.ty == manifest::iface::ZONE_CFG_REGION { wants_zcfg = true; }
+                    }
+                }
+                if wants_zcfg {
+                    let mut zi = 0usize;
+                    while zi < nzones {
+                        let ml = zmlens[zi];
+                        if ml == svc.name.len() && &zmgrs[zi][..ml] == svc.name {
+                            let cl = zclens[zi];
+                            if let Some(img) = load_from_fs(&zcfgs[zi][..cl]) {
+                                let pages = ((img.len() + 24 + 4095) / 4096) as u64;
+                                if let Some(rgn) = e::region_create_scatter(pages) {
+                                    if let Some(va) = e::region_map(rgn) {
+                                        // Header: [u64 zone_name_len][zone pad8][u64 frag_len][fragment pad8]
+                                        let zn = zlens[zi];
+                                        let hdr = 8 + ((zn + 7) & !7);
+                                        wr64p(va as *mut u8, 0, zn as u64);
+                                        let dst = (va + 8) as *mut u8;
+                                        for k in 0..zn { unsafe { *dst.add(k) = znames[zi][k]; } }
+                                        wr64p((va + hdr) as *mut u8, 0, img.len() as u64);
+                                        let fsrc = (va + hdr + 8) as *mut u8;
+                                        for k in 0..img.len() { unsafe { *fsrc.add(k) = img[k]; } }
+                                        let _ = e::cap_copy_named(rgn, t, e::CAP_READ | e::CAP_WRITE, b"zone-cfg");
+                                        e::log(0xEF61 | ((zi as u64) << 16));
+                                    }
+                                }
+                            } else {
+                                e::log(0xEF62);
+                            }
+                            break;
+                        }
+                        zi += 1;
+                    }
+                }
                 idx += 1;
             }
             None => {

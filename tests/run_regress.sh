@@ -15,7 +15,7 @@ cd "$HERE/.."
 # Order: cheap/foundational first, long/heavy last. Keep in sync with the suite.
 TESTS="fs_regress minix_regress minix_write idl_regress fs_conc_regress fs_concw_regress \
 net_regress simplefetch_regress session_regress name_regress live_regress reap_regress \
-resilience_regress route_regress desktop_regress zone_regress"
+resilience_regress route_regress desktop_regress zone_regress zone_sub_regress"
 
 # Load-sensitive STRESS tests: these assert perfect per-client-isolation under
 # heavy CPU contention. On a 2-vCPU shared CI runner the scheduling jitter can

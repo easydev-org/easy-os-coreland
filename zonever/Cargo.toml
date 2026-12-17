@@ -1,0 +1,15 @@
+[package]
+name = "zonever"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "zonever"
+path = "src/main.rs"
+
+[[bin]]
+name = "sleepy"
+path = "src/sleepy.rs"
+
+[dependencies]
+easyrt = { workspace = true }

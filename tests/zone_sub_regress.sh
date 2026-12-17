@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# zone_sub_regress.sh — per-zone manager + private manifest fragment + dynamic spawn.
+#
+# Boots the REAL init with a v3 manifest that declares:
+#   - a zone "a" whose manager is /bin/zonemgr, whose private fragment lives at
+#     /etc/zone-a.manifest and declares two services: echosrv (provides "echo")
+#     and zonever (the verifier client, which talks to the manager's zone-ctl).
+#   - the manager service itself in the root zone, with ifaces=zone-cfg-region
+#     and fs-open-send so init copies the fragment into a region only it holds.
+#
+# Expected:
+#   - init logs EF60 (zones parsed) and EF61 (zone-cfg region granted to manager)
+#   - the manager logs 6390 UP, 6394 CFG_OK, 6392 SPAWNED and 6395 count
+#   - zonever runs inside zone a: spawns a dynamic service via zone-ctl, sees the
+#     count go up, kills it, sees the count return -> 0x63B0 ZONE_DYN_OK
+# Success = ZONE_SUB_ALL_PASS.
+set -eu
+: "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+: "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+S="$HERE/.."; U=${EASY_USERLAND}/build; K=${EASY_KERNEL}; W=/tmp/zonesub
+TGT="$S/target/x86_64-unknown-none/release"
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
+( cd "$S" \
+  && cargo build --release --offline -p zonemgr_rs --bin zonemgr >/dev/null 2>&1 \
+  && cargo build --release --offline -p routever --bin echosrv2 >/dev/null 2>&1 \
+  && cargo build --release --offline -p zonever --bin zonever >/dev/null 2>&1 \
+  && cargo build --release --offline -p zonever --bin sleepy >/dev/null 2>&1 )
+# The zone's private fragment (v3, zone field omitted — the manager supplies its
+# own zone implicitly): echosrv2 provides "echo2"; zonever wants "echo2".
+python3 "$K/testprog/mkmanifest.py" "$W/zone-a.manifest" \
+  "name=srva,path=/bin/echosrv2,persist=1,provides=echo2" \
+  "name=ver,path=/bin/zonever,persist=0,wants=echo2"
+# Global manifest: zone "a" + its manager in the root zone.
+python3 "$K/testprog/mkmanifest.py" "$W/manifest.bin" \
+  --zone "a,cfg=/etc/zone-a.manifest,manager=zonemgr" \
+  "name=zonemgr,path=/bin/zonemgr,persist=1,ifaces=zone-cfg-region,fs-open-send"
+for b in bootinit_rs sqfs_rs virtio_blk_rs init_rs switchctl_rs; do
+  [ -x "$TGT/$b" ] && strip -s -o "/tmp/zs_$b.elf" "$TGT/$b"
+done
+strip -s -o "$W/zonemgr" "$TGT/zonemgr"
+strip -s -o "$W/echosrv2" "$TGT/echosrv2"
+strip -s -o "$W/zonever" "$TGT/zonever"
+strip -s -o "$W/sleepy" "$TGT/sleepy"
+cp "$W/zonemgr" "$W/root/bin/zonemgr"
+cp "$W/echosrv2" "$W/root/bin/echosrv2"
+cp "$W/zonever" "$W/root/bin/zonever"
+cp "$W/sleepy" "$W/root/bin/sleepy"
+cp "$W/zone-a.manifest" "$W/root/etc/zone-a.manifest"
+mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
+python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
+  /tmp/zs_bootinit_rs.elf:/init /tmp/zs_virtio_blk_rs.elf:/bin/blk /tmp/zs_sqfs_rs.elf:/bin/sqfs \
+  /tmp/zs_init_rs.elf:/bin/init /tmp/zs_switchctl_rs.elf:/bin/switchctl \
+  "$W/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
+pkill -9 qemu-system 2>/dev/null || true; sleep 1
+bash "$HERE/_qemu_run.sh" "$W/serial.log" 40 "rdi=25408|rdi=29184|rdi=29185" -- \
+ -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 1024M \
+  -nographic -no-reboot -global virtio-mmio.force-legacy=false \
+  -drive id=hd0,file="$W/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
+  -device virtio-gpu-device -device virtio-keyboard-device \
+  -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
+python3 - "$W/serial.log" <<'PY'
+import re,sys
+d=open(sys.argv[1],"rb").read().decode("latin1")
+vals=[int(m.group(1)) for m in re.finditer(r"rdi=(\d+)",d)]
+def has(t): return any((v&0xffff)==t for v in vals)
+def first_hi(t):
+    for v in vals:
+        if (v&0xffff)==t: return (v>>16)&0xffff
+    return None
+zones_parsed = first_hi(0xEF60) == 1
+cfg_granted  = has(0xEF61)
+mgr_up       = has(0x6390)
+cfg_ok       = has(0x6394)
+dyn_ok       = has(0x63B0)
+spawned      = has(0x6392)
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and dyn_ok
+print("SEQ: ZONE_SUB_ALL_PASS" if ok else "SEQ: FAIL")
+sys.exit(0 if ok else 1)
+PY

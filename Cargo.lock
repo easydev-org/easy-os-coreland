@@ -53,7 +53,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=43cc729#43cc72982189f1e11a59804855b23b7c2f9a0238"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=9adf47a#9adf47ad940877b3bf0e2a4401ca45b17d1ea1fd"
 
 [[package]]
 name = "fsconcver"
@@ -138,7 +138,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=4f08d06#4f08d06c7413608d6ea69b6c61597919e286d93b"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=cf0984a#cf0984ac2b3c9dd7de98f81e19993e78d116e4d3"
 
 [[package]]
 name = "minixfs_rs"
@@ -334,4 +334,19 @@ version = "0.1.0"
 dependencies = [
  "easyrt",
  "wayland",
+]
+
+[[package]]
+name = "zonemgr_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+ "manifest",
+]
+
+[[package]]
+name = "zonever"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
 ]
