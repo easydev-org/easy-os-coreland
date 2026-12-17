@@ -36,6 +36,13 @@ const OP_MEM_QUOTA: u64 = 1021;     // -> memory quota in pages
 const OP_ALLOC_PAGES: u64 = 1022;   // arg = pages -> 1 / u64::MAX (quota exceeded)
 const OP_FREE_PAGES: u64 = 1023;    // arg = pages -> 1
 const OP_MEM_USED: u64 = 1024;      // -> pages currently allocated by the zone
+// Per-zone scheduling-context quota (total CPU budget ticks per period).
+const OP_SET_SC_QUOTA: u64 = 1025;  // admin only: arg = total budget ticks/period (0 = unlimited)
+const OP_SC_QUOTA: u64 = 1026;      // -> SC quota
+const OP_SC_USED: u64 = 1027;       // -> ticks currently allocated from the quota
+const OP_ALLOC_SC: u64 = 1028;      // arg = budget ticks -> 1 / u64::MAX (quota exceeded)
+const OP_FREE_SC: u64 = 1029;       // arg = budget ticks -> 1
+const SC_PERIOD: u64 = 100;
 // Zone-scoped name service (plain zone-ctl endpoint; per-zone private registry).
 // Wire: word0 = (name bytes up to 6, bits 16..63) | (op bits 0..15), with a cap.
 const NS_REGISTER: u64 = 0x7301;
@@ -98,6 +105,10 @@ static mut MEM_POOL: usize = usize::MAX;
 static mut MEM_USED: u64 = 0;   // quota accounting (alloc - free)
 static mut MEM_NEXT: u64 = 0;   // bump offset into the pool (never reused)
 static mut MEM_QUOTA: u64 = 0;
+/// Per-zone scheduling-context quota: total CPU budget (ticks per SC_PERIOD)
+/// shared by the zone's services. 0 = unlimited.
+static mut SC_QUOTA: u64 = 0;
+static mut SC_USED: u64 = 0;
 
 fn mem_pool_init() {
     if unsafe { MEM_POOL } != usize::MAX { return; }
@@ -124,6 +135,27 @@ fn mem_alloc(pages: u64) -> bool {
         Some(_rgn) => { unsafe { MEM_USED = used + pages; MEM_NEXT = next + pages; } true }
         None => false,
     }
+}
+
+/// Allocate `ticks` of CPU budget from the zone's SC quota. Returns true on success.
+fn sc_alloc(ticks: u64) -> bool {
+    if ticks == 0 { return false; }
+    let q = unsafe { SC_QUOTA };
+    let used = unsafe { SC_USED };
+    if q != 0 && used + ticks > q { e::log(0x639D); return false; } // SC_QUOTA_EXCEEDED
+    unsafe { SC_USED = used + ticks; }
+    true
+}
+
+/// Apply the zone's scheduling-context quota to a freshly spawned service: the
+/// per-service budget is the quota divided across the declared services (capped
+/// at SC_PERIOD). If the zone has no quota, the task stays unbounded.
+fn apply_sc_quota(t: usize, declared: usize) {
+    let q = unsafe { SC_QUOTA };
+    if q == 0 { return; }
+    let n = if declared == 0 { 1 } else { declared as u64 };
+    let budget = core::cmp::min(q / n, SC_PERIOD).max(1);
+    let _ = e::set_sched_context(t, budget, SC_PERIOD);
 }
 
 fn dyn_alive() -> u64 {
@@ -404,6 +436,15 @@ fn reconcile(buf: &[u8]) -> usize {
                 if let Some(cs) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ctl") {
                     let _ = e::cap_copy_named(cs, t, e::CAP_SEND | e::CAP_GRANT, b"zone-ctl");
                 }
+                // Per-zone SC quota: give the service a bounded CPU budget.
+                apply_sc_quota(t, nd);
+                // Zone argv/env startup channel: map a startup page so the child
+                // receives argv/env (like init's services).
+                let argv: [&[u8]; 2] = [b"zone-svc", name];
+                let env: [&[u8]; 1] = [b"ZONE=1"];
+                if let Some(sp) = e::build_startup_page(&argv, &env, &[]) {
+                    let _ = e::map_into(t, sp, e::STARTUP_VA);
+                }
                 let s = unsafe { NATIVE };
                 if s < MAX_SVC {
                     unsafe {
@@ -649,6 +690,15 @@ fn main() -> ! {
                 OP_UPDATE_FRAG => update_fragment(),
                 OP_ROLLBACK_FRAG => rollback_fragment(),
                 OP_GEN => unsafe { GEN_COUNT as u64 },
+                OP_SET_SC_QUOTA => { unsafe { SC_QUOTA = arg; } 1 }
+                OP_SC_QUOTA => unsafe { SC_QUOTA },
+                OP_SC_USED => unsafe { SC_USED },
+                OP_ALLOC_SC => if sc_alloc(arg) { 1 } else { u64::MAX },
+                OP_FREE_SC => {
+                    let used = unsafe { SC_USED };
+                    unsafe { SC_USED = used.saturating_sub(arg); }
+                    1
+                }
                 OP_SET_MEM_QUOTA => { unsafe { MEM_QUOTA = arg; } 1 }
                 OP_MEM_QUOTA => unsafe { MEM_QUOTA },
                 OP_ALLOC_PAGES => if mem_alloc(arg) { 1 } else { u64::MAX },
@@ -688,7 +738,8 @@ fn main() -> ! {
                     ok
                 }
                 OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG | OP_ROLLBACK_FRAG | OP_GEN
-                | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_ALLOC_PAGES | OP_FREE_PAGES | OP_MEM_USED => { e::log(DENIED); u64::MAX }
+                | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_ALLOC_PAGES | OP_FREE_PAGES | OP_MEM_USED
+                | OP_SET_SC_QUOTA | OP_SC_QUOTA | OP_SC_USED | OP_ALLOC_SC | OP_FREE_SC => { e::log(DENIED); u64::MAX }
                 _ => u64::MAX,
             };
             let _ = e::reply(r);

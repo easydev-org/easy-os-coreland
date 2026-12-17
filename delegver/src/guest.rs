@@ -96,6 +96,26 @@ pub extern "C" fn _start() -> ! {
             avx_out = if outv[0] == 0xffff_ffff_ffff_ffff { 1 } else { 0 };
         }
         let _ = trap(0xE2, xcr0, avx_out, 0);
+        // #15: a fresh task must start with Linux-default FPU state: MXCSR=0x1f80
+        // (all SSE exception masks set) and x87 FCW=0x037f. Execute an SSE op on
+        // a denormal so a zeroed MXCSR would raise #XM instead of completing.
+        let mut mxcsr: u32 = 0;
+        let mut fcw: u16 = 0;
+        #[cfg(target_arch = "x86_64")]
+        {
+            core::arch::asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack));
+            core::arch::asm!("fnstcw [{}]", in(reg) &mut fcw, options(nostack));
+            let a: f32 = 1.0e-40; // denormal
+            let mut r: f32 = 0.0;
+            core::arch::asm!(
+                "movss xmm0, [{a}]",
+                "mulss xmm0, xmm0",
+                "movss [{r}], xmm0",
+                a = in(reg) &a, r = in(reg) &mut r,
+                out("xmm0") _, options(nostack),
+            );
+        }
+        let _ = trap(0xE3, mxcsr as u64, fcw as u64, 0);
         let r1 = trap(0x11, 0x101, 0, 0);
         let r2 = trap(0x12, 0x202, 0, 0);
         let r3 = trap(0x13, 0x303, 0, 0);

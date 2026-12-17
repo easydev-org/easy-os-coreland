@@ -26,6 +26,11 @@ const OP_MEM_QUOTA: u64 = 1021;
 const OP_ALLOC_PAGES: u64 = 1022;
 const OP_FREE_PAGES: u64 = 1023;
 const OP_MEM_USED: u64 = 1024;
+const OP_SET_SC_QUOTA: u64 = 1025;
+const OP_SC_QUOTA: u64 = 1026;
+const OP_SC_USED: u64 = 1027;
+const OP_ALLOC_SC: u64 = 1028;
+const OP_FREE_SC: u64 = 1029;
 const NS_REGISTER: u64 = 0x7301;
 const NS_RESOLVE: u64 = 0x7302;
 const NS_OK: u64 = 1;
@@ -265,12 +270,38 @@ fn main() -> ! {
         None => false,
     };
     e::log(0x63B9 | ((ns_ok as u64) << 16));
+    // Per-zone SC quota: set 100 ticks/period; alloc 60 -> ok, alloc 60 -> refused,
+    // used == 60, free 60, alloc 100 -> ok, lift quota.
+    let sc_ok = match adm_ep {
+        Some(a) => {
+            let _ = call(a, rep, OP_SET_SC_QUOTA, 100);
+            let q = call(a, rep, OP_SC_QUOTA, 0);
+            let s1 = call(a, rep, OP_ALLOC_SC, 60);
+            let s2 = call(a, rep, OP_ALLOC_SC, 60); // refused
+            let used = call(a, rep, OP_SC_USED, 0);
+            let _ = call(a, rep, OP_FREE_SC, 60);
+            let s3 = call(a, rep, OP_ALLOC_SC, 100);
+            let _ = call(a, rep, OP_FREE_SC, 100);
+            let _ = call(a, rep, OP_SET_SC_QUOTA, 0);
+            q == 100 && s1 == 1 && s2 == u64::MAX && used == 60 && s3 == 1
+        }
+        None => false,
+    };
+    e::log(0x63BB | ((sc_ok as u64) << 16));
+    // Zone argv/env startup channel: this service was spawned by the zone manager
+    // with a startup page; argv[0] must be "zone-svc" and env ZONE=1.
+    let mut ab = [0u8; 32];
+    let an = e::startup_argv(0, &mut ab);
+    let mut eb = [0u8; 32];
+    let en = e::startup_env(0, &mut eb);
+    let argv_ok = an == 8 && &ab[..8] == b"zone-svc" && en == 6 && &eb[..6] == b"ZONE=1";
+    e::log(0x63BC | ((argv_ok as u64) << 16));
     // The subzone manager starts its own service asynchronously; wait until it
     // logs its CFG_OK marker (0x6394) so the test observes a live subzone.
     let mut wt = 0u64;
     while !e::task_alive(sub as usize) && wt < 50 { e::sleep(10); wt += 1; }
     e::sleep(100);
-    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && res_ok && sub != u64::MAX && upd_ok {
+    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && res_ok && sc_ok && argv_ok && sub != u64::MAX && upd_ok {
         e::log(0x63B0); // ZONE_DYN_OK
         e::exit(0)
     } else {

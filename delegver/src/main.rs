@@ -58,6 +58,8 @@ fn main() -> ! {
     let mut callee = [0u64; 3];
     let mut xgetbv_val = 0u64;
     let mut avx_val = 0u64;
+    let mut mxcsr_val = 0u64;
+    let mut fcw_val = 0u64;
     loop {
         let _ = e::wait_notify(notif);
         // Read the arch trap frame straight out of the shared page.
@@ -87,6 +89,12 @@ fn main() -> ! {
         if nr == 0xE2 {
             xgetbv_val = rd(reg::A0);
             avx_val = rd(reg::A1);
+            let _ = e::resume_task(g);
+            continue;
+        }
+        if nr == 0xE3 {
+            mxcsr_val = rd(reg::A0);
+            fcw_val = rd(reg::A1);
             let _ = e::resume_task(g);
             continue;
         }
@@ -152,6 +160,10 @@ fn main() -> ! {
     let avx_ok = xgetbv_val == 7 && avx_val == 1;
     #[cfg(not(target_arch = "x86_64"))]
     let avx_ok = true;
+    #[cfg(target_arch = "x86_64")]
+    let fpu_ok = mxcsr_val == 0x1f80 && fcw_val == 0x037f;
+    #[cfg(not(target_arch = "x86_64"))]
+    let fpu_ok = true;
     // #14 part 2: a second guest with a shared trap frame that executes UD2 must
     // be parked ST_FAULTED and deliver TF_EVENT_FAULT to the handler; the handler
     // then kills it (no kernel halt / no infinite spin).
@@ -178,9 +190,12 @@ fn main() -> ! {
     }
     let _ = e::task_kill(u);
     let deleg_ok = calls == 3 && observed[0] == 0x1000 && observed[1] == 0x2000 && observed[2] == 0x3000
-        && callee_ok && regs_ok && tls_ok && avx_ok && fault_ok;
+        && callee_ok && regs_ok && tls_ok && avx_ok && fpu_ok && fault_ok;
     e::log(0x64C9 | ((xgetbv_val & 0xffff) << 16));
     e::log(0x64CA | ((avx_ok as u64) << 16));
+    e::log(0x64CC | ((mxcsr_val & 0xffff) << 16));
+    e::log(0x64CD | ((fcw_val & 0xffff) << 16));
+    e::log(0x64CE | ((fpu_ok as u64) << 16));
 
     e::log(0x64B0 | ((calls & 0xffff) << 16));
     e::log(0x64B1 | ((observed[0] & 0xffff) << 16));
