@@ -1,0 +1,75 @@
+# Zones (easy-os-userland#3)
+
+A **zone** is an isolation boundary in ring 3. It is not a kernel object: the
+kernel only provides capability tables, per-task address spaces and task
+ownership checks. A zone is the combination of:
+
+1. **Capability isolation** — caps are minted and granted only inside a zone.
+   There is no global pid/namespace: an object is reachable only through a cap
+   held by the task.
+2. **An independent address space** — every task has its own page tables.
+3. **An independent supervisor subtree** — a zone's services are children of its
+   zone manager. Killing the manager kills the whole subtree (kernel
+   `kill_task` recursive teardown), so a zone can be reclaimed atomically.
+
+## Manifest (wire v2/v3)
+
+- Each service record has a `zone` name (v2). Empty = root zone. Identity is
+  `(zone, name)`, so two zones may declare services with the same name.
+- v3 adds a top-level `zones` section: `{name, cfg_path, manager}`. `cfg_path`
+  is the VFS path of the zone's private manifest fragment; `manager` is the
+  logical name of the service that owns the zone.
+- The zone manager service declares `ifaces=zone-cfg-region` in the global
+  manifest. `init` loads the fragment from the VFS, copies it into a private
+  `SharedRegion` (capability named `zone-cfg`, header `[u64 zone_name_len]
+  [zone pad8][u64 frag_len][fragment]`) and grants it **only** to that manager.
+
+## Named sessions
+
+- A provider registers `(zone, provides-name)`.
+- A consumer's `wants=name` resolves only to a provider in the **same** zone.
+- A cross-zone edge is explicit: `wants=zone::name` resolves to the provider of
+  `name` in `zone`. `init` wires the edge only because the manifest declared it.
+
+## Zone manager (`zonemgr_rs`)
+
+The manager reads its fragment, spawns/reconciles the zone's services and
+supervises them (fault delegation). It exposes two endpoints:
+
+| endpoint | ops | granted to |
+|---|---|---|
+| `zone-ctl` | `OP_SPAWN(1010)` `OP_KILL(1011)` `OP_STATUS(1012)` `OP_DECLARE(1013)` | every service in the zone |
+| `zone-admin-ctl` | `OP_RECONCILE(1001)` `OP_SUBZONE(1014)` `OP_SET_QUOTA(1015)` `OP_QUOTA(1016)` `OP_UPDATE_FRAG(1017)` | only services whose fragment declares `ifaces=subzone-admin` |
+
+Privileged ops on the plain endpoint are denied (`0x6396`) and return
+`u64::MAX`.
+
+- **Dynamic instances**: `OP_SPAWN` starts a service not declared in the
+  fragment. A per-zone quota (`OP_SET_QUOTA`, 0 = unlimited, max `MAX_DYN`)
+  limits how many dynamic instances may be alive; declared services are always
+  allowed (the fragment is their authorization).
+- **Subzones**: `OP_SUBZONE` spawns a child zone-manager with its own private
+  fragment region (from `/etc/zone-sub.manifest`) and the manager's `fs-open`
+  cap only. It cannot reach the parent zone's services.
+- **Hot fragment update**: `OP_UPDATE_FRAG` takes a SharedPage cap
+  `[u64 len][fragment]`, replaces the active fragment and converges immediately
+  (removed services killed, added services spawned, named sessions re-routed).
+
+## Dynamic zones (init)
+
+A service in the root zone declaring `ifaces=zone-admin` holds a SEND cap to
+init's control endpoint and may send:
+
+- `CREATE_ZONE(1004)` with a SharedPage cap `[u64 name_len][name pad8]
+  [u64 frag_len][fragment]` — init spawns `/bin/zonemgr` with that fragment and
+  returns the zone id.
+- `DESTROY_ZONE(1005)` with the zone id in the high 32 bits — init kills the
+  manager; the kernel subtree-kill reclaims the whole zone.
+
+## Tests
+
+- `zone_regress.sh` — in-zone routing, isolation (blocked cross-zone want),
+  explicit `zone::name` edge.
+- `zone_sub_regress.sh` — per-zone manager, private fragment region, dynamic
+  spawn/kill, admin-only subzone, quota, hot fragment update.
+- `zone_dyn_regress.sh` — dynamic zone create/destroy via `zone-admin`.
