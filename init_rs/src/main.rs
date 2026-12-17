@@ -495,16 +495,23 @@ fn is_failed(name: &[u8]) -> bool {
 }
 
 /// Byte length of a manifest buffer at `base` (walks the records).
+/// MUST match `manifest::parse`'s wire layout (VERSION 1):
+///   header: [magic][version][n_services]
+///   per service: [name_len][name pad8][path_len][path pad8][need][flags]
+///     [n_ifaces] n_ifaces x [ [name_len][name pad8][arg] ]  (NAMED interfaces)
+///     provides: [count] count x [len][bytes pad8]
+///     wants:    [count] count x [len][bytes pad8]
+///     [elf_len][elf pad8]  (PATH_MARKER => path service, no elf bytes)
+/// The previous walker assumed the OLD layout ([n_ifaces] x u64 tags, no
+/// provides/wants), so on a v1 manifest it ran into the ELF/name bytes and
+/// produced a wild offset; init then faulted reading the generation snapshot
+/// (riscv net/simplefetch: tid=4 store fault in manifest_len_at).
 fn manifest_len_at(base: usize) -> usize {
     let p = base as *const u8;
     // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     let cnt = unsafe { r64m(p, 16) } as usize;
     let mut off = 24usize;
     for _ in 0..cnt {
-        // record layout (v0.1):
-        //   [name_len][name pad8][path_len][path pad8]
-        //   [need u32][flags u64][n_ifaces][n_ifaces x u64 iface]
-        //   [elf_len][elf pad8]   (elf_len == PATH_MARKER => no elf bytes)
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let nl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (nl + 7) & !7;
@@ -512,10 +519,25 @@ fn manifest_len_at(base: usize) -> usize {
         let pl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (pl + 7) & !7;
         off += 16; // need + flags
-        // v0.1: explicit interface list between flags and elf_len.
+        // Named interface list: each entry is [name_len][name pad8][arg u64].
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let nif = unsafe { r64m(p, off) } as usize; off += 8;
-        off += nif * 8;
+        for _ in 0..nif {
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
+            let il = unsafe { r64m(p, off) } as usize; off += 8;
+            off += (il + 7) & !7;
+            off += 8; // arg word
+        }
+        // provides / wants name lists.
+        for _ in 0..2 {
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
+            let n = unsafe { r64m(p, off) } as usize; off += 8;
+            for _ in 0..n {
+                // SAFETY: single-threaded no_std static or kernel-mapped memory access.
+                let l = unsafe { r64m(p, off) } as usize; off += 8;
+                off += (l + 7) & !7;
+            }
+        }
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let el = unsafe { r64m(p, off) }; off += 8;
         if el != u64::MAX { off += ((el as usize) + 7) & !7; }

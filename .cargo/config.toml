@@ -1,5 +1,15 @@
+# Per-target rustflags. The image base MUST be a canonical user VA for the target
+# architecture:
+#   * x86_64 / aarch64: 0x80_0000_0000 (high user half / 48-bit VA).
+#   * riscv64: Sv39 has a 39-bit VA (user window below 0x40_0000_0000); the old
+#     shared 0x80_0000_0000 was non-canonical, so cargo-built riscv services
+#     (gpu/input/compositor/netstack/simplefetch) faulted at their entry point
+#     (desktop/net/simplefetch). Use 0x20_0000_0000, matching the kernel USER_BASE
+#     and the rustc-built riscv test binaries.
 [build]
 target = "x86_64-unknown-none"
+
+[target.x86_64-unknown-none]
 rustflags = [
   "-C","panic=abort",
   "-C","relocation-model=pic",
@@ -9,5 +19,31 @@ rustflags = [
   "-C","link-arg=-static",
   "-C","link-arg=-no-pie",
   "-C","link-arg=--image-base=0x8000000000",
+  "-C","link-arg=--build-id=none",
+]
+
+[target.aarch64-unknown-none]
+rustflags = [
+  "-C","panic=abort",
+  "-C","relocation-model=pic",
+  "-C","opt-level=2",
+  "-C","debuginfo=0",
+  "-C","link-arg=-nostdlib",
+  "-C","link-arg=-static",
+  "-C","link-arg=-no-pie",
+  "-C","link-arg=--image-base=0x8000000000",
+  "-C","link-arg=--build-id=none",
+]
+
+[target.riscv64gc-unknown-none-elf]
+rustflags = [
+  "-C","panic=abort",
+  "-C","relocation-model=pic",
+  "-C","opt-level=2",
+  "-C","debuginfo=0",
+  "-C","link-arg=-nostdlib",
+  "-C","link-arg=-static",
+  "-C","link-arg=-no-pie",
+  "-C","link-arg=--image-base=0x2000000000",
   "-C","link-arg=--build-id=none",
 ]
