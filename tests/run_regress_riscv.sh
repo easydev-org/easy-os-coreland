@@ -49,10 +49,8 @@ run_test() { # name crate gitkeep... mainsrc marker [child srcpath:elfname]...
   dtc -I dts -O dtb "$W/t.dts" -o "$W/t.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
   pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
-  timeout 25 qemu-system-riscv64 -machine virt -bios none -m 512M -nographic -no-reboot -nic none \
-    -device loader,file="$W/t.dtb",addr=0x87000000,force-raw=on \
-    -device loader,file="$cd/root",addr=0x84000000,force-raw=on \
-    -kernel "$KERNEL" > "$log" 2>&1 || true
+  bash "$HERE/_qemu_run_arch.sh" qemu-system-riscv64 "$log" 25 "$marker" -- \
+    -machine virt -bios none -m 512M -nographic -no-reboot -nic none     -device loader,file="$W/t.dtb",addr=0x87000000,force-raw=on     -device loader,file="$cd/root",addr=0x84000000,force-raw=on     -kernel "$KERNEL"
   if [ "$name" = "route" ]; then
     if grep -qaE "rdi=61191\b" "$log" && grep -qaE "rdi=29044\b" "$log" && ! grep -qaE "rdi=29087\b" "$log"; then
       echo "$name :: PASS"
@@ -215,12 +213,8 @@ PY
   dtc -I dts -O dtb "$W/mnx.dts" -o "$W/mnx.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
   pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
-  timeout 45 qemu-system-riscv64 -machine virt -bios none -m 512M -nographic -no-reboot -nic none \
-    -global virtio-mmio.force-legacy=false \
-    -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
-    -device loader,file="$W/mnx.dtb",addr=0x87000000,force-raw=on \
-    -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on \
-    -kernel "$KERNEL" > "$log" 2>&1 || true
+  bash "$HERE/_qemu_run_arch.sh" qemu-system-riscv64 "$log" 45 "$marker" -- \
+    -machine virt -bios none -m 512M -nographic -no-reboot -nic none     -global virtio-mmio.force-legacy=false     -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0     -device loader,file="$W/mnx.dtb",addr=0x87000000,force-raw=on     -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on     -kernel "$KERNEL"
   if grep -qaE "$marker" "$log"; then echo "$name :: PASS"; else echo "$name :: FAIL (want $marker)"; fail=1; fi
 }
 
@@ -270,12 +264,8 @@ run_route_test() {
   dtc -I dts -O dtb "$W/route.dts" -o "$W/route.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
   pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
-  timeout 150 qemu-system-riscv64 -machine virt -bios none -m 2048M -nographic -no-reboot -nic none \
-    -global virtio-mmio.force-legacy=false \
-    -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
-    -device loader,file="$W/route.dtb",addr=0x87000000,force-raw=on \
-    -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on \
-    -kernel "$KERNEL" > "$log" 2>&1 || true
+  bash "$HERE/_qemu_run_arch.sh" qemu-system-riscv64 "$log" 150 "$marker" -- \
+    -machine virt -bios none -m 2048M -nographic -no-reboot -nic none     -global virtio-mmio.force-legacy=false     -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0     -device loader,file="$W/route.dtb",addr=0x87000000,force-raw=on     -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on     -kernel "$KERNEL"
   if grep -qaE "$marker" "$log"; then echo "$name :: PASS"; else echo "$name :: FAIL (want $marker)"; fail=1; fi
 }
 
@@ -322,13 +312,8 @@ run_desktop_test() {
   dtc -I dts -O dtb "$W/desk.dts" -o "$W/desk.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
   pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
-  timeout 240 qemu-system-riscv64 -machine virt -bios none -m 2048M -nographic -no-reboot \
-    -global virtio-mmio.force-legacy=false \
-    -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
-    -device virtio-gpu-device -device virtio-keyboard-device \
-    -device loader,file="$W/desk.dtb",addr=0x87000000,force-raw=on \
-    -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on \
-    -kernel "$KERNEL" > "$log" 2>&1 || true
+  bash "$HERE/_qemu_run_arch.sh" qemu-system-riscv64 "$log" 240 "rdi=(40961|106497|172033|237569|303105|368641|434177|499713)\b" -- \
+    -machine virt -bios none -m 2048M -nographic -no-reboot     -global virtio-mmio.force-legacy=false     -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0     -device virtio-gpu-device -device virtio-keyboard-device     -device loader,file="$W/desk.dtb",addr=0x87000000,force-raw=on     -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on     -kernel "$KERNEL"
   python3 - "$log" <<'PY'
 import re,sys
 d=open(sys.argv[1],"rb").read().decode("latin1")
@@ -399,13 +384,8 @@ PY
   local HP=$!
   local log="$cd/serial.log"; : > "$log"
   pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
-  timeout 60 qemu-system-riscv64 -machine virt -bios none -m 1024M -nographic -no-reboot \
-    -global virtio-mmio.force-legacy=false \
-    -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
-    -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
-    -device loader,file="$W/net.dtb",addr=0x87000000,force-raw=on \
-    -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on \
-    -kernel "$KERNEL" > "$log" 2>&1 || true
+  bash "$HERE/_qemu_run_arch.sh" qemu-system-riscv64 "$log" 60 "rdi=29183\b" -- \
+    -machine virt -bios none -m 1024M -nographic -no-reboot     -global virtio-mmio.force-legacy=false     -drive id=hd0,file="$cd/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0     -netdev user,id=n0 -device virtio-net-device,netdev=n0     -device loader,file="$W/net.dtb",addr=0x87000000,force-raw=on     -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on     -kernel "$KERNEL"
   kill -9 $HP 2>/dev/null; wait $HP 2>/dev/null
   if grep -qaE "rdi=29183\b" "$log" && grep -qa "match=True" "$cd/host.log"; then
     echo "$name :: PASS"
@@ -511,13 +491,8 @@ PY
   dtc -I dts -O dtb "$W/fetch.dts" -o "$W/fetch.dtb" 2>/dev/null
   local log="$cd/serial.log"; : > "$log"
   pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
-  timeout 150 qemu-system-riscv64 -machine virt -bios none -m 1024M -nographic -no-reboot \
-    -global virtio-mmio.force-legacy=false \
-    -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0 \
-    -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
-    -device loader,file="$W/fetch.dtb",addr=0x87000000,force-raw=on \
-    -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on \
-    -kernel "$KERNEL" > "$log" 2>&1 || true
+  bash "$HERE/_qemu_run_arch.sh" qemu-system-riscv64 "$log" 150 "rdi=29183\b" -- \
+    -machine virt -bios none -m 1024M -nographic -no-reboot     -global virtio-mmio.force-legacy=false     -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0     -netdev user,id=n0 -device virtio-net-device,netdev=n0     -device loader,file="$W/fetch.dtb",addr=0x87000000,force-raw=on     -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on     -kernel "$KERNEL"
   # Verify /download.html off the disk is the real example.org page.
   python3 - "$cd/disk.img" <<'PY'
 import sys, struct

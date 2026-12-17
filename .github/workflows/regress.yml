@@ -321,7 +321,10 @@ jobs:
 
   aarch64-system:
     name: regress-aarch64-vm
-    runs-on: ubuntu-26.04
+    # Native ARM64 runner: QEMU still uses TCG (no KVM on GitHub-hosted runners),
+    # but same-arch TCG avoids cross-architecture translation and is noticeably
+    # faster than emulating aarch64 from an x86_64 host.
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     steps:
       - name: Checkout servers (tests + this repo)
