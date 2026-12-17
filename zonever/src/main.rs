@@ -20,6 +20,7 @@ const OP_SET_QUOTA: u64 = 1015;
 const OP_QUOTA: u64 = 1016;
 const OP_UPDATE_FRAG: u64 = 1017;
 const OP_ROLLBACK_FRAG: u64 = 1018;
+const OP_GEN: u64 = 1019;
 
 fn put_u64(buf: &mut [u8], off: usize, v: u64) -> usize {
     let b = v.to_le_bytes();
@@ -33,12 +34,12 @@ fn put_bytes(buf: &mut [u8], off: usize, s: &[u8]) -> usize {
 }
 
 /// Build a v3 zone fragment: zonever (keeps itself, declares subzone-admin) +
-/// two new sleepy services. Used for the hot fragment-update check.
-fn build_updated_fragment(buf: &mut [u8]) -> usize {
+/// `nsleepy` sleepy services. Used for the hot fragment-update/rollback checks.
+fn build_updated_fragment(buf: &mut [u8], nsleepy: usize) -> usize {
     let mut o = 0usize;
     o = put_u64(buf, o, 0x4541_5359_4d46_5354); // MAGIC
     o = put_u64(buf, o, 3); // version
-    o = put_u64(buf, o, 3); // 3 services
+    o = put_u64(buf, o, (1 + nsleepy) as u64); // services
     // service 1: ver (zonever), ifaces=[subzone-admin], wants echo2
     o = put_u64(buf, o, 3); o = put_bytes(buf, o, b"ver");
     o = put_u64(buf, o, 0); // zone
@@ -55,7 +56,9 @@ fn build_updated_fragment(buf: &mut [u8]) -> usize {
     o = put_u64(buf, o, 5); o = put_bytes(buf, o, b"echo2");
     o = put_u64(buf, o, u64::MAX); // PATH_MARKER
     // service 2/3: sleepy1, sleepy2 -> /bin/sleepy, persistent
-    for nm in [&b"sleepy1"[..], &b"sleepy2"[..]] {
+    let names: [&[u8]; 2] = [b"sleepy1", b"sleepy2"];
+    for nm in &names[..nsleepy] {
+        let nm: &[u8] = nm;
         o = put_u64(buf, o, nm.len() as u64); o = put_bytes(buf, o, nm);
         o = put_u64(buf, o, 0); // zone
         let p = b"/bin/sleepy";
@@ -131,43 +134,56 @@ fn main() -> ! {
         None => u64::MAX,
     };
     e::log(0x63B1 | ((sub & 0xffff) << 16));
-    // Hot fragment update: send a new fragment via a SharedPage to the admin
-    // endpoint (OP_UPDATE_FRAG). The manager replaces its active fragment and
-    // converges: srva (removed) is killed, sleepy1+sleepy2 (added) are spawned.
-    // Expected alive count goes from n0 to n0 + 1.
+    // Hot fragment update + multi-generation rollback:
+    //   gen1 = boot fragment (n0 alive)
+    //   update -> gen2 (ver + sleepy1 + sleepy2): n0+1
+    //   update -> gen3 (ver + sleepy1):          n0
+    //   rollback -> gen2:                        n0+1
+    //   rollback -> gen1:                        n0
+    //   update -> gen2 again:                    n0+1 (final state)
     let mut upd_ok = false;
     if let Some(a) = adm_ep {
-        if let Some(pg) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
-            if let Some(va) = e::map_shared(pg) {
-                let dst = unsafe { e::slice_at_mut(va, 4096) };
-                let hdr = put_u64(dst, 0, 0);
-                let flen = build_updated_fragment(&mut dst[hdr..]);
-                let _ = put_u64(dst, 0, flen as u64);
-                e::send_cap(a, OP_UPDATE_FRAG, pg);
-                e::sleep(150);
-                let n3 = call(ctl, rep, OP_STATUS, 0);
-                e::log(0x63B4 | ((n3 & 0xffff) << 16));
-                // Rollback: restore the previous fragment -> back to n0.
-                let _ = call(a, rep, OP_ROLLBACK_FRAG, 0);
-                e::sleep(150);
-                let n4 = call(ctl, rep, OP_STATUS, 0);
-                e::log(0x63B6 | ((n4 & 0xffff) << 16));
-                // Re-apply the updated fragment so the final state stays n0+1.
-                if let Some(pg2) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
-                    if let Some(va2) = e::map_shared(pg2) {
-                        let dst2 = unsafe { e::slice_at_mut(va2, 4096) };
-                        let hdr2 = put_u64(dst2, 0, 0);
-                        let flen2 = build_updated_fragment(&mut dst2[hdr2..]);
-                        let _ = put_u64(dst2, 0, flen2 as u64);
-                        e::send_cap(a, OP_UPDATE_FRAG, pg2);
-                        e::sleep(150);
+        let send_frag = |nsleepy: usize| -> bool {
+            match e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                Some(pg) => match e::map_shared(pg) {
+                    Some(va) => {
+                        let dst = unsafe { e::slice_at_mut(va, 4096) };
+                        let hdr = put_u64(dst, 0, 0);
+                        let flen = build_updated_fragment(&mut dst[hdr..], nsleepy);
+                        let _ = put_u64(dst, 0, flen as u64);
+                        e::send_cap(a, OP_UPDATE_FRAG, pg);
+                        true
                     }
-                }
-                let n5 = call(ctl, rep, OP_STATUS, 0);
-                e::log(0x63B7 | ((n5 & 0xffff) << 16));
-                upd_ok = n3 == n0 + 1 && n4 == n0 && n5 == n0 + 1;
+                    None => false,
+                },
+                None => false,
             }
-        }
+        };
+        let _ = send_frag(2); // gen2
+        e::sleep(150);
+        let n3 = call(ctl, rep, OP_STATUS, 0);
+        let g3 = call(a, rep, OP_GEN, 0);
+        e::log(0x63B4 | ((n3 & 0xffff) << 16));
+        let _ = send_frag(1); // gen3
+        e::sleep(150);
+        let n4 = call(ctl, rep, OP_STATUS, 0);
+        let g4 = call(a, rep, OP_GEN, 0);
+        e::log(0x63B6 | ((n4 & 0xffff) << 16));
+        let _ = call(a, rep, OP_ROLLBACK_FRAG, 0); // -> gen2
+        e::sleep(150);
+        let n5 = call(ctl, rep, OP_STATUS, 0);
+        let _ = call(a, rep, OP_ROLLBACK_FRAG, 0); // -> gen1
+        e::sleep(150);
+        let n6 = call(ctl, rep, OP_STATUS, 0);
+        let g6 = call(a, rep, OP_GEN, 0);
+        // A third rollback must fail (no older generation).
+        let r3 = call(a, rep, OP_ROLLBACK_FRAG, 0);
+        e::log(0x63B7 | ((n5 & 0xffff) << 16) | (((n6 & 0xffff) as u64) << 32));
+        let _ = send_frag(2); // back to gen2 (n0+1) for the final state
+        e::sleep(150);
+        let n7 = call(ctl, rep, OP_STATUS, 0);
+        upd_ok = n3 == n0 + 1 && g3 == 2 && n4 == n0 && g4 == 3
+            && n5 == n0 + 1 && n6 == n0 && g6 == 1 && r3 == u64::MAX && n7 == n0 + 1;
     }
     e::log(0x63B5 | ((upd_ok as u64) << 16));
     // The subzone manager starts its own service asynchronously; wait until it
