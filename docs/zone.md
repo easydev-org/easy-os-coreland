@@ -79,6 +79,26 @@ init's control endpoint and may send:
 - `DESTROY_ZONE(1005)` with the zone id in the high 32 bits — init kills the
   manager; the kernel subtree-kill reclaims the whole zone.
 
+- **Per-zone scheduling-context (SC) quota**: the manager also brokers CPU time.
+  `OP_SET_SC_QUOTA`/`OP_SC_QUOTA`/`OP_SC_USED`/`OP_ALLOC_SC`/`OP_FREE_SC`
+  (admin only, 1025..1029) cap the total budget (ticks per 100-tick period)
+  shared by the zone; `apply_sc_quota` binds each spawned service to a bounded
+  budget via `set_sched_context(tid, budget, period)`. Over-quota allocation is
+  refused (`0x639D`, marker `0x63BB`).
+- **Zone argv/env startup channel**: when the manager spawns a declared service
+  it also maps a startup page (`build_startup_page`), so the child sees
+  `argv[0]="zone-svc"`, `argv[1]=<manifest name>` and `ZONE=1` through the
+  normal `startup_argv`/`startup_env` API (marker `0x63BC`).
+
+## Portable regression suite
+
+The full zone suite runs on all three architectures and is exercised by CI:
+`zone_regress_arch.sh` (sourced by `run_regress_aarch64.sh` and
+`run_regress_riscv.sh`) boots the real init + per-zone manager + dynamic
+`zoneadm` under QEMU/TCG. `zoneadm` waits 3000 ticks before `DESTROY_ZONE` so
+the TCG-based ARM/RISC-V runs have time to complete the zonever checks (x86 KVM
+completes much faster).
+
 ## Tests
 
 - `zone_regress.sh` — in-zone routing, isolation (blocked cross-zone want),

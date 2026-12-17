@@ -969,4 +969,11 @@ if [ "$fail" -ne 0 ]; then
   pkill -9 qemu-system 2>/dev/null; sleep 1
   run_fetch_test
 fi
+# Arch-portable zone suite (zone isolation + per-zone manager + dynamic zones).
+# Sourced after the fetch retry so a fetch flake cannot reset a zone failure.
+ARCH=aarch64
+. "$HERE/zone_regress_arch.sh"
+run_zone_regress_arch
+run_zone_sub_arch
+run_zone_dyn_arch
 [ "$fail" -eq 0 ] && echo "AARCH64_REGRESS_PASS" || { echo "AARCH64_REGRESS_FAIL"; exit 1; }
