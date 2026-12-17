@@ -42,6 +42,36 @@ static mut STARTED: [bool; MAX_SVC] = [false; MAX_SVC];
 
 static mut DYN_TIDS: [usize; MAX_DYN] = [0; MAX_DYN];
 static mut DYN_DECLARED: [bool; MAX_DYN] = [false; MAX_DYN];
+static mut DYN_PATH: [u64; MAX_DYN] = [0; MAX_DYN];
+
+// Named-session endpoint registry: one endpoint per provides-name, minted once and
+// reused across restarts (so re-routing a restarted service does not leak).
+const REGMAX: usize = 16;
+static mut REG_NAME: [[u8; 32]; REGMAX] = [[0u8; 32]; REGMAX];
+static mut REG_LEN: [usize; REGMAX] = [0; REGMAX];
+static mut REG_EP: [usize; REGMAX] = [usize::MAX; REGMAX];
+static mut REG_N: usize = 0;
+
+fn reg_find(name: &[u8]) -> Option<usize> {
+    for i in 0..unsafe { REG_N } {
+        let l = unsafe { REG_LEN[i] };
+        if l == name.len() && unsafe { &REG_NAME[i][..l] } == name { return Some(i); }
+    }
+    None
+}
+
+// Tids already routed (boot + reconcile); new tids get routed exactly once.
+const ROUTED_MAX: usize = 32;
+static mut ROUTED_TIDS: [usize; ROUTED_MAX] = [0; ROUTED_MAX];
+static mut ROUTED_N: usize = 0;
+fn routed_seen(t: usize) -> bool {
+    for i in 0..unsafe { ROUTED_N } { if unsafe { ROUTED_TIDS[i] } == t { return true; } }
+    false
+}
+fn routed_add(t: usize) {
+    let n = unsafe { ROUTED_N };
+    if n < ROUTED_MAX { unsafe { ROUTED_TIDS[n] = t; ROUTED_N = n + 1; } }
+}
 
 static mut FS_OPEN: u64 = 0;
 static mut FS_SESS: Option<e::FsSession> = None;
@@ -68,39 +98,41 @@ fn find_tid(name: &[u8], n: usize) -> Option<usize> {
     None
 }
 
-/// Route named sessions inside this zone: providers get RECV, consumers SEND.
-/// "zone::name" is an explicit cross-zone edge: init grants the manager a cap
-/// named "name" (from the global manifest edge); we forward it to the consumer.
-fn route(buf: &[u8], n: usize) {
-    let mut reg_names = [[0u8; 32]; MAX_SVC];
-    let mut reg_lens = [0usize; MAX_SVC];
-    let mut reg_ep = [usize::MAX; MAX_SVC];
-    let mut nreg = 0usize;
+/// Route named sessions for ONE running service `idx`: providers get RECV on a
+/// registry endpoint (minted once per provides-name), consumers get SEND. A
+/// "zone::name" want is an explicit cross-zone edge: init granted the manager a
+/// cap named "name"; forward it to the consumer.
+fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
+    let t = tids[idx];
+    if t == 0 { return; }
+    let my_name = unsafe { &NAMES[idx][..NLENS[idx]] };
     let _ = manifest::parse(buf, |svc: manifest::Service| {
-        let Some(t) = find_tid(&svc.name, n) else { return };
+        if svc.name != my_name { return; }
         for k in 0..svc.provides.len() {
             let nm = match svc.provides.get(k) { Some(x) => x, None => continue };
-            if nreg >= MAX_SVC || nm.len() > 32 { continue; }
-            let ep = match e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
-                Some(s) => s, None => continue,
+            if nm.len() > 32 { continue; }
+            let ri = match reg_find(nm) {
+                Some(i) => i,
+                None => {
+                    let rn = unsafe { REG_N };
+                    if rn >= REGMAX { continue; }
+                    let ep = match e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
+                        Some(s) => s, None => continue,
+                    };
+                    unsafe {
+                        let l = nm.len(); REG_NAME[rn][..l].copy_from_slice(nm); REG_LEN[rn] = l;
+                        REG_EP[rn] = ep; REG_N = rn + 1;
+                    }
+                    rn
+                }
             };
+            let ep = unsafe { REG_EP[ri] };
             let _ = e::cap_copy_named(ep, t, e::CAP_RECV | e::CAP_GRANT, nm);
-            let mut name = [0u8; 32];
-            name[..nm.len()].copy_from_slice(nm);
-            reg_names[nreg] = name; reg_lens[nreg] = nm.len(); reg_ep[nreg] = ep; nreg += 1;
         }
-    });
-    let _ = manifest::parse(buf, |svc: manifest::Service| {
-        if svc.wants.is_empty() { return; }
-        let Some(t) = find_tid(&svc.name, n) else { return };
         for k in 0..svc.wants.len() {
             let want = match svc.wants.get(k) { Some(x) => x, None => continue };
-            let mut is_edge = false;
-            let mut i = 0usize;
-            while i + 1 < want.len() {
-                if want[i] == b':' && want[i + 1] == b':' { is_edge = true; break; }
-                i += 1;
-            }
+            let mut is_edge = false; let mut i = 0usize;
+            while i + 1 < want.len() { if want[i] == b':' && want[i + 1] == b':' { is_edge = true; break; } i += 1; }
             if is_edge {
                 let name = &want[i + 2..];
                 if let Some(slot) = e::cap_slot_named(0, name) {
@@ -108,16 +140,27 @@ fn route(buf: &[u8], n: usize) {
                 } else { e::log(0xEF2F | ((k as u64 & 0xffff) << 16)); }
                 continue;
             }
-            let mut found = None;
-            for r in 0..nreg {
-                if reg_lens[r] == want.len() && &reg_names[r][..reg_lens[r]] == want { found = Some(reg_ep[r]); break; }
-            }
-            match found {
-                Some(ep) => { let _ = e::cap_copy_named(ep, t, e::CAP_SEND, want); }
+            match reg_find(want) {
+                Some(ri) => { let ep = unsafe { REG_EP[ri] }; let _ = e::cap_copy_named(ep, t, e::CAP_SEND, want); }
                 None => { e::log(0xEF2F | ((k as u64 & 0xffff) << 16)); }
             }
         }
     });
+    let _ = n;
+}
+
+/// Route every service whose tid has not been routed yet (newly spawned or
+/// restarted). Idempotent across reconcile passes.
+fn route_new(buf: &[u8], tids: &[usize; MAX_SVC], n: usize) {
+    let mut i = 0usize;
+    while i < n {
+        let t = tids[i];
+        if t != 0 && !routed_seen(t) {
+            route_one(buf, tids, n, i);
+            routed_add(t);
+        }
+        i += 1;
+    }
 }
 
 /// Reconcile the zone's declared services against fragment `buf`.
@@ -191,8 +234,9 @@ fn reconcile(buf: &[u8]) -> usize {
             }
         }
     }
-    // 3) route named sessions, then start any not-yet-started declared service
-    route(buf, unsafe { NATIVE });
+    // 3) route named sessions for new/restarted services, then start any
+    // not-yet-started declared service.
+    route_new(buf, unsafe { &*core::ptr::addr_of!(TIDS) }, unsafe { NATIVE });
     let mut j = 0usize;
     while j < unsafe { NATIVE } {
         if unsafe { !STARTED[j] } {
@@ -219,7 +263,7 @@ fn dyn_spawn(path_id: u64) -> u64 {
     let _ = e::start_task(t);
     let mut slot = None;
     for i in 0..MAX_DYN { if unsafe { DYN_TIDS[i] } == 0 { slot = Some(i); break; } }
-    if let Some(i) = slot { unsafe { DYN_TIDS[i] = t; DYN_DECLARED[i] = false; } }
+    if let Some(i) = slot { unsafe { DYN_TIDS[i] = t; DYN_DECLARED[i] = false; DYN_PATH[i] = path_id; } }
     t as u64
 }
 
@@ -231,7 +275,35 @@ fn dyn_kill(tid: u64) -> u64 {
             return 1;
         }
     }
+    // Also allow killing a declared service by tid (reconcile will respawn it).
+    for i in 0..unsafe { NATIVE } {
+        if unsafe { TIDS[i] } as u64 == tid {
+            let _ = e::task_kill(tid as usize);
+            return 1;
+        }
+    }
     0
+}
+
+/// Respawn declared dynamic instances that died (reconcile convergence).
+fn reconcile_dynamics() {
+    for i in 0..MAX_DYN {
+        let t = unsafe { DYN_TIDS[i] };
+        if t != 0 && unsafe { DYN_DECLARED[i] } && !e::task_alive(t) {
+            let pid = unsafe { DYN_PATH[i] };
+            let path: &[u8] = match pid { 1 => b"/bin/sleepy", _ => b"/bin/echocli2" };
+            if let Some(img) = load_from_fs(path) {
+                if let Some(nt) = e::spawn_suspended(img) {
+                    let _ = e::set_supervisor(nt, unsafe { NOTIF });
+                    if let Some(cs) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ctl") {
+                        let _ = e::cap_copy_named(cs, nt, e::CAP_SEND | e::CAP_GRANT, b"zone-ctl");
+                    }
+                    let _ = e::start_task(nt);
+                    unsafe { DYN_TIDS[i] = nt; }
+                }
+            }
+        }
+    }
 }
 
 fn alive_count() -> u64 {
@@ -282,7 +354,7 @@ fn main() -> ! {
             let op = w & 0xffff_ffff;
             let arg = w >> 32;
             let r = match op {
-                OP_RECONCILE => reconcile(frag) as u64,
+                OP_RECONCILE => { reconcile_dynamics(); reconcile(frag) as u64 }
                 OP_SPAWN => dyn_spawn(arg),
                 OP_KILL => dyn_kill(arg),
                 OP_STATUS => alive_count(),

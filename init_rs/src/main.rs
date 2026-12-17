@@ -363,6 +363,10 @@ fn main() -> ! {
     // Want side: for each `wants` name of service C, find the provider's endpoint and
     // grant C a SEND cap to it (in wants order) so C can call it.
     route_provides_wants(buf, &tids, &snames, &slens, &szones, &szlens, idx);
+    // Remember the boot-routed tids so reconcile only routes NEW/restarted ones.
+    for s in 0..idx {
+        if s < ROUTED_MAX { unsafe { ROUTED_TIDS[s] = tids[s]; ROUTED_N = s + 1; } }
+    }
     e::log(0xEF07); // INIT_RS_ROUTED_NAME_SESSIONS
     // Now that every child is wired (A-class caps + named sessions), release them.
     for s in 0..idx { let _ = e::start_task(tids[s]); }
@@ -755,9 +759,32 @@ fn reconcile(
             }
         }
     }
+    // 3) Named-session routing for newly started/restarted services. A service
+    // whose tid is not yet in the routed table gets its provides/wants wired now
+    // (registry endpoints are reused, so existing peers keep their caps).
+    {
+        let mut a = 0usize;
+        while a < nalive {
+            let t = rtid[a];
+            if t != 0 {
+                let mut seen = false;
+                let n = unsafe { ROUTED_N };
+                for r in 0..n { if unsafe { ROUTED_TIDS[r] } == t { seen = true; break; } }
+                if !seen {
+                    route_one_service(mbuf, rname, rlen, rzone, rzlen, rtid, nalive, a);
+                    if n < ROUTED_MAX { unsafe { ROUTED_TIDS[n] = t; ROUTED_N = n + 1; } }
+                }
+            }
+            a += 1;
+        }
+    }
     let _ = dpersist;
     nalive
 }
+
+const ROUTED_MAX: usize = 64;
+static mut ROUTED_TIDS: [usize; ROUTED_MAX] = [0; ROUTED_MAX];
+static mut ROUTED_N: usize = 0;
 
 
 
@@ -993,6 +1020,82 @@ fn split_zone_edge<'a>(own_zone: &'a [u8], want: &'a [u8]) -> (&'a [u8], &'a [u8
         i += 1;
     }
     (own_zone, want)
+}
+
+// ---- Persistent named-session registry (for reconcile re-routing) ----------
+// route_provides_wants() runs once at boot; when reconcile restarts a service or
+// hot-adds one, its named sessions must be wired again. We remember the endpoint
+// minted for each (zone, provides-name) and re-grant only for newly started
+// services, so repeated reconcile passes never leak endpoints or re-mint.
+const REGMAX: usize = 32;
+static mut REG_NAME: [[u8; 32]; REGMAX] = [[0u8; 32]; REGMAX];
+static mut REG_NLEN: [usize; REGMAX] = [0; REGMAX];
+static mut REG_ZONE: [[u8; 32]; REGMAX] = [[0u8; 32]; REGMAX];
+static mut REG_ZLEN: [usize; REGMAX] = [0; REGMAX];
+static mut REG_EP: [usize; REGMAX] = [usize::MAX; REGMAX];
+static mut REG_N: usize = 0;
+
+fn reg_find(zone: &[u8], name: &[u8]) -> Option<usize> {
+    let n = unsafe { REG_N };
+    for i in 0..n {
+        let (l, zl) = unsafe { (REG_NLEN[i], REG_ZLEN[i]) };
+        if l == name.len() && zl == zone.len()
+            && unsafe { &REG_NAME[i][..l] } == name && unsafe { &REG_ZONE[i][..zl] } == zone {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Wire named sessions for the service at running-set index `idx` (provides +
+/// wants), minting registry endpoints lazily. Safe to call on restart: existing
+/// registry entries are reused, so clients keep working.
+fn route_one_service(mbuf: &[u8], rname: &[[u8; 40]], rlen: &[usize],
+                     rzone: &[[u8; 40]], rzlen: &[usize], rtid: &[usize],
+                     nalive: usize, idx: usize) {
+    let t = rtid[idx];
+    if t == 0 { return; }
+    let svc_name = &rname[idx][..rlen[idx]];
+    let svc_zone = &rzone[idx][..rzlen[idx]];
+    let _ = parse(mbuf, |svc: Service| {
+        if svc.name != svc_name || svc.zone != svc_zone { return; }
+        // PROVIDES: mint once per (zone, name), then grant RECV to this provider.
+        for k in 0..svc.provides.len() {
+            let nm = match svc.provides.get(k) { Some(x) => x, None => continue };
+            if nm.len() > 32 { continue; }
+            let ri = match reg_find(svc_zone, nm) {
+                Some(i) => i,
+                None => {
+                    let n = unsafe { REG_N };
+                    if n >= REGMAX { continue; }
+                    let ep = match e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
+                        Some(s) => s, None => continue,
+                    };
+                    unsafe {
+                        let l = nm.len(); REG_NAME[n][..l].copy_from_slice(nm); REG_NLEN[n] = l;
+                        let zl = svc_zone.len().min(32); REG_ZONE[n][..zl].copy_from_slice(&svc_zone[..zl]); REG_ZLEN[n] = zl;
+                        REG_EP[n] = ep; REG_N = n + 1;
+                    }
+                    n
+                }
+            };
+            let ep = unsafe { REG_EP[ri] };
+            let _ = e::cap_copy_named(ep, t, e::CAP_RECV | e::CAP_GRANT, nm);
+        }
+        // WANTS: grant SEND for each wanted name (same zone) or "zone::name" edge.
+        for k in 0..svc.wants.len() {
+            let want = match svc.wants.get(k) { Some(x) => x, None => continue };
+            let mut is_edge = false; let mut i = 0usize;
+            while i + 1 < want.len() { if want[i] == b':' && want[i + 1] == b':' { is_edge = true; break; } i += 1; }
+            let (tz, nm) = if is_edge { (&want[..i], &want[i + 2..]) } else { (svc_zone, want) };
+            if let Some(ri) = reg_find(tz, nm) {
+                let ep = unsafe { REG_EP[ri] };
+                let _ = e::cap_copy_named(ep, t, e::CAP_SEND, nm);
+            } else {
+                e::log(0xEF2F | ((k as u64 & 0xffff) << 16));
+            }
+        }
+    });
 }
 
 /// Find a spawned service's tid by its (zone, name) identity (linear scan of the
