@@ -11,5 +11,13 @@ path = "src/srv.rs"
 name = "echocli"
 path = "src/cli.rs"
 
+[[bin]]
+name = "echocli2"
+path = "src/cli2.rs"
+
+[[bin]]
+name = "echosrv2"
+path = "src/srv2.rs"
+
 [dependencies]
 easyrt = { workspace = true }

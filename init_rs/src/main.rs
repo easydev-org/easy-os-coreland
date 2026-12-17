@@ -221,6 +221,8 @@ fn main() -> ! {
     let mut persist = [false; MAX_SVC];
     let mut snames = [[0u8; 32]; MAX_SVC]; // logical name per tid slot (for name routing)
     let mut slens = [0usize; MAX_SVC];
+    let mut szones = [[0u8; 32]; MAX_SVC]; // zone name per tid slot (empty = root)
+    let mut szlens = [0usize; MAX_SVC];
     let mut idx = 0usize;
 
     // Shared client<->compositor endpoint: create ONE and pass RECV to the
@@ -255,10 +257,13 @@ fn main() -> ! {
             Some(t) => {
                 tids[idx] = t;
                 persist[idx] = svc.persist;
-                // Record the logical name for later name-based routing.
+                // Record the logical name + zone for later name-based routing.
                 let nl = core::cmp::min(svc.name.len(), 32);
                 snames[idx][..nl].copy_from_slice(&svc.name[..nl]);
                 slens[idx] = nl;
+                let zl = core::cmp::min(svc.zone.len(), 32);
+                szones[idx][..zl].copy_from_slice(&svc.zone[..zl]);
+                szlens[idx] = zl;
                 let _ = e::set_supervisor(t, notif);
                 grant(svc, t);
                 idx += 1;
@@ -294,7 +299,7 @@ fn main() -> ! {
     // the endpoint as its "provided session" capability (RECV|GRANT).
     // Want side: for each `wants` name of service C, find the provider's endpoint and
     // grant C a SEND cap to it (in wants order) so C can call it.
-    route_provides_wants(buf, &tids, &snames, &slens, idx);
+    route_provides_wants(buf, &tids, &snames, &slens, &szones, &szlens, idx);
     e::log(0xEF07); // INIT_RS_ROUTED_NAME_SESSIONS
     // Now that every child is wired (A-class caps + named sessions), release them.
     for s in 0..idx { let _ = e::start_task(tids[s]); }
@@ -311,6 +316,8 @@ fn main() -> ! {
     const MAXS: usize = manifest::MAX_SERVICES;
     let mut rname = [[0u8; 40]; MAXS];
     let mut rlen = [0usize; MAXS];
+    let mut rzone = [[0u8; 40]; MAXS];
+    let mut rzlen = [0usize; MAXS];
     let mut rifaces = [[manifest::Iface { ty: 0, arg: 0 }; manifest::MAX_IFACES]; MAXS];
     let mut rifn = [0usize; MAXS];
     let mut rtid = [0usize; MAXS];
@@ -321,6 +328,9 @@ fn main() -> ! {
         let n = core::cmp::min(svc.name.len(), 40);
         for k in 0..n { rname[nalive][k] = svc.name[k]; }
         rlen[nalive] = n;
+        let zn = core::cmp::min(svc.zone.len(), 40);
+        for k in 0..zn { rzone[nalive][k] = svc.zone[k]; }
+        rzlen[nalive] = zn;
         let nn = core::cmp::min(svc.ifaces.len(), manifest::MAX_IFACES);
         for k in 0..nn { if let Some(it) = svc.ifaces.get(k) { rifaces[nalive][k] = it; } }
         rifn[nalive] = nn;
@@ -390,7 +400,7 @@ fn main() -> ! {
             match w[0] {
                 RECONCILE => {
                     if let Some(mb) = e::region_map(manifest_slot) {
-                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rzone, &mut rzlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                         e::log(0xEF04 | ((nalive as u64) << 16));
                     }
                 }
@@ -398,14 +408,14 @@ fn main() -> ! {
                     if let (Some(mb), Some(cp)) = (e::region_map(manifest_slot), ctl_page) {
                         let l = manifest_len_at(cp);
                         e::slice_at_mut(mb, l).copy_from_slice(&e::slice_at(cp, l));
-                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rzone, &mut rzlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                         e::log(0xEF05 | ((nalive as u64) << 16));
                     }
                 }
                 ROLLBACK => {
                     if let Some(mb) = e::region_map(manifest_slot) {
                         e::slice_at_mut(mb, gen1_len).copy_from_slice(&gen1[..gen1_len]);
-                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rzone, &mut rzlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                         e::log(0xEF06 | ((nalive as u64) << 16));
                     }
                 }
@@ -419,7 +429,7 @@ fn main() -> ! {
         loop {
             let before = nalive;
             if let Some(mb) = e::region_map(manifest_slot) {
-                nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rzone, &mut rzlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
             }
             if nalive == before { break; }
         }
@@ -508,6 +518,8 @@ fn is_failed(name: &[u8]) -> bool {
 /// (riscv net/simplefetch: tid=4 store fault in manifest_len_at).
 fn manifest_len_at(base: usize) -> usize {
     let p = base as *const u8;
+    // v1 has no zone field; v2 inserts [zone_len][zone pad8] after the name.
+    let ver = unsafe { r64m(p, 8) };
     // SAFETY: single-threaded no_std static or kernel-mapped memory access.
     let cnt = unsafe { r64m(p, 16) } as usize;
     let mut off = 24usize;
@@ -515,6 +527,11 @@ fn manifest_len_at(base: usize) -> usize {
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let nl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (nl + 7) & !7;
+        if ver >= 2 {
+            // SAFETY: single-threaded no_std static or kernel-mapped memory access.
+            let zl = unsafe { r64m(p, off) } as usize; off += 8;
+            off += (zl + 7) & !7;
+        }
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let pl = unsafe { r64m(p, off) } as usize; off += 8;
         off += (pl + 7) & !7;
@@ -559,6 +576,8 @@ fn reconcile(
     mbuf: &[u8],
     rname: &mut [[u8; 40]; manifest::MAX_SERVICES],
     rlen: &mut [usize; manifest::MAX_SERVICES],
+    rzone: &mut [[u8; 40]; manifest::MAX_SERVICES],
+    rzlen: &mut [usize; manifest::MAX_SERVICES],
     rifaces: &mut [[manifest::Iface; manifest::MAX_IFACES]; manifest::MAX_SERVICES],
     rifn: &mut [usize; manifest::MAX_SERVICES],
     rtid: &mut [usize; manifest::MAX_SERVICES],
@@ -566,9 +585,12 @@ fn reconcile(
     notif: usize,
 ) -> usize {
     use manifest::Service;
-    // Build the desired set.
+    // Build the desired set. Identity is (zone, name): two zones may declare a
+    // service with the same name and they are distinct instances.
     let mut dna = [[0u8; 40]; manifest::MAX_SERVICES];   // logical NAMEs (identity)
     let mut dlen = [0usize; manifest::MAX_SERVICES];
+    let mut dzone = [[0u8; 40]; manifest::MAX_SERVICES]; // zone names (identity)
+    let mut dzlen = [0usize; manifest::MAX_SERVICES];
     let mut dpath = [[0u8; 40]; manifest::MAX_SERVICES];  // fs PATHs (location)
     let mut dplen = [0usize; manifest::MAX_SERVICES];
     let mut difaces = [[manifest::Iface { ty: 0, arg: 0 }; manifest::MAX_IFACES]; manifest::MAX_SERVICES];
@@ -580,6 +602,9 @@ fn reconcile(
         let n = core::cmp::min(svc.name.len(), 40);
         for k in 0..n { dna[dnd][k] = svc.name[k]; }
         dlen[dnd] = n;
+        let zn = core::cmp::min(svc.zone.len(), 40);
+        for k in 0..zn { dzone[dnd][k] = svc.zone[k]; }
+        dzlen[dnd] = zn;
         // path (falls back to name)
         let p = if svc.path.is_empty() { svc.name } else { svc.path };
         let pl = core::cmp::min(p.len(), 40);
@@ -600,7 +625,8 @@ fn reconcile(
     while i < nalive {
         let mut keep = false;
         for d in 0..dnd {
-            if dlen[d] == rlen[i] && dna[d][..dlen[d]] == rname[i][..rlen[i]] {
+            if dlen[d] == rlen[i] && dna[d][..dlen[d]] == rname[i][..rlen[i]]
+                && dzlen[d] == rzlen[i] && dzone[d][..dzlen[d]] == rzone[i][..rzlen[i]] {
                 keep = true; break;
             }
         }
@@ -609,6 +635,7 @@ fn reconcile(
             // compact
             let last = nalive - 1;
             rname[i] = rname[last]; rlen[i] = rlen[last];
+            rzone[i] = rzone[last]; rzlen[i] = rzlen[last];
             rifaces[i] = rifaces[last]; rifn[i] = rifn[last]; rtid[i] = rtid[last];
             nalive -= 1;
             continue; // re-check index i (now old last)
@@ -620,7 +647,9 @@ fn reconcile(
     for d in 0..dnd {
         let mut running = false;
         for a in 0..nalive {
-            if rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]] && rtid[a] != 0 {
+            if rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]]
+                && rzlen[a] == dzlen[d] && rzone[a][..rzlen[a]] == dzone[d][..dzlen[d]]
+                && rtid[a] != 0 {
                 running = true; break;
             }
         }
@@ -647,13 +676,16 @@ fn reconcile(
                 // of appending a duplicate; otherwise append.
                 let mut slot = None;
                 for a in 0..nalive {
-                    if rtid[a] == 0 && rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]] {
+                    if rtid[a] == 0 && rlen[a] == dlen[d] && rname[a][..rlen[a]] == dna[d][..dlen[d]]
+                        && rzlen[a] == dzlen[d] && rzone[a][..rzlen[a]] == dzone[d][..dzlen[d]] {
                         slot = Some(a); break;
                     }
                 }
                 let s = match slot { Some(a) => a, None => { let a = nalive; nalive += 1; a } };
                 rname[s] = dna[d];
                 rlen[s] = dlen[d];
+                rzone[s] = dzone[d];
+                rzlen[s] = dzlen[d];
                 rifaces[s] = difaces[d];
                 rifn[s] = difn[d];
                 rtid[s] = t;
@@ -829,14 +861,22 @@ const EMPTY_NS: NamedSess = NamedSess { name: [0u8; 32], len: 0, ep: usize::MAX 
 
 /// Pass 1b: mint and route NAMED service sessions (v0.1 `provides`/`wants`).
 /// init does NOT understand the protocol; it only connects endpoints BY NAME.
-fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32]; MAX_SVC], slens: &[usize; MAX_SVC], idx: usize) {
+fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32]; MAX_SVC], slens: &[usize; MAX_SVC], szones: &[[u8; 32]; MAX_SVC], szlens: &[usize; MAX_SVC], idx: usize) {
+    // Zone-aware named sessions (easy-os-userland#3):
+    //   - A provider registers (zone, name).
+    //   - A consumer's want "name" resolves ONLY to a provider in the SAME zone
+    //     (default: zones share nothing across the boundary).
+    //   - A cross-zone edge is explicit: want "zone::name" resolves to the provider
+    //     of "name" in "zone" (the manifest declares the edge, init wires it).
     let mut reg = [EMPTY_NS; manifest::MAX_SERVICES];
     let mut nreg = 0usize;
+    let mut rzone = [[0u8; 32]; manifest::MAX_SERVICES];
+    let mut rzlen = [0usize; manifest::MAX_SERVICES];
 
     // (a) PROVIDES: for each provider, mint one endpoint pair per provided name.
     // The provider gets the RECV side (it serves); init keeps the cap to forward.
     let _ = manifest::parse(buf, |svc: manifest::Service| {
-        let t = match find_tid_by_name(&svc.name, tids, snames, slens, idx) { Some(t) => t, None => return };
+        let t = match find_tid_by_name_zone(&svc.zone, &svc.name, tids, snames, slens, szones, szlens, idx) { Some(t) => t, None => return };
         for k in 0..svc.provides.len() {
             let nm = match svc.provides.get(k) { Some(x) => x, None => continue };
             if nreg >= reg.len() || nm.len() > 32 { continue; }
@@ -848,6 +888,9 @@ fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32];
             let mut name = [0u8; 32];
             name[..nm.len()].copy_from_slice(nm);
             reg[nreg] = NamedSess { name, len: nm.len(), ep: ep_slot };
+            let zl = core::cmp::min(svc.zone.len(), 32);
+            rzone[nreg][..zl].copy_from_slice(&svc.zone[..zl]);
+            rzlen[nreg] = zl;
             nreg += 1;
         }
     });
@@ -856,30 +899,47 @@ fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32];
     // endpoint, in `wants` order (so e::endpoint sees them in order).
     let _ = manifest::parse(buf, |svc: manifest::Service| {
         if svc.wants.is_empty() { return; }
-        let tid = match find_tid_by_name(&svc.name, tids, snames, slens, idx) { Some(t) => t, None => return };
+        let tid = match find_tid_by_name_zone(&svc.zone, &svc.name, tids, snames, slens, szones, szlens, idx) { Some(t) => t, None => return };
         for k in 0..svc.wants.len() {
             let want = match svc.wants.get(k) { Some(x) => x, None => continue };
+            // Split optional "zone::name" explicit cross-zone edge.
+            let (want_zone, want_name) = split_zone_edge(&svc.zone, want);
             let mut found = None;
             for r in 0..nreg {
-                if reg[r].len == want.len() && &reg[r].name[..reg[r].len] == want {
+                if reg[r].len == want_name.len() && &reg[r].name[..reg[r].len] == want_name
+                    && rzlen[r] == want_zone.len() && &rzone[r][..rzlen[r]] == want_zone {
                     found = Some(reg[r].ep); break;
                 }
             }
             match found {
-                Some(ep) => { let _ = e::cap_copy_named(ep, tid, e::CAP_SEND, want); }
+                Some(ep) => { let _ = e::cap_copy_named(ep, tid, e::CAP_SEND, want_name); }
                 None => { e::log(0xEF2F | ((k as u64 & 0xffff) << 16)); } // WANT_UNRESOLVED k
             }
         }
     });
 }
 
-/// Find a spawned service's tid by its logical name (linear scan of the running
-/// set recorded in Pass 1). Only spawned services are in it, so name routing
-/// never targets a service that failed to start.
-fn find_tid_by_name(want: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32]; MAX_SVC], slens: &[usize; MAX_SVC], idx: usize) -> Option<usize> {
+/// Split a `wants` entry into (target zone, session name). "zone::name" is an
+/// EXPLICIT cross-zone edge to `zone`; a plain "name" stays in the caller's zone.
+fn split_zone_edge<'a>(own_zone: &'a [u8], want: &'a [u8]) -> (&'a [u8], &'a [u8]) {
+    let mut i = 0usize;
+    while i + 1 < want.len() {
+        if want[i] == b':' && want[i + 1] == b':' {
+            return (&want[..i], &want[i + 2..]);
+        }
+        i += 1;
+    }
+    (own_zone, want)
+}
+
+/// Find a spawned service's tid by its (zone, name) identity (linear scan of the
+/// running set recorded in Pass 1). Only spawned services are in it, so name
+/// routing never targets a service that failed to start.
+fn find_tid_by_name_zone(zone: &[u8], want: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32]; MAX_SVC], slens: &[usize; MAX_SVC], szones: &[[u8; 32]; MAX_SVC], szlens: &[usize; MAX_SVC], idx: usize) -> Option<usize> {
     let mut i = 0usize;
     while i < idx {
-        if slens[i] == want.len() && &snames[i][..slens[i]] == want {
+        if slens[i] == want.len() && &snames[i][..slens[i]] == want
+            && szlens[i] == zone.len() && &szones[i][..szlens[i]] == zone {
             return Some(tids[i]);
         }
         i += 1;
