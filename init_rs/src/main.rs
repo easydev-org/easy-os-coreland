@@ -390,7 +390,7 @@ fn main() -> ! {
             match w[0] {
                 RECONCILE => {
                     if let Some(mb) = e::region_map(manifest_slot) {
-                        nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                         e::log(0xEF04 | ((nalive as u64) << 16));
                     }
                 }
@@ -398,14 +398,14 @@ fn main() -> ! {
                     if let (Some(mb), Some(cp)) = (e::region_map(manifest_slot), ctl_page) {
                         let l = manifest_len_at(cp);
                         e::slice_at_mut(mb, l).copy_from_slice(&e::slice_at(cp, l));
-                        nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                         e::log(0xEF05 | ((nalive as u64) << 16));
                     }
                 }
                 ROLLBACK => {
                     if let Some(mb) = e::region_map(manifest_slot) {
                         e::slice_at_mut(mb, gen1_len).copy_from_slice(&gen1[..gen1_len]);
-                        nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
                         e::log(0xEF06 | ((nalive as u64) << 16));
                     }
                 }
@@ -419,7 +419,7 @@ fn main() -> ! {
         loop {
             let before = nalive;
             if let Some(mb) = e::region_map(manifest_slot) {
-                nalive = reconcile(e::slice_at(mb, 65536), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
             }
             if nalive == before { break; }
         }
