@@ -32,6 +32,9 @@ rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
 python3 "$K/testprog/mkmanifest.py" "$W/zone-a.manifest" \
   "name=srva,path=/bin/echosrv2,persist=1,provides=echo2" \
   "name=ver,path=/bin/zonever,persist=0,wants=echo2"
+# Subzone fragment (used by zonemgr OP_SUBZONE): one sleepy service.
+python3 "$K/testprog/mkmanifest.py" "$W/zone-sub.manifest" \
+  "name=subsleepy,path=/bin/sleepy,persist=1"
 # Global manifest: zone "a" + its manager in the root zone.
 python3 "$K/testprog/mkmanifest.py" "$W/manifest.bin" \
   --zone "a,cfg=/etc/zone-a.manifest,manager=zonemgr" \
@@ -43,9 +46,12 @@ strip -s -o "$W/zonemgr" "$TGT/zonemgr"
 strip -s -o "$W/echosrv2" "$TGT/echosrv2"
 strip -s -o "$W/zonever" "$TGT/zonever"
 strip -s -o "$W/sleepy" "$TGT/sleepy"
+strip -s -o "$W/sleepy" "$TGT/sleepy"
 cp "$W/zonemgr" "$W/root/bin/zonemgr"
 cp "$W/echosrv2" "$W/root/bin/echosrv2"
 cp "$W/zonever" "$W/root/bin/zonever"
+cp "$W/sleepy" "$W/root/bin/sleepy"
+cp "$W/zone-sub.manifest" "$W/root/etc/zone-sub.manifest"
 cp "$W/sleepy" "$W/root/bin/sleepy"
 cp "$W/zone-a.manifest" "$W/root/etc/zone-a.manifest"
 mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
@@ -75,9 +81,10 @@ mgr_up       = has(0x6390)
 cfg_ok       = has(0x6394)
 dyn_ok       = has(0x63B0)
 spawned      = has(0x6392)
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and dyn_ok
+sub_spawned  = has(0x63B1)
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and dyn_ok
 print("SEQ: ZONE_SUB_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

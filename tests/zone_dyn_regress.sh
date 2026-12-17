@@ -19,7 +19,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 S="$HERE/.."; U=${EASY_USERLAND}/build; K=${EASY_KERNEL}; W=/tmp/zonesub
 TGT="$S/target/x86_64-unknown-none/release"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
-rm -rf "$W"; mkdir -p "$W/root/bin"
+rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
 ( cd "$S" \
   && cargo build --release --offline -p zoneadm --bin zoneadm >/dev/null 2>&1 \
   && cargo build --release --offline -p zonemgr_rs --bin zonemgr >/dev/null 2>&1 \
@@ -35,6 +35,10 @@ for n in zoneadm zonemgr echosrv2 zonever sleepy; do
   strip -s -o "$W/$n" "$TGT/$n"
   cp "$W/$n" "$W/root/bin/$n"
 done
+# Subzone fragment for the dynamic zone manager's OP_SUBZONE path.
+python3 "$K/testprog/mkmanifest.py" "$W/zone-sub.manifest" \
+  "name=subsleepy,path=/bin/sleepy,persist=1"
+cp "$W/zone-sub.manifest" "$W/root/etc/zone-sub.manifest"
 mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
 python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/zd_bootinit_rs.elf:/init /tmp/zd_virtio_blk_rs.elf:/bin/blk /tmp/zd_sqfs_rs.elf:/bin/sqfs \
@@ -61,11 +65,12 @@ mgr_up  = has(0x6390)
 cfg_ok  = has(0x6394)
 spawned = has(0x6392)
 dyn_ok  = has(0x63B0)
+sub     = has(0x63B1)
 done    = has(0x63D0)
 destroyed = first_hi(0xEF64) == 1
-print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s dyn_ok=%s done=%s destroyed=%s" %
-      (created, mgr_up, cfg_ok, spawned, dyn_ok, done, destroyed))
-ok = created and mgr_up and cfg_ok and spawned and dyn_ok and done and destroyed
+print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s dyn_ok=%s done=%s destroyed=%s" %
+      (created, mgr_up, cfg_ok, spawned, sub, dyn_ok, done, destroyed))
+ok = created and mgr_up and cfg_ok and spawned and sub and dyn_ok and done and destroyed
 print("SEQ: ZONE_DYN_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

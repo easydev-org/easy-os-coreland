@@ -25,6 +25,9 @@ const OP_SPAWN: u64 = 1010;
 const OP_KILL: u64 = 1011;
 const OP_STATUS: u64 = 1012;
 const OP_DECLARE: u64 = 1013;
+const OP_SUBZONE: u64 = 1014;   // create a subzone: arg = 0 (fragment from VFS)
+const SUBZONE_FRAG: &[u8] = b"/etc/zone-sub.manifest";
+const SUBZONE_NAME: &[u8] = b"sub";
 
 const UP: u64 = 0x6390;
 const CFG_BAD: u64 = 0x6391;
@@ -306,6 +309,45 @@ fn reconcile_dynamics() {
     }
 }
 
+// ---- Subzones -------------------------------------------------------------
+// A subzone is a child zone-manager spawned by THIS manager. It gets its own
+// private zone-cfg region (the fragment from the VFS) and our fs-open cap, so it
+// can load its services; its services are its children, so killing it reclaims
+// the whole subzone (kernel subtree-kill). It gets NO other caps from us — in
+// particular it cannot reach our zone's services or the root zone.
+static mut SUB_TIDS: [usize; 4] = [0; 4];
+static mut SUB_N: usize = 0;
+
+fn create_subzone() -> u64 {
+    let img = match load_from_fs(b"/bin/zonemgr") { Some(i) => i, None => { e::log(0x63E1); return u64::MAX; } };
+    let frag = match load_from_fs(SUBZONE_FRAG) { Some(f) => f, None => { e::log(0x63E2); return u64::MAX; } };
+    if frag.len() > 60000 { e::log(0x63E3); return u64::MAX; }
+    let nlen = SUBZONE_NAME.len();
+    let hdr = 8 + ((nlen + 7) & !7);
+    let pages = ((frag.len() + hdr + 8 + 4095) / 4096) as u64;
+    let rgn = match e::region_create_scatter(pages) { Some(r) => r, None => { e::log(0x63E4); return u64::MAX; } };
+    let va = match e::region_map(rgn) { Some(v) => v, None => { e::log(0x63E5); return u64::MAX; } };
+    unsafe {
+        let p = va as *mut u8;
+        e::wr_u64(e::slice_at_mut(va, 8), 0, nlen as u64);
+        for k in 0..nlen { *p.add(8 + k) = SUBZONE_NAME[k]; }
+        e::wr_u64(e::slice_at_mut(va + hdr, 8), 0, frag.len() as u64);
+        let f = (va + hdr + 8) as *mut u8;
+        for k in 0..frag.len() { *f.add(k) = frag[k]; }
+    }
+    let t = match e::spawn_suspended(img) { Some(t) => t, None => { e::log(0x63E6); return u64::MAX; } };
+    let _ = e::set_supervisor(t, unsafe { NOTIF });
+    let _ = e::cap_copy_named(rgn, t, e::CAP_READ | e::CAP_WRITE, b"zone-cfg");
+    // Forward our fs-open cap so the subzone manager can load its services.
+    if let Some(fs_slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"fs-open-send") {
+        let _ = e::cap_copy_named(fs_slot, t, e::CAP_SEND | e::CAP_GRANT, b"fs-open-send");
+    }
+    let _ = e::start_task(t);
+    let n = unsafe { SUB_N };
+    if n < 4 { unsafe { SUB_TIDS[n] = t; SUB_N = n + 1; } }
+    t as u64
+}
+
 fn alive_count() -> u64 {
     let mut alive = 0u64;
     for i in 0..unsafe { NATIVE } {
@@ -358,6 +400,7 @@ fn main() -> ! {
                 OP_SPAWN => dyn_spawn(arg),
                 OP_KILL => dyn_kill(arg),
                 OP_STATUS => alive_count(),
+                OP_SUBZONE => create_subzone(),
                 OP_DECLARE => {
                     let mut ok = 0u64;
                     for i in 0..MAX_DYN {
