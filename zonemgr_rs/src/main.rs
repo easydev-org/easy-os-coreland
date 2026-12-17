@@ -29,6 +29,7 @@ const OP_SUBZONE: u64 = 1014;   // admin only (subzone-admin): create a subzone
 const OP_SET_QUOTA: u64 = 1015; // admin only: arg = max dynamic services (quota)
 const OP_QUOTA: u64 = 1016;     // -> current dynamic quota (0 = unlimited)
 const OP_UPDATE_FRAG: u64 = 1017; // admin only: arg=0, cap=SharedPage [u64 len][fragment]
+const OP_ROLLBACK_FRAG: u64 = 1018; // admin only: restore the previous fragment generation
 const SUBZONE_FRAG: &[u8] = b"/etc/zone-sub.manifest";
 const SUBZONE_NAME: &[u8] = b"sub";
 
@@ -58,6 +59,10 @@ static mut DYN_QUOTA: u64 = 0;
 const FRAG_MAX: usize = 60000;
 static mut FRAG_BUF: [u8; FRAG_MAX] = [0; FRAG_MAX];
 static mut FRAG_LEN: usize = 0;
+/// Previous fragment generation (for OP_ROLLBACK_FRAG) + a generation counter.
+static mut PREV_BUF: [u8; FRAG_MAX] = [0; FRAG_MAX];
+static mut PREV_LEN: usize = 0;
+static mut FRAG_GEN: u64 = 1;
 
 fn dyn_alive() -> u64 {
     let mut n = 0u64;
@@ -391,11 +396,36 @@ fn update_fragment() -> u64 {
     let len = unsafe { core::ptr::read_unaligned(va as *const u64) } as usize;
     if len == 0 || len > FRAG_MAX { e::log(0x6399); return u64::MAX; }
     unsafe {
+        // Keep the current fragment as the previous generation for rollback.
+        let cur = FRAG_LEN;
+        PREV_BUF[..cur].copy_from_slice(&FRAG_BUF[..cur]);
+        PREV_LEN = cur;
         let src = e::slice_at(va + 8, len);
         FRAG_BUF[..len].copy_from_slice(src);
         FRAG_LEN = len;
+        FRAG_GEN += 1;
     }
     e::log(0x6398 | ((len as u64 & 0xffff) << 16)); // FRAG_UPDATED len
+    reconcile_dynamics();
+    reconcile(unsafe { &FRAG_BUF[..FRAG_LEN] }) as u64
+}
+
+/// Restore the previous fragment generation and converge. Returns the new alive
+/// count, or u64::MAX if there is no previous generation.
+fn rollback_fragment() -> u64 {
+    let prev = unsafe { PREV_LEN };
+    if prev == 0 { return u64::MAX; }
+    unsafe {
+        let cur = FRAG_LEN;
+        let mut tmp = [0u8; FRAG_MAX];
+        tmp[..cur].copy_from_slice(&FRAG_BUF[..cur]);
+        FRAG_BUF[..prev].copy_from_slice(&PREV_BUF[..prev]);
+        FRAG_LEN = prev;
+        PREV_BUF[..cur].copy_from_slice(&tmp[..cur]);
+        PREV_LEN = cur;
+        FRAG_GEN += 1;
+    }
+    e::log(0x639A | ((prev as u64 & 0xffff) << 16)); // FRAG_ROLLED_BACK len
     reconcile_dynamics();
     reconcile(unsafe { &FRAG_BUF[..FRAG_LEN] }) as u64
 }
@@ -471,6 +501,7 @@ fn main() -> ! {
                 OP_SET_QUOTA => { unsafe { DYN_QUOTA = core::cmp::min(arg, MAX_DYN as u64); } 1 }
                 OP_QUOTA => unsafe { DYN_QUOTA },
                 OP_UPDATE_FRAG => update_fragment(),
+                OP_ROLLBACK_FRAG => rollback_fragment(),
                 _ => u64::MAX,
             };
             let _ = e::reply(r);
@@ -490,7 +521,7 @@ fn main() -> ! {
                     }
                     ok
                 }
-                OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG => { e::log(DENIED); u64::MAX }
+                OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG | OP_ROLLBACK_FRAG => { e::log(DENIED); u64::MAX }
                 _ => u64::MAX,
             };
             let _ = e::reply(r);

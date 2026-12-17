@@ -90,7 +90,7 @@ fn main() -> ! {
     e::log(0x63CB);
     // Give the dynamic zone's manager time to spawn its services and run zonever
     // (zonever itself sleeps ~300 ticks across its dynamic-spawn + subzone checks).
-    e::sleep(600);
+    e::sleep(1200);
     // Destroy the first dynamic zone (id 1) — kills the manager; kernel subtree-kill
     // reclaims the zone's services.
     e::send(ctl, DESTROY_ZONE | (1u64 << 32));

@@ -19,6 +19,7 @@ const OP_SUBZONE: u64 = 1014;
 const OP_SET_QUOTA: u64 = 1015;
 const OP_QUOTA: u64 = 1016;
 const OP_UPDATE_FRAG: u64 = 1017;
+const OP_ROLLBACK_FRAG: u64 = 1018;
 
 fn put_u64(buf: &mut [u8], off: usize, v: u64) -> usize {
     let b = v.to_le_bytes();
@@ -146,7 +147,25 @@ fn main() -> ! {
                 e::sleep(150);
                 let n3 = call(ctl, rep, OP_STATUS, 0);
                 e::log(0x63B4 | ((n3 & 0xffff) << 16));
-                upd_ok = n3 == n0 + 1;
+                // Rollback: restore the previous fragment -> back to n0.
+                let _ = call(a, rep, OP_ROLLBACK_FRAG, 0);
+                e::sleep(150);
+                let n4 = call(ctl, rep, OP_STATUS, 0);
+                e::log(0x63B6 | ((n4 & 0xffff) << 16));
+                // Re-apply the updated fragment so the final state stays n0+1.
+                if let Some(pg2) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
+                    if let Some(va2) = e::map_shared(pg2) {
+                        let dst2 = unsafe { e::slice_at_mut(va2, 4096) };
+                        let hdr2 = put_u64(dst2, 0, 0);
+                        let flen2 = build_updated_fragment(&mut dst2[hdr2..]);
+                        let _ = put_u64(dst2, 0, flen2 as u64);
+                        e::send_cap(a, OP_UPDATE_FRAG, pg2);
+                        e::sleep(150);
+                    }
+                }
+                let n5 = call(ctl, rep, OP_STATUS, 0);
+                e::log(0x63B7 | ((n5 & 0xffff) << 16));
+                upd_ok = n3 == n0 + 1 && n4 == n0 && n5 == n0 + 1;
             }
         }
     }
