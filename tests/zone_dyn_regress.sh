@@ -71,11 +71,12 @@ quota_ok = has(0x63B3)
 upd_ok   = has(0x63B5) and has(0x6398) and has(0x639A)
 mem_ok   = has(0x63B8)
 ns_ok    = has(0x63B9) and has(0x63D2) and has(0x63D3) and has(0x63D4)
+res_ok   = has(0x63BA)
 done    = has(0x63D0)
 destroyed = first_hi(0xEF64) == 1
-print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s dyn_ok=%s done=%s destroyed=%s" %
-      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, dyn_ok, done, destroyed))
-ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and dyn_ok and done and destroyed
+print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s dyn_ok=%s done=%s destroyed=%s" %
+      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, dyn_ok, done, destroyed))
+ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and dyn_ok and done and destroyed
 print("SEQ: ZONE_DYN_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

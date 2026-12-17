@@ -31,14 +31,14 @@ rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
 # own zone implicitly): echosrv2 provides "echo2"; zonever wants "echo2".
 python3 "$K/testprog/mkmanifest.py" "$W/zone-a.manifest" \
   "name=srva,path=/bin/echosrv2,persist=1,provides=echo2" \
-  "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin"
+  "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,blk-data-rw,net-device"
 # Subzone fragment (used by zonemgr OP_SUBZONE): one sleepy service.
 python3 "$K/testprog/mkmanifest.py" "$W/zone-sub.manifest" \
   "name=subsleepy,path=/bin/sleepy,persist=1"
 # Global manifest: zone "a" + its manager in the root zone.
 python3 "$K/testprog/mkmanifest.py" "$W/manifest.bin" \
   --zone "a,cfg=/etc/zone-a.manifest,manager=zonemgr" \
-  "name=zonemgr,path=/bin/zonemgr,persist=1,ifaces=zone-cfg-region,fs-open-send"
+  "name=zonemgr,path=/bin/zonemgr,persist=1,ifaces=zone-cfg-region,fs-open-send,blk-data-rw"
 for b in bootinit_rs sqfs_rs virtio_blk_rs init_rs switchctl_rs; do
   [ -x "$TGT/$b" ] && strip -s -o "/tmp/zs_$b.elf" "$TGT/$b"
 done
@@ -87,9 +87,10 @@ quota_ok     = has(0x63B3)  # per-zone dynamic quota enforced
 upd_ok       = has(0x63B5) and has(0x6398) and has(0x639A)  # hot update + rollback
 mem_ok       = has(0x63B8)  # per-zone memory quota enforced
 ns_ok        = has(0x63B9) and has(0x63D2) and has(0x63D3) and has(0x63D4)  # zone-scoped nameserver
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and dyn_ok
+res_ok       = has(0x63BA) and has(0x63DA)  # per-zone resource forwarding/denial
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and dyn_ok
 print("SEQ: ZONE_SUB_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

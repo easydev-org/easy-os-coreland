@@ -215,6 +215,17 @@ fn main() -> ! {
         None => false,
     };
     e::log(0x63B8 | ((mem_ok as u64) << 16));
+    // Per-zone resource isolation: the zone fragment declared blk-data-rw (the
+    // zone manager holds it -> forwarded) and net-device (the zone manager does
+    // NOT hold it -> denied, 0x63DA). A service cannot obtain a device cap the
+    // zone was not granted.
+    let res_blk = e::cap_slot_named(e::CAP_SHAREDPAGE, b"blk-data").is_some()
+        || e::cap_slot_named(e::CAP_REGION, b"blk-data").is_some();
+    let res_net = e::cap_slot_named(e::CAP_DEVICE, b"net-device").is_some();
+    // blk-data present is reported in the marker high bits; net-device must be
+    // absent (a zone that was not granted net cannot get it from its manager).
+    let res_ok = !res_net;
+    e::log(0x63BA | ((res_blk as u64) << 16));
     // Zone-scoped nameserver: register a name with our own endpoint cap, resolve
     // it back (must get a cap), and resolve an unknown name (must fail). This
     // exercises the per-zone registry only services of THIS zone can reach.
@@ -259,7 +270,7 @@ fn main() -> ! {
     let mut wt = 0u64;
     while !e::task_alive(sub as usize) && wt < 50 { e::sleep(10); wt += 1; }
     e::sleep(100);
-    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && sub != u64::MAX && upd_ok {
+    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && res_ok && sub != u64::MAX && upd_ok {
         e::log(0x63B0); // ZONE_DYN_OK
         e::exit(0)
     } else {

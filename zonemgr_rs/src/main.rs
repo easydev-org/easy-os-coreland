@@ -281,6 +281,31 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
                 let _ = e::cap_copy_named(adm, t, e::CAP_SEND | e::CAP_GRANT, b"zone-admin-ctl");
             }
         }
+        // Per-zone device/resource caps: a service that declares a device or
+        // shared-buffer interface gets it ONLY if this zone's manager was granted
+        // that cap by init (i.e. the manifest authorized the zone). The manager
+        // never mints devices; it can only forward what it holds. A service asking
+        // for a resource the zone does not have is denied (0x63DA).
+        for k in 0..svc.ifaces.len() {
+            if let Some(it) = svc.ifaces.get(k) {
+                let (kind_tag, nm): (u64, &[u8]) = match it.ty {
+                    manifest::iface::BLK_DATA_RW => (e::CAP_SHAREDPAGE, b"blk-data"),
+                    manifest::iface::NET_DEVICE => (e::CAP_DEVICE, b"net-device"),
+                    manifest::iface::DISK_REGION => (e::CAP_REGION, b"disk-region"),
+                    manifest::iface::GUEST_RAM_REGION => (e::CAP_REGION, b"guest-ram-region"),
+                    _ => continue,
+                };
+                let mut fwd = e::cap_slot_named(kind_tag, nm);
+                if fwd.is_none() && kind_tag == e::CAP_SHAREDPAGE {
+                    // blk-data may be a SharedRegion on some boot paths.
+                    fwd = e::cap_slot_named(e::CAP_REGION, nm);
+                }
+                match fwd {
+                    Some(slot) => { let _ = e::cap_copy_named(slot, t, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, nm); }
+                    None => { e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16)); }
+                }
+            }
+        }
         // Zone-scoped nameserver: every service in this zone gets SEND on the
         // zone's private NS endpoint (services in other zones never receive it).
         if let Some(ns) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ns") {
