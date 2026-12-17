@@ -136,3 +136,36 @@ Consequences:
 
 Tests assert marker `0x63BD` (`fs_ok`): inside read succeeds, traversal into
 `/z/b` or `/top.txt` fails, and re-rooting to another zone's path is refused.
+
+## Per-zone network isolation (netstack multi-session + per-zone ACL)
+
+Zone services never receive the raw `net-device` (virtio-net MMIO) cap: holding
+it would let a zone emit/read arbitrary frames and bypass all policy. Instead:
+
+1. `init` mints two endpoints: `net-open-recv` (TCP session OPEN) and
+   `net-policy-recv` (ACL registration).
+2. The root-zone `netstack` service (manifest `preset=net`) receives RECV on
+   both. It runs one smoltcp TCP socket per client session (up to
+   `MAX_SESSIONS`) and serves each over its own session endpoint from
+   `easyrt::SessionTable`.
+3. A zone manager declares `ifaces=net-open-send,net-policy-send` in the global
+   manifest, so it holds SEND on both endpoints. A zone service declares
+   `ifaces=net-session:PORT` (arg = allowed remote port); the manager:
+   - sends `[0x7501, zone_label, PORT]` on `net-policy-send` to register the
+     ACL entry, where `zone_label = name_hash("/z/<zone>")` (the same badge as
+     the fs root);
+   - forwards a copy of `net-open-send`, tagged `net-open-send` and **badged
+     with `zone_label`** (`cap_copy_named_badged`).
+4. On session OPEN, netstack captures the caller's open-endpoint badge as the
+   session label (`Request.label`). `SOP_CONNECT` and `SOP_LISTEN` are allowed
+   only when `(label, port)` is in the ACL; other ports answer 0 and log
+   `0x7502` (CONNECT_DENIED). The per-session ops are
+   `SOP_CONNECT(0x7410), SOP_LISTEN(0x7411), SOP_STATE(0x7412), SOP_CLOSE(0x7413),
+   SOP_WRITE(0x7414), SOP_READ(0x7415)`; the client side is `easyrt::TcpSession`.
+5. The legacy shared `tcp-*` terminal stays for the root-zone net client
+   (`tcpver`/`simplefetch`) and `base-linux`; zone isolation uses sessions.
+
+Tests assert marker `0x63D5` (`net_ok`): with allow-list port 9999 a session
+connects to 10.0.2.2:9999 and listens on 9999, while connect to 9999-1 and
+listen on port 1 are refused, and the service must not hold `net-device`.
+`zonever` only passes when both the fs and net isolation checks pass.

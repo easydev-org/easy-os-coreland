@@ -39,7 +39,8 @@ _zone_qemu() { # log max marker cpio dtb img
   local log="$1" max="$2" marker="$3" cpio="$4" dtb="$5" img="$6"
   if [ "$ARCH" = aarch64 ]; then
     bash "$HERE/_qemu_run_arch.sh" qemu-system-aarch64 "$log" "$max" "$marker" -- \
-      -machine virt,secure=on -cpu cortex-a57 -m 1024M -nographic -no-reboot -nic none \
+      -machine virt,secure=on -cpu cortex-a57 -m 1024M -nographic -no-reboot \
+      -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
       -global virtio-mmio.force-legacy=false \
       -drive id=hd0,file="$img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
       -device loader,file="$dtb",addr=0x48000000,force-raw=on \
@@ -48,7 +49,8 @@ _zone_qemu() { # log max marker cpio dtb img
   else
     pkill -9 qemu-system-riscv64 2>/dev/null || true; sleep 1
     bash "$HERE/_qemu_run_arch.sh" qemu-system-riscv64 "$log" "$max" "$marker" -- \
-      -machine virt -bios none -m 1024M -nographic -no-reboot -nic none \
+      -machine virt -bios none -m 1024M -nographic -no-reboot \
+      -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
       -global virtio-mmio.force-legacy=false \
       -drive id=hd0,file="$img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
       -device loader,file="$dtb",addr=0x87000000,force-raw=on \
@@ -66,6 +68,8 @@ _zone_common_bins() { # outdir
   _zone_buildp "$cd/sqfs" "$S/sqfs_rs/src/main.rs" --extern miniz_oxide="$MZ" -L "$MZD"
   _zone_buildp "$cd/init" "$S/init_rs/src/main.rs"
   _zone_buildp "$cd/switchctl" "$S/switchctl_rs/src/main.rs"
+  ( cd "$S" && cargo build --release --target "$TARGET" -p netstack_rs >/dev/null 2>&1 || true )
+  cp -f "$S/target/$TARGET/release/netstack_rs" "$cd/netstack" 2>/dev/null || true
 }
 
 _zone_cpio() { # cd
@@ -129,10 +133,10 @@ run_zone_sub_arch() {
   if ! { [ -s "$cd/init" ] && [ -s "$cd/zonemgr" ] && [ -s "$cd/zonever" ]; }; then
     echo "zone_sub_regress :: FAIL (build)"; fail=1; return
   fi
-  cp "$cd/zonemgr" "$cd/echosrv2" "$cd/zonever" "$cd/sleepy" "$cd/root/bin/"
+  cp "$cd/zonemgr" "$cd/echosrv2" "$cd/zonever" "$cd/sleepy" "$cd/netstack" "$cd/root/bin/"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/zone-a.manifest" \
     "name=srva,path=/bin/echosrv2,persist=1,provides=echo2" \
-    "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,fs-open-send,blk-data-rw,net-device" >/dev/null 2>&1
+    "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,fs-open-send,net-session:9999,blk-data-rw,net-device" >/dev/null 2>&1
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/zone-sub.manifest" \
     "name=subsleepy,path=/bin/sleepy,persist=1" >/dev/null 2>&1
   cp "$cd/zone-a.manifest" "$cd/root/etc/zone-a.manifest"
@@ -144,7 +148,8 @@ run_zone_sub_arch() {
   printf "x\n" > "$cd/root/placeholder.txt"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/manifest.bin" \
     --zone "a,cfg=/etc/zone-a.manifest,manager=zonemgr" \
-    "name=zonemgr,path=/bin/zonemgr,persist=1,ifaces=zone-cfg-region,fs-open-send,blk-data-rw" >/dev/null 2>&1
+    "name=netstack,path=/bin/netstack,persist=1,preset=net" \
+    "name=zonemgr,path=/bin/zonemgr,persist=1,ifaces=zone-cfg-region,fs-open-send,net-open-send,net-policy-send,blk-data-rw" >/dev/null 2>&1
   local img="$W/zone_sub.img"
   _zone_sqwfs "$cd" "$img"
   _zone_cpio "$cd"
@@ -176,9 +181,10 @@ res_ok       = has(0x63BA) and has(0x63DA)
 sc_ok        = has(0x63BB)
 argv_ok      = has(0x63BC)
 fs_ok        = has(0x63BD)
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and dyn_ok
+net_ok       = has(0x63D5)
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and dyn_ok
 sys.exit(0 if ok else 1)
 PY
   if [ $? -eq 0 ]; then echo "zone_sub_regress :: PASS"; else echo "zone_sub_regress :: FAIL"; fail=1; fi
@@ -196,7 +202,7 @@ run_zone_dyn_arch() {
   if ! { [ -s "$cd/init" ] && [ -s "$cd/zoneadm" ] && [ -s "$cd/zonemgr" ]; }; then
     echo "zone_dyn_regress :: FAIL (build)"; fail=1; return
   fi
-  cp "$cd/zoneadm" "$cd/zonemgr" "$cd/echosrv2" "$cd/zonever" "$cd/sleepy" "$cd/root/bin/"
+  cp "$cd/zoneadm" "$cd/zonemgr" "$cd/echosrv2" "$cd/zonever" "$cd/sleepy" "$cd/netstack" "$cd/root/bin/"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/zone-sub.manifest" \
     "name=subsleepy,path=/bin/sleepy,persist=1" >/dev/null 2>&1
   cp "$cd/zone-sub.manifest" "$cd/root/etc/zone-sub.manifest"
@@ -206,6 +212,7 @@ run_zone_dyn_arch() {
   printf T > "$cd/root/top.txt"
   printf "x\n" > "$cd/root/placeholder.txt"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/manifest.bin" \
+    "name=netstack,path=/bin/netstack,persist=1,preset=net" \
     "name=zoneadm,path=/bin/zoneadm,persist=0,ifaces=zone-admin" >/dev/null 2>&1
   local img="$W/zone_dyn.img"
   _zone_sqwfs "$cd" "$img"
@@ -237,11 +244,12 @@ res_ok   = has(0x63BA)
 sc_ok    = has(0x63BB)
 argv_ok  = has(0x63BC)
 fs_ok    = has(0x63BD)
+net_ok   = has(0x63D5)
 done    = has(0x63D0)
 destroyed = first_hi(0xEF64) == 1
-print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s dyn_ok=%s done=%s destroyed=%s" %
-      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, dyn_ok, done, destroyed))
-ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and dyn_ok and done and destroyed
+print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s dyn_ok=%s done=%s destroyed=%s" %
+      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, dyn_ok, done, destroyed))
+ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and dyn_ok and done and destroyed
 sys.exit(0 if ok else 1)
 PY
   if [ $? -eq 0 ]; then echo "zone_dyn_regress :: PASS"; else echo "zone_dyn_regress :: FAIL"; fail=1; fi

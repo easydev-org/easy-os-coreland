@@ -245,6 +245,8 @@ fn routed_add(t: usize) {
 }
 
 static mut FS_OPEN: u64 = 0;
+static mut NET_OPEN: u64 = 0;    // "net-open-send" endpoint (send to netstack session OPEN)
+static mut NET_POLICY: u64 = 0;  // "net-policy-send" endpoint (send ACL to netstack)
 /// This zone's name (read from zone-cfg header) and its private fs root path
 /// "/z/<name>" (the manager badges its fs-open cap with name_hash(root) so the
 /// fs server binds every session to this root).
@@ -264,6 +266,15 @@ fn load_from_fs(path: &[u8]) -> Option<&'static [u8]> {
     let base = buf.base();
     core::mem::forget(buf);
     Some(e::slice_at(base, len))
+}
+
+/// The zone's per-session policy label: name_hash("/z/<zone>"), the same value
+/// used as the fs root badge. netstack's ACL keys on this label.
+fn zone_label() -> u64 {
+    let rl = unsafe { ZONE_RLEN };
+    if rl == 0 { return 0; }
+    let root = unsafe { &ZONE_ROOT[..rl] };
+    e::name_hash(root)
 }
 
 fn find_tid(name: &[u8], n: usize) -> Option<usize> {
@@ -341,9 +352,35 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
                     }
                     continue;
                 }
+                if it.ty == manifest::iface::NET_SESSION {
+                    // Per-zone TCP session cap: forward our net-open-send cap
+                    // BADGED with the zone label; register (label, port) with
+                    // netstack's ACL. arg = allowed port (0 = no allowed ports).
+                    let port = it.arg as u16;
+                    let label = zone_label();
+                    if label != 0 && port != 0 {
+                        let pol = unsafe { NET_POLICY };
+                        if pol != 0 {
+                            e::sendv(pol, &[0x7501, label, port as u64]);
+                        }
+                        if let Some(slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"net-open-send") {
+                            let _ = e::cap_copy_named_badged(slot, t, e::CAP_SEND | e::CAP_GRANT, b"net-open-send", label);
+                        } else {
+                            e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16));
+                        }
+                    } else {
+                        e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16));
+                    }
+                    continue;
+                }
+                // NET_DEVICE is never forwarded to a zone service: zones use
+                // per-zone NET_SESSION instead (raw device = no isolation).
+                if it.ty == manifest::iface::NET_DEVICE {
+                    e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16));
+                    continue;
+                }
                 let (kind_tag, nm): (u64, &[u8]) = match it.ty {
                     manifest::iface::BLK_DATA_RW => (e::CAP_SHAREDPAGE, b"blk-data"),
-                    manifest::iface::NET_DEVICE => (e::CAP_DEVICE, b"net-device"),
                     manifest::iface::DISK_REGION => (e::CAP_REGION, b"disk-region"),
                     manifest::iface::GUEST_RAM_REGION => (e::CAP_REGION, b"guest-ram-region"),
                     _ => continue,
@@ -649,6 +686,8 @@ fn main() -> ! {
     e::log(UP);
     unsafe {
         FS_OPEN = e::endpoint_named(b"fs-open-send").unwrap_or(0);
+        NET_OPEN = e::endpoint_named(b"net-open-send").unwrap_or(0);
+        NET_POLICY = e::endpoint_named(b"net-policy-send").unwrap_or(0);
         NOTIF = e::create_notification(0x0f | e::CAP_GRANT).unwrap_or(0);
     }
     // Read the zone-cfg region: [u64 name_len][zone name pad8][fragment]

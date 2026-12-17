@@ -27,10 +27,13 @@ rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
   && cargo build --release --offline -p zonever --bin zonever >/dev/null 2>&1 \
   && cargo build --release --offline -p zonever --bin sleepy >/dev/null 2>&1 )
 python3 "$K/testprog/mkmanifest.py" "$W/manifest.bin" \
+  "name=netstack,path=/bin/netstack,persist=1,preset=net" \
   "name=zoneadm,path=/bin/zoneadm,persist=0,ifaces=zone-admin"
 for b in bootinit_rs sqfs_rs virtio_blk_rs init_rs switchctl_rs; do
   [ -x "$TGT/$b" ] && strip -s -o "/tmp/zd_$b.elf" "$TGT/$b"
 done
+cp "$TGT/netstack_rs" "$W/netstack"
+strip -s -o "$W/root/bin/netstack" "$W/netstack"
 for n in zoneadm zonemgr echosrv2 zonever sleepy; do
   strip -s -o "$W/$n" "$TGT/$n"
   cp "$W/$n" "$W/root/bin/$n"
@@ -42,6 +45,8 @@ mkdir -p "$W/root/z/dyn" "$W/root/z/b"
 printf A > "$W/root/z/dyn/inside.txt"
 printf B > "$W/root/z/b/inside.txt"
 printf T > "$W/root/top.txt"
+strip -s -o "$W/netstack" "$TGT/netstack_rs"
+cp "$W/netstack" "$W/root/bin/netstack"
 cp "$W/zone-sub.manifest" "$W/root/etc/zone-sub.manifest"
 mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
 python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
@@ -53,7 +58,7 @@ bash "$HERE/_qemu_run.sh" "$W/serial.log" 60 "rdi=25408|rdi=29184|rdi=29185" -- 
  -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$W/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
-  -device virtio-gpu-device -device virtio-keyboard-device \
+  -device virtio-gpu-device -device virtio-keyboard-device -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 python3 - "$W/serial.log" <<'PY'
 import re,sys
@@ -79,11 +84,12 @@ res_ok   = has(0x63BA)
 sc_ok    = has(0x63BB)
 argv_ok  = has(0x63BC)
 fs_ok    = has(0x63BD)
+net_ok   = has(0x63D5)
 done    = has(0x63D0)
 destroyed = first_hi(0xEF64) == 1
-print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s dyn_ok=%s done=%s destroyed=%s" %
-      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, dyn_ok, done, destroyed))
-ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and dyn_ok and done and destroyed
+print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s dyn_ok=%s done=%s destroyed=%s" %
+      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, dyn_ok, done, destroyed))
+ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and dyn_ok and done and destroyed
 print("SEQ: ZONE_DYN_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

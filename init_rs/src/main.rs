@@ -84,6 +84,8 @@ fn ensure_load_arena() -> bool {
 static mut CLIENT_EP: isize = -1; // -1 = not created (slot 0 is valid!)
 static mut NET_REQ: isize = -1; // TCP-terminal request endpoint (client SEND -> netstack RECV)
 static mut NET_REP: isize = -1; // TCP-terminal reply endpoint (netstack SEND -> client RECV)
+static mut NET_OPEN: isize = -1;   // per-zone TCP session OPEN endpoint (netstack RECV)
+static mut NET_POLICY: isize = -1; // per-zone ACL policy endpoint (netstack RECV)
 // VMM role resources (created once at init startup, delegated in grant()):
 // region#0 = guest RAM (256 MiB, scatter-friendly), region#1 = disk (64 MiB).
 /// Guest RAM / disk sizes the init mints for a VMM (MiB). Guest RAM is a scatter
@@ -261,6 +263,12 @@ fn main() -> ! {
     unsafe {
         if let Some(e1) = e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_SEND | e::CAP_RECV) { NET_REQ = e1 as isize; }
         if let Some(e2) = e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_SEND | e::CAP_RECV) { NET_REP = e2 as isize; }
+        // Per-zone network session endpoints: the session OPEN endpoint (netstack
+        // RECV side = same rendezvous as NET_REQ? No: separate so a session is
+        // distinguishable from the legacy shared terminal) and the ACL policy
+        // endpoint. Init mints them; netstack gets RECV, zone managers SEND.
+        if let Some(e3) = e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_SEND | e::CAP_RECV) { NET_OPEN = e3 as isize; }
+        if let Some(e4) = e::create_endpoint(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_SEND | e::CAP_RECV) { NET_POLICY = e4 as isize; }
     }
 
     // Pass 1: spawn everything, granting caps per need.
@@ -688,6 +696,13 @@ fn do_create_zone(notif: usize) -> u64 {
         let _ = e::cap_copy_named(se, t, e::CAP_SEND | e::CAP_GRANT,
             manifest::iface_name(manifest::iface::FS_OPEN_SEND).as_bytes());
     }
+    // Per-zone network: give the dynamic zone manager SEND on the netstack
+    // session OPEN endpoint (it forwards a badged copy) and on the ACL policy
+    // endpoint (it registers its zone's allowed ports).
+    unsafe {
+        if NET_OPEN >= 0 { let _ = e::cap_copy_named(NET_OPEN as usize, t, e::CAP_SEND | e::CAP_GRANT, b"net-open-send"); }
+        if NET_POLICY >= 0 { let _ = e::cap_copy_named(NET_POLICY as usize, t, e::CAP_SEND, b"net-policy-send"); }
+    }
     let _ = e::start_task(t);
     let mut slot = None;
     for i in 0..MAX_DYN_ZONES { if !unsafe { DYN_ZONES[i] }.used { slot = Some(i); break; } }
@@ -974,6 +989,24 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
         I::CLIENT_EP_SEND => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy_named(ep as usize, target, e::CAP_SEND, manifest::iface_name(I::CLIENT_EP_SEND).as_bytes()); } }
         I::CLIENT_EP_RECV => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy_named(ep as usize, target, e::CAP_RECV, manifest::iface_name(I::CLIENT_EP_RECV).as_bytes()); } }
         I::NET_DEVICE => { let _ = e::cap_copy_named(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::NET_DEVICE).as_bytes()); }
+        I::NET_SESSION_OPEN_RECV => { unsafe { if NET_OPEN >= 0 { let _ = e::cap_copy_named(NET_OPEN as usize, target, e::CAP_RECV, b"net-open-recv"); } } }
+        I::NET_SESSION_OPEN_SEND => {
+            // Zone manager: SEND on the netstack session OPEN endpoint (it
+            // forwards a badged copy to its zone services).
+            unsafe {
+                if NET_OPEN >= 0 {
+                    let _ = e::cap_copy_named(NET_OPEN as usize, target, e::CAP_SEND | e::CAP_GRANT, b"net-open-send");
+                }
+            }
+        }
+        I::NET_POLICY_RECV => { unsafe { if NET_POLICY >= 0 { let _ = e::cap_copy_named(NET_POLICY as usize, target, e::CAP_RECV, b"net-policy-recv"); } } }
+        I::NET_POLICY_SEND => {
+            unsafe {
+                if NET_POLICY >= 0 {
+                    let _ = e::cap_copy_named(NET_POLICY as usize, target, e::CAP_SEND, b"net-policy-send");
+                }
+            }
+        }
         I::TCP_REQ_SEND => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy_named(NET_REQ as usize, target, e::CAP_SEND, manifest::iface_name(I::TCP_REQ_SEND).as_bytes()); } } }
         I::TCP_REP_RECV => { unsafe { if NET_REP >= 0 { let _ = e::cap_copy_named(NET_REP as usize, target, e::CAP_RECV, manifest::iface_name(I::TCP_REP_RECV).as_bytes()); } } }
         I::TCP_REQ_RECV => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy_named(NET_REQ as usize, target, e::CAP_RECV, manifest::iface_name(I::TCP_REQ_RECV).as_bytes()); } } }

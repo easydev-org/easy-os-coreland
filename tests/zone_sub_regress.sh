@@ -31,14 +31,15 @@ rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
 # own zone implicitly): echosrv2 provides "echo2"; zonever wants "echo2".
 python3 "$K/testprog/mkmanifest.py" "$W/zone-a.manifest" \
   "name=srva,path=/bin/echosrv2,persist=1,provides=echo2" \
-  "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,fs-open-send,blk-data-rw,net-device"
+  "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,fs-open-send,net-session:9999,blk-data-rw,net-device"
 # Subzone fragment (used by zonemgr OP_SUBZONE): one sleepy service.
 python3 "$K/testprog/mkmanifest.py" "$W/zone-sub.manifest" \
   "name=subsleepy,path=/bin/sleepy,persist=1"
 # Global manifest: zone "a" + its manager in the root zone.
 python3 "$K/testprog/mkmanifest.py" "$W/manifest.bin" \
   --zone "a,cfg=/etc/zone-a.manifest,manager=zonemgr" \
-  "name=zonemgr,path=/bin/zonemgr,persist=1,ifaces=zone-cfg-region,fs-open-send,blk-data-rw"
+  "name=netstack,path=/bin/netstack,persist=1,preset=net" \
+  "name=zonemgr,path=/bin/zonemgr,persist=1,ifaces=zone-cfg-region,fs-open-send,net-open-send,net-policy-send,blk-data-rw"
 for b in bootinit_rs sqfs_rs virtio_blk_rs init_rs switchctl_rs; do
   [ -x "$TGT/$b" ] && strip -s -o "/tmp/zs_$b.elf" "$TGT/$b"
 done
@@ -46,17 +47,24 @@ strip -s -o "$W/zonemgr" "$TGT/zonemgr"
 strip -s -o "$W/echosrv2" "$TGT/echosrv2"
 strip -s -o "$W/zonever" "$TGT/zonever"
 strip -s -o "$W/sleepy" "$TGT/sleepy"
+strip -s -o "$W/netstack" "$TGT/netstack_rs"
 strip -s -o "$W/sleepy" "$TGT/sleepy"
+strip -s -o "$W/netstack" "$TGT/netstack_rs"
 cp "$W/zonemgr" "$W/root/bin/zonemgr"
 cp "$W/echosrv2" "$W/root/bin/echosrv2"
 cp "$W/zonever" "$W/root/bin/zonever"
 cp "$W/sleepy" "$W/root/bin/sleepy"
+cp "$W/netstack" "$W/root/bin/netstack"
+cp "$TGT/netstack_rs" "$W/netstack"
+strip -s -o "$W/root/bin/netstack" "$W/netstack"
 mkdir -p "$W/root/z/a" "$W/root/z/b"
 printf A > "$W/root/z/a/inside.txt"
 printf B > "$W/root/z/b/inside.txt"
 printf T > "$W/root/top.txt"
 cp "$W/zone-sub.manifest" "$W/root/etc/zone-sub.manifest"
 cp "$W/sleepy" "$W/root/bin/sleepy"
+cp "$TGT/netstack_rs" "$W/netstack"
+strip -s -o "$W/root/bin/netstack" "$W/netstack"
 cp "$W/zone-a.manifest" "$W/root/etc/zone-a.manifest"
 mksquashfs "$W/root" "$W/disk.img" -noappend -comp gzip -b 131072 >/dev/null 2>&1
 python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
@@ -68,7 +76,7 @@ bash "$HERE/_qemu_run.sh" "$W/serial.log" 40 "rdi=25408|rdi=29184|rdi=29185" -- 
  -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$W/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
-  -device virtio-gpu-device -device virtio-keyboard-device \
+  -device virtio-gpu-device -device virtio-keyboard-device -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
 python3 - "$W/serial.log" <<'PY'
 import re,sys
@@ -95,9 +103,10 @@ res_ok       = has(0x63BA) and has(0x63DA)  # per-zone resource forwarding/denia
 sc_ok        = has(0x63BB)  # per-zone SC quota
 argv_ok      = has(0x63BC)  # zone argv/env startup channel
 fs_ok        = has(0x63BD)  # per-zone fs session-root isolation
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and dyn_ok
+net_ok       = has(0x63D5)  # per-zone network ACL (allow 9999, deny 9998/1; no raw net-device)
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and dyn_ok
 print("SEQ: ZONE_SUB_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

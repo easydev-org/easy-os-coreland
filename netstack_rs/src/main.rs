@@ -296,6 +296,47 @@ const TCP_BUF: usize = 8192;
 struct Sess { listen: bool, port: u16, connected: bool }
 static mut TST: Sess = Sess { listen: false, port: 0, connected: false };
 
+// ---- Per-zone network isolation: multi-session TCP gateway + ACL -----------
+//
+// Each session's policy key is the BADGE (`label`) of the client's open-endpoint
+// cap, stamped by the kernel and carried in `Request.label`. The zone manager
+// forwards its `net-open-send` cap badged with the zone label and registers the
+// zone's allowed ports on the policy endpoint (NET_POLICY_RECV): a policy call
+// is `[op=NET_POLICY, zone_label, port]`. A session may only connect to / listen
+// on a port registered for its label. No raw `net-device` is ever forwarded to a
+// zone service.
+const NET_POLICY_OP: u64 = 0x7501;
+const ACL_MAX: usize = 32;
+static mut ACL: [(u64, u16); ACL_MAX] = [(0, 0); ACL_MAX];
+static mut ACL_N: usize = 0;
+
+fn acl_allow(label: u64, port: u16) -> bool {
+    if label == 0 { return false; }
+    let n = unsafe { ACL_N };
+    for i in 0..n {
+        let (l, p) = unsafe { ACL[i] };
+        if l == label && p == port { return true; }
+    }
+    false
+}
+fn acl_add(label: u64, port: u16) {
+    if label == 0 || port == 0 { return; }
+    if acl_allow(label, port) { return; }
+    let n = unsafe { ACL_N };
+    if n < ACL_MAX { unsafe { ACL[n] = (label, port); ACL_N = n + 1; } }
+}
+
+/// Per-session socket state: one TCP socket per live session. The session's
+/// slot index (Request.session) is the key; smoltcp sockets are pre-allocated
+/// for all MAX_SESSIONS slots so this stays allocation-free.
+struct NetSess {
+    live: bool,
+    label: u64,
+    listen_port: u16,
+    connected: bool,
+}
+static mut NSESS: [NetSess; e::MAX_SESSIONS] = [const { NetSess { live: false, label: 0, listen_port: 0, connected: false } }; e::MAX_SESSIONS];
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     e::log(UP);
@@ -318,40 +359,119 @@ pub extern "C" fn _start() -> ! {
     let _ = iface.routes_mut().add_default_ipv4_route(smoltcp::wire::Ipv4Address::new(10, 0, 2, 2));
     e::log(NET_IP);
 
-    let mut tcp_rx = [0u8; TCP_BUF];
-    let mut tcp_tx = [0u8; TCP_BUF];
-    let tcp_socket = TcpSocket::new(TcpBuffer::new(&mut tcp_rx[..]), TcpBuffer::new(&mut tcp_tx[..]));
-    let mut sockets_storage = [SocketStorage::EMPTY; 1];
+    // ---- Per-session TCP sockets (MAX_SESSIONS slots) ----
+    static mut TCP_RX: [[u8; TCP_BUF]; e::MAX_SESSIONS] = [[0u8; TCP_BUF]; e::MAX_SESSIONS];
+    static mut TCP_TX: [[u8; TCP_BUF]; e::MAX_SESSIONS] = [[0u8; TCP_BUF]; e::MAX_SESSIONS];
+    let mut sockets_storage = [SocketStorage::EMPTY; e::MAX_SESSIONS];
     let mut sockets = SocketSet::new(&mut sockets_storage[..]);
-    let tcp_handle = sockets.add(tcp_socket);
+    let mut handles = [smoltcp::iface::SocketHandle::default(); e::MAX_SESSIONS];
+    for i in 0..e::MAX_SESSIONS {
+        let rx = unsafe { &mut *core::ptr::addr_of_mut!(TCP_RX[i]) };
+        let tx = unsafe { &mut *core::ptr::addr_of_mut!(TCP_TX[i]) };
+        let sock = TcpSocket::new(TcpBuffer::new(&mut rx[..]), TcpBuffer::new(&mut tx[..]));
+        handles[i] = sockets.add(sock);
+    }
 
     // Endpoint ordinals are DERIVED from the preset (manifest::preset::NET), not
     // hand-coded: the server side is TCP_REQ_RECV / TCP_REP_SEND.
     let req_ep = e::endpoint_named(manifest::ep_name(manifest::iface::TCP_REQ_RECV).as_bytes());
     let rep_ep = e::endpoint_named(manifest::ep_name(manifest::iface::TCP_REP_SEND).as_bytes());
+    // Multi-session gateway OPEN endpoint + per-zone ACL policy endpoint.
+    let net_open = e::endpoint_named(b"net-open-recv");
+    let net_policy = e::endpoint_named(b"net-policy-recv");
     e::log(0xF030 | ((if req_ep.is_some() {1u64} else {0}) << 16) | ((if rep_ep.is_some() {1u64} else {0}) << 20));
-    // If no service endpoints were granted, fall back to the built-in echo on port 7.
-    if req_ep.is_none() { let _ = sockets.get_mut::<TcpSocket>(tcp_handle).listen(7); }
+
+    let mut table = match net_open {
+        Some(op) => Some(e::SessionTable::new(op)),
+        None => None,
+    };
 
     e::log(READY);
     let mut polls: u64 = 0;
     loop {
         iface.poll(now(), &mut device, &mut sockets);
-        let s = sockets.get_mut::<TcpSocket>(tcp_handle);
-        let est = s.state() == TcpState::Established;
-        unsafe { TST.connected = est; }
-        // Re-arm a listener once the previous connection has fully closed.
-        if unsafe { TST.listen } && s.state() == TcpState::Closed {
-            let _ = s.listen(unsafe { TST.port });
+        // Per-session listen re-arm + connection state tracking.
+        for i in 0..e::MAX_SESSIONS {
+            let st = unsafe { &mut NSESS[i] };
+            if !st.live { continue; }
+            let s = sockets.get_mut::<TcpSocket>(handles[i]);
+            if st.listen_port != 0 && s.state() == TcpState::Closed {
+                let _ = s.listen(st.listen_port);
+            }
+            st.connected = s.state() == TcpState::Established;
         }
 
+        // Policy endpoint: ACL registrations from zone managers.
+        if let Some(pol) = net_policy {
+            let mut w = [0u64; 4];
+            let n = e::recvv_nb(pol, &mut w);
+            if n >= 3 && w[0] == NET_POLICY_OP {
+                acl_add(w[1], w[2] as u16);
+                e::log(0x7504 | ((w[1] as u64 & 0xffff) << 16) | ((w[2] as u64 & 0xffff) << 32)); // POLICY_ADDED
+            }
+        }
+
+        // Multi-session TCP gateway: accept new sessions (badge -> label).
+        if let Some(t) = table.as_mut() {
+            while t.accept().is_some() {}
+            if let Some((idx, op, arg)) = t.poll_req(|req| {
+                let s = &mut sockets.get_mut::<TcpSocket>(handles[req.session]);
+                match req.op {
+                    x if x == e::tcp::SOP_CONNECT => {
+                        let ipw = ((req.arg as u64) >> 16) as u32;
+                        let port = (req.arg & 0xffff) as u16;
+                        if !acl_allow(req.label, port) {
+                            e::log(0x7502 | ((port as u64) << 16)); // CONNECT_DENIED
+                            return Some(0);
+                        }
+                        let ip = ipw.to_le_bytes();
+                        let addr = smoltcp::wire::IpAddress::v4(ip[0], ip[1], ip[2], ip[3]);
+                        let remote = smoltcp::wire::IpEndpoint::new(addr, port);
+                        let local = smoltcp::wire::IpListenEndpoint { addr: None, port: 49152 + req.session as u16 };
+                        let ok = s.connect(iface.context(), remote, local).is_ok();
+                        if ok { unsafe { NSESS[req.session].label = req.label; NSESS[req.session].live = true; } }
+                        e::log(0x7503 | ((ok as u64) << 16) | ((port as u64) << 24)); // CONNECT_ALLOWED
+                        Some(if ok { 1 } else { 0 })
+                    }
+                    x if x == e::tcp::SOP_LISTEN => {
+                        let port = req.arg as u16;
+                        if !acl_allow(req.label, port) { return Some(0); }
+                        unsafe { NSESS[req.session].label = req.label; NSESS[req.session].listen_port = port; NSESS[req.session].live = true; }
+                        if s.state() != TcpState::Closed { s.abort(); }
+                        Some(if s.listen(port).is_ok() { 1 } else { 0 })
+                    }
+                    x if x == e::tcp::SOP_STATE => {
+                        Some(if s.state() == TcpState::Established { 1 } else { 0 })
+                    }
+                    x if x == e::tcp::SOP_CLOSE => {
+                        s.abort();
+                        unsafe { NSESS[req.session].listen_port = 0; NSESS[req.session].connected = false; }
+                        Some(0)
+                    }
+                    x if x == e::tcp::SOP_WRITE || x == e::tcp::SOP_READ => {
+                        let r = match req.data {
+                            Some(mut buf) => {
+                                let blen = buf.as_slice().len();
+                                if x == e::tcp::SOP_WRITE { do_write(s, buf.as_mut_slice(), blen) }
+                                else { do_read(s, buf.as_mut_slice(), blen) }
+                            }
+                            None => 0,
+                        };
+                        Some(r)
+                    }
+                    _ => Some(0),
+                }
+            }) { let _ = (idx, op, arg); }
+        }
+
+        // Legacy single-endpoint TCP terminal (root netclient / tcpver / simplefetch).
         if let (Some(req), Some(rep)) = (req_ep, rep_ep) {
             let mut w = [0u64; 8];
             let n = e::recvv_nb(req, &mut w);
             if n > 0 {
                 let op = w[0] & 0xFFFF_FFFF;
                 let arg = w[0] >> 32; // length for READ/WRITE
-                let s = sockets.get_mut::<TcpSocket>(tcp_handle);
+                let s = sockets.get_mut::<TcpSocket>(handles[0]);
                 if op == e::tcp::OP_OPEN {
                     let r = handle_open(s, iface.context(), &w[1..n]);
                     e::send(rep, if r {1} else {0});
@@ -362,8 +482,6 @@ pub extern "C" fn _start() -> ! {
                 } else if op == e::tcp::OP_STATE {
                     e::send(rep, if s.state()==TcpState::Established {1} else {0});
                 } else if op == e::tcp::OP_WRITE || op == e::tcp::OP_READ {
-                    // Map the client's data buffer (cap delivered with this request)
-                    // and stream bytes between it and the socket buffer.
                     let cap_len = arg.max(1) as usize;
                     let r = match e::recv_buffer(cap_len) {
                         Some(mut buf) => {

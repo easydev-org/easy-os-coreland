@@ -41,6 +41,11 @@ fn put_u64(buf: &mut [u8], off: usize, v: u64) -> usize {
     let mut i = 0; while i < 8 { buf[off + i] = b[i]; i += 1; }
     off + 8
 }
+fn put_iface(buf: &mut [u8], off: usize, name: &[u8], arg: u32) -> usize {
+    let mut o = put_u64(buf, off, name.len() as u64);
+    o = put_bytes(buf, o, name);
+    put_u64(buf, o, arg as u64)
+}
 fn put_bytes(buf: &mut [u8], off: usize, s: &[u8]) -> usize {
     let pad = (s.len() + 7) & !7;
     let mut i = 0; while i < s.len() { buf[off + i] = s[i]; i += 1; }
@@ -61,13 +66,14 @@ fn build_updated_fragment(buf: &mut [u8], nsleepy: usize) -> usize {
     o = put_u64(buf, o, p.len() as u64); o = put_bytes(buf, o, p);
     o = put_u64(buf, o, 0); // need
     o = put_u64(buf, o, 0); // persist
-    o = put_u64(buf, o, 2); // n_ifaces
+    o = put_u64(buf, o, 3); // n_ifaces
     let inf = b"subzone-admin";
     o = put_u64(buf, o, inf.len() as u64); o = put_bytes(buf, o, inf);
     o = put_u64(buf, o, 0); // iface arg
     let inf2 = b"fs-open-send";
     o = put_u64(buf, o, inf2.len() as u64); o = put_bytes(buf, o, inf2);
     o = put_u64(buf, o, 0); // iface arg
+    o = put_iface(buf, o, b"net-session", 9999); // allowed TCP port
     o = put_u64(buf, o, 0); // provides
     o = put_u64(buf, o, 1); // wants count
     o = put_u64(buf, o, 5); o = put_bytes(buf, o, b"echo2");
@@ -359,12 +365,29 @@ fn main() -> ! {
         }
     } else { false };
     e::log(0x63BD | ((fs_ok as u64) << 16));
+    // Per-zone network isolation: the zone fragment declares net-session with
+    // arg=9999 (allowed TCP port). The manager registered (zone label, 9999)
+    // with netstack's ACL and forwarded its net-open-send cap BADGED with the
+    // zone label. The service holds NO raw net-device.
+    let raw_net_dev = e::cap_slot_named(e::CAP_DEVICE, b"net-device").is_some();
+    let net_ok = if let Some(open_ep) = e::endpoint_named(b"net-open-send") {
+        if let Some(ts) = e::TcpSession::open(open_ep) {
+            let allow_conn = ts.connect([10, 0, 2, 2], 9999);
+            let deny_conn  = !ts.connect([10, 0, 2, 2], 9998);
+            let allow_list = ts.listen(9999);
+            let deny_list  = !ts.listen(1);
+            ts.close();
+            allow_conn && deny_conn && allow_list && deny_list
+        } else { false }
+    } else { false };
+    e::log(0x63D5 | ((net_ok as u64) << 16) | ((if raw_net_dev {1u64} else {0}) << 24));
+    let net_iso_ok = net_ok && !raw_net_dev;
     // The subzone manager starts its own service asynchronously; wait until it
     // logs its CFG_OK marker (0x6394) so the test observes a live subzone.
     let mut wt = 0u64;
     while !e::task_alive(sub as usize) && wt < 50 { e::sleep(10); wt += 1; }
     e::sleep(100);
-    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && res_ok && sc_ok && argv_ok && fs_ok && sub != u64::MAX && upd_ok {
+    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && res_ok && sc_ok && argv_ok && fs_ok && net_iso_ok && sub != u64::MAX && upd_ok {
         e::log(0x63B0); // ZONE_DYN_OK
         e::exit(0)
     } else {

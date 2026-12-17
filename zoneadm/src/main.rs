@@ -53,13 +53,16 @@ fn build_fragment(buf: &mut [u8]) -> usize {
     o = put_u64(buf, o, p.len() as u64); o = put_bytes(buf, o, p);
     o = put_u64(buf, o, 0); o = put_u64(buf, o, 0);
     // named interface list: [n_ifaces][name_len][name pad8][arg]
-    o = put_u64(buf, o, 2);
+    o = put_u64(buf, o, 3);
     let inf = b"subzone-admin";
     o = put_u64(buf, o, inf.len() as u64); o = put_bytes(buf, o, inf);
     o = put_u64(buf, o, 0);
     let inf2 = b"fs-open-send";
     o = put_u64(buf, o, inf2.len() as u64); o = put_bytes(buf, o, inf2);
     o = put_u64(buf, o, 0);
+    let inf3 = b"net-session";
+    o = put_u64(buf, o, inf3.len() as u64); o = put_bytes(buf, o, inf3);
+    o = put_u64(buf, o, 9999);
     o = put_u64(buf, o, 0); // provides
     o = put_u64(buf, o, 1); // wants count
     o = put_u64(buf, o, 5); o = put_bytes(buf, o, b"echo2");
@@ -93,7 +96,7 @@ fn main() -> ! {
     e::log(0x63CB);
     // Give the dynamic zone's manager time to spawn its services and run zonever
     // (zonever itself sleeps ~300 ticks across its dynamic-spawn + subzone checks).
-    e::sleep(3000);
+    e::sleep(5000);
     // Destroy the first dynamic zone (id 1) — kills the manager; kernel subtree-kill
     // reclaims the zone's services.
     e::send(ctl, DESTROY_ZONE | (1u64 << 32));
