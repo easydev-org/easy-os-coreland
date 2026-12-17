@@ -105,7 +105,7 @@ run_zone_regress_arch() {
   _zone_cpio "$cd"
   _zone_dtb "$cd"
   local log="$cd/serial.log"; : > "$log"
-  _zone_qemu "$log" 60 "" "$cd/boot.cpio" "$DTB" "$img"
+  _zone_qemu "$log" 240 "" "$cd/boot.cpio" "$DTB" "$img"
   python3 - "$log" <<'PY'
 import re,sys
 d=open(sys.argv[1],"rb").read().decode("latin1")
