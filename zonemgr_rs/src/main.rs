@@ -28,6 +28,7 @@ const OP_DECLARE: u64 = 1013;
 const OP_SUBZONE: u64 = 1014;   // admin only (subzone-admin): create a subzone
 const OP_SET_QUOTA: u64 = 1015; // admin only: arg = max dynamic services (quota)
 const OP_QUOTA: u64 = 1016;     // -> current dynamic quota (0 = unlimited)
+const OP_UPDATE_FRAG: u64 = 1017; // admin only: arg=0, cap=SharedPage [u64 len][fragment]
 const SUBZONE_FRAG: &[u8] = b"/etc/zone-sub.manifest";
 const SUBZONE_NAME: &[u8] = b"sub";
 
@@ -53,6 +54,10 @@ static mut DYN_PATH: [u64; MAX_DYN] = [0; MAX_DYN];
 /// dynamic spawn; declared services are always allowed (the fragment is the
 /// policy that authorizes them).
 static mut DYN_QUOTA: u64 = 0;
+/// The zone's active manifest fragment (copied at boot; replaced by OP_UPDATE_FRAG).
+const FRAG_MAX: usize = 60000;
+static mut FRAG_BUF: [u8; FRAG_MAX] = [0; FRAG_MAX];
+static mut FRAG_LEN: usize = 0;
 
 fn dyn_alive() -> u64 {
     let mut n = 0u64;
@@ -376,6 +381,25 @@ fn create_subzone() -> u64 {
     t as u64
 }
 
+/// Replace the zone's active fragment from a SharedPage cap delivered with the
+/// admin call: [u64 frag_len][fragment]. Converges immediately. Returns the new
+/// alive count, or u64::MAX on a bad/missing page.
+fn update_fragment() -> u64 {
+    let slot = e::last_cap_slot();
+    if slot < 0 { return u64::MAX; }
+    let va = match e::map_shared(slot as usize) { Some(v) => v, None => return u64::MAX };
+    let len = unsafe { core::ptr::read_unaligned(va as *const u64) } as usize;
+    if len == 0 || len > FRAG_MAX { e::log(0x6399); return u64::MAX; }
+    unsafe {
+        let src = e::slice_at(va + 8, len);
+        FRAG_BUF[..len].copy_from_slice(src);
+        FRAG_LEN = len;
+    }
+    e::log(0x6398 | ((len as u64 & 0xffff) << 16)); // FRAG_UPDATED len
+    reconcile_dynamics();
+    reconcile(unsafe { &FRAG_BUF[..FRAG_LEN] }) as u64
+}
+
 fn alive_count() -> u64 {
     let mut alive = 0u64;
     for i in 0..unsafe { NATIVE } {
@@ -401,7 +425,12 @@ fn main() -> ! {
     let zlen = unsafe { core::ptr::read_unaligned(base as *const u64) } as usize;
     let zpad = (zlen + 7) & !7;
     let flen = unsafe { core::ptr::read_unaligned((base + 8 + zpad) as *const u64) } as usize;
-    let frag = unsafe { e::slice_at(base + 8 + zpad + 8, flen) };
+    if flen > FRAG_MAX { e::log(CFG_BAD | (3 << 16)); e::exit(1); }
+    unsafe {
+        let src = e::slice_at(base + 8 + zpad + 8, flen);
+        FRAG_BUF[..flen].copy_from_slice(src);
+        FRAG_LEN = flen;
+    }
     e::log(CFG_OK | ((zlen as u64) << 16));
 
     // Control endpoints. "zone-ctl" = plain per-zone ops (spawn/kill/status/declare),
@@ -427,7 +456,7 @@ fn main() -> ! {
             None => 0,
         },
     };
-    let n = reconcile(frag);
+    let n = reconcile(unsafe { &FRAG_BUF[..FRAG_LEN] });
     e::log(0x6395 | ((n as u64) << 16));
     loop {
         // Non-blocking poll of both endpoints so a blocked recv on one cannot
@@ -437,10 +466,11 @@ fn main() -> ! {
             let op = w[0] & 0xffff_ffff;
             let arg = w[0] >> 32;
             let r = match op {
-                OP_RECONCILE => { reconcile_dynamics(); reconcile(frag) as u64 }
+                OP_RECONCILE => { reconcile_dynamics(); reconcile(unsafe { &FRAG_BUF[..FRAG_LEN] }) as u64 }
                 OP_SUBZONE => create_subzone(),
                 OP_SET_QUOTA => { unsafe { DYN_QUOTA = core::cmp::min(arg, MAX_DYN as u64); } 1 }
                 OP_QUOTA => unsafe { DYN_QUOTA },
+                OP_UPDATE_FRAG => update_fragment(),
                 _ => u64::MAX,
             };
             let _ = e::reply(r);
@@ -460,7 +490,7 @@ fn main() -> ! {
                     }
                     ok
                 }
-                OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA => { e::log(DENIED); u64::MAX }
+                OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG => { e::log(DENIED); u64::MAX }
                 _ => u64::MAX,
             };
             let _ = e::reply(r);
