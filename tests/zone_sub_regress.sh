@@ -104,9 +104,10 @@ sc_ok        = has(0x63BB)  # per-zone SC quota
 argv_ok      = has(0x63BC)  # zone argv/env startup channel
 fs_ok        = has(0x63BD)  # per-zone fs session-root isolation
 net_ok       = has(0x63D5)  # per-zone network ACL (allow 9999, deny 9998/1; no raw net-device)
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and dyn_ok
+netq_ok      = has(0x63D6)  # per-zone network connection quota
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and dyn_ok
 print("SEQ: ZONE_SUB_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

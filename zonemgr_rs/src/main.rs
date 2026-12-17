@@ -42,6 +42,10 @@ const OP_SC_QUOTA: u64 = 1026;      // -> SC quota
 const OP_SC_USED: u64 = 1027;       // -> ticks currently allocated from the quota
 const OP_ALLOC_SC: u64 = 1028;      // arg = budget ticks -> 1 / u64::MAX (quota exceeded)
 const OP_FREE_SC: u64 = 1029;       // arg = budget ticks -> 1
+// Per-zone network connection quota: max concurrent outbound CONNECT sessions
+// for the zone (0 = unlimited). Registered with netstack on set.
+const OP_SET_NET_QUOTA: u64 = 1030; // admin only: arg = max concurrent connects (0 = unlimited)
+const OP_NET_QUOTA: u64 = 1031;     // -> current network quota
 const SC_PERIOD: u64 = 100;
 // Zone-scoped name service (plain zone-ctl endpoint; per-zone private registry).
 // Wire: word0 = (name bytes up to 6, bits 16..63) | (op bits 0..15), with a cap.
@@ -109,6 +113,8 @@ static mut MEM_QUOTA: u64 = 0;
 /// shared by the zone's services. 0 = unlimited.
 static mut SC_QUOTA: u64 = 0;
 static mut SC_USED: u64 = 0;
+/// Per-zone network connection quota (0 = unlimited); also pushed to netstack.
+static mut NET_QUOTA: u64 = 0;
 
 fn mem_pool_init() {
     if unsafe { MEM_POOL } != usize::MAX { return; }
@@ -767,6 +773,14 @@ fn main() -> ! {
                 OP_UPDATE_FRAG => update_fragment(),
                 OP_ROLLBACK_FRAG => rollback_fragment(),
                 OP_GEN => unsafe { GEN_COUNT as u64 },
+                OP_SET_NET_QUOTA => {
+                    unsafe { NET_QUOTA = arg; }
+                    let pol = unsafe { NET_POLICY };
+                    let label = zone_label();
+                    if pol != 0 && label != 0 { e::sendv(pol, &[0x7502, label, arg]); }
+                    1
+                }
+                OP_NET_QUOTA => unsafe { NET_QUOTA },
                 OP_SET_SC_QUOTA => { unsafe { SC_QUOTA = arg; } 1 }
                 OP_SC_QUOTA => unsafe { SC_QUOTA },
                 OP_SC_USED => unsafe { SC_USED },
@@ -816,7 +830,8 @@ fn main() -> ! {
                 }
                 OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG | OP_ROLLBACK_FRAG | OP_GEN
                 | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_ALLOC_PAGES | OP_FREE_PAGES | OP_MEM_USED
-                | OP_SET_SC_QUOTA | OP_SC_QUOTA | OP_SC_USED | OP_ALLOC_SC | OP_FREE_SC => { e::log(DENIED); u64::MAX }
+                | OP_SET_SC_QUOTA | OP_SC_QUOTA | OP_SC_USED | OP_ALLOC_SC | OP_FREE_SC
+                | OP_SET_NET_QUOTA | OP_NET_QUOTA => { e::log(DENIED); u64::MAX }
                 _ => u64::MAX,
             };
             let _ = e::reply(r);

@@ -169,3 +169,14 @@ Tests assert marker `0x63D5` (`net_ok`): with allow-list port 9999 a session
 connects to 10.0.2.2:9999 and listens on 9999, while connect to 9999-1 and
 listen on port 1 are refused, and the service must not hold `net-device`.
 `zonever` only passes when both the fs and net isolation checks pass.
+
+### Per-zone network quota
+
+The manager also caps how many concurrent outbound TCP CONNECT sessions a zone
+may hold (`OP_SET_NET_QUOTA=1030`, admin only; `OP_NET_QUOTA=1031`). Setting a
+non-zero quota pushes `[0x7502, zone_label, quota]` to netstack's policy
+endpoint; netstack refuses further CONNECTs for that label with `0x7505`
+(`CONN_QUOTA_EXCEEDED`) until a session closes or the quota is lifted. Listen
+sessions are not counted (they are governed by the port ACL). `zonever` asserts
+marker `0x63D6`: quota=1 allows one connect, refuses a second concurrent
+connect, and lifting the quota allows connecting again.

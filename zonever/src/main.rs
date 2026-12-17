@@ -31,6 +31,8 @@ const OP_SC_QUOTA: u64 = 1026;
 const OP_SC_USED: u64 = 1027;
 const OP_ALLOC_SC: u64 = 1028;
 const OP_FREE_SC: u64 = 1029;
+const OP_SET_NET_QUOTA: u64 = 1030;
+const OP_NET_QUOTA: u64 = 1031;
 const NS_REGISTER: u64 = 0x7301;
 const NS_RESOLVE: u64 = 0x7302;
 const NS_OK: u64 = 1;
@@ -365,6 +367,35 @@ fn main() -> ! {
         }
     } else { false };
     e::log(0x63BD | ((fs_ok as u64) << 16));
+    // Per-zone network connection quota: set quota=1, connect one session to the
+    // allowed port -> ok; a second concurrent connect must be refused by the
+    // netstack per-zone quota (0x7505); lift quota and connect again -> ok.
+    let net_quota_ok = match adm_ep {
+        Some(a) => {
+            let _ = call(a, rep, OP_SET_NET_QUOTA, 1);
+            let q = call(a, rep, OP_NET_QUOTA, 0);
+            let ok2 = match e::endpoint_named(b"net-open-send") {
+                Some(open_ep) => {
+                    let s1 = e::TcpSession::open(open_ep);
+                    let s2 = e::TcpSession::open(open_ep);
+                    let c1 = match &s1 { Some(t) => t.connect([10, 0, 2, 2], 9999), None => false };
+                    let c2 = match &s2 { Some(t) => t.connect([10, 0, 2, 2], 9999), None => false };
+                    if let Some(t) = &s1 { t.close(); }
+                    if let Some(t) = &s2 { t.close(); }
+                    // lift quota; a fresh connect must succeed again
+                    let _ = call(a, rep, OP_SET_NET_QUOTA, 0);
+                    let s3 = e::TcpSession::open(open_ep);
+                    let c3 = match &s3 { Some(t) => t.connect([10, 0, 2, 2], 9999), None => false };
+                    if let Some(t) = &s3 { t.close(); }
+                    c1 && !c2 && c3
+                }
+                None => false,
+            };
+            q == 1 && ok2
+        }
+        None => false,
+    };
+    e::log(0x63D6 | ((net_quota_ok as u64) << 16));
     // Per-zone network isolation: the zone fragment declares net-session with
     // arg=9999 (allowed TCP port). The manager registered (zone label, 9999)
     // with netstack's ACL and forwarded its net-open-send cap BADGED with the
@@ -387,7 +418,7 @@ fn main() -> ! {
     let mut wt = 0u64;
     while !e::task_alive(sub as usize) && wt < 50 { e::sleep(10); wt += 1; }
     e::sleep(100);
-    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && res_ok && sc_ok && argv_ok && fs_ok && net_iso_ok && sub != u64::MAX && upd_ok {
+    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && res_ok && sc_ok && argv_ok && fs_ok && net_iso_ok && net_quota_ok && sub != u64::MAX && upd_ok {
         e::log(0x63B0); // ZONE_DYN_OK
         e::exit(0)
     } else {

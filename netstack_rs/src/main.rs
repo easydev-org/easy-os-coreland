@@ -305,10 +305,14 @@ static mut TST: Sess = Sess { listen: false, port: 0, connected: false };
 // is `[op=NET_POLICY, zone_label, port]`. A session may only connect to / listen
 // on a port registered for its label. No raw `net-device` is ever forwarded to a
 // zone service.
-const NET_POLICY_OP: u64 = 0x7501;
+const NET_POLICY_OP: u64 = 0x7501;       // policy: allow (label, port)
+const NET_POLICY_QUOTA_OP: u64 = 0x7502; // policy: max concurrent connects for label (0 = unlimited)
 const ACL_MAX: usize = 32;
 static mut ACL: [(u64, u16); ACL_MAX] = [(0, 0); ACL_MAX];
 static mut ACL_N: usize = 0;
+const NETQ_MAX: usize = 16;
+static mut NETQ: [(u64, u16); NETQ_MAX] = [(0, 0); NETQ_MAX];
+static mut NETQ_N: usize = 0;
 
 fn acl_allow(label: u64, port: u16) -> bool {
     if label == 0 { return false; }
@@ -325,6 +329,22 @@ fn acl_add(label: u64, port: u16) {
     let n = unsafe { ACL_N };
     if n < ACL_MAX { unsafe { ACL[n] = (label, port); ACL_N = n + 1; } }
 }
+fn net_quota(label: u64) -> u16 {
+    let n = unsafe { NETQ_N };
+    for i in 0..n {
+        let (l, q) = unsafe { NETQ[i] };
+        if l == label { return q; }
+    }
+    0
+}
+fn net_quota_set(label: u64, q: u16) {
+    if label == 0 { return; }
+    let n = unsafe { NETQ_N };
+    for i in 0..n {
+        if unsafe { NETQ[i].0 } == label { unsafe { NETQ[i].1 = q; } return; }
+    }
+    if n < NETQ_MAX { unsafe { NETQ[n] = (label, q); NETQ_N = n + 1; } }
+}
 
 /// Per-session socket state: one TCP socket per live session. The session's
 /// slot index (Request.session) is the key; smoltcp sockets are pre-allocated
@@ -334,8 +354,21 @@ struct NetSess {
     label: u64,
     listen_port: u16,
     connected: bool,
+    /// True when this session is an outbound CONNECT (counts against the label's
+    /// connection quota); false for LISTEN.
+    is_conn: bool,
 }
-static mut NSESS: [NetSess; e::MAX_SESSIONS] = [const { NetSess { live: false, label: 0, listen_port: 0, connected: false } }; e::MAX_SESSIONS];
+static mut NSESS: [NetSess; e::MAX_SESSIONS] = [const { NetSess { live: false, label: 0, listen_port: 0, connected: false, is_conn: false } }; e::MAX_SESSIONS];
+
+/// Count live outbound CONNECT sessions for `label` (quota accounting).
+fn active_conns(label: u64) -> u16 {
+    let mut n = 0u16;
+    for i in 0..e::MAX_SESSIONS {
+        let st = unsafe { &NSESS[i] };
+        if st.live && st.is_conn && st.label == label { n += 1; }
+    }
+    n
+}
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -408,6 +441,9 @@ pub extern "C" fn _start() -> ! {
             if n >= 3 && w[0] == NET_POLICY_OP {
                 acl_add(w[1], w[2] as u16);
                 e::log(0x7504 | ((w[1] as u64 & 0xffff) << 16) | ((w[2] as u64 & 0xffff) << 32)); // POLICY_ADDED
+            } else if n >= 3 && w[0] == NET_POLICY_QUOTA_OP {
+                net_quota_set(w[1], w[2] as u16);
+                e::log(0x7506 | ((w[1] as u64 & 0xffff) << 16) | ((w[2] as u64 & 0xffff) << 32)); // QUOTA_SET
             }
         }
 
@@ -424,19 +460,26 @@ pub extern "C" fn _start() -> ! {
                             e::log(0x7502 | ((port as u64) << 16)); // CONNECT_DENIED
                             return Some(0);
                         }
+                        // Per-zone connection quota: cap concurrent outbound
+                        // CONNECT sessions per zone label (0 = unlimited).
+                        let q = net_quota(req.label);
+                        if q != 0 && active_conns(req.label) >= q {
+                            e::log(0x7505 | ((port as u64) << 16)); // CONN_QUOTA_EXCEEDED
+                            return Some(0);
+                        }
                         let ip = ipw.to_le_bytes();
                         let addr = smoltcp::wire::IpAddress::v4(ip[0], ip[1], ip[2], ip[3]);
                         let remote = smoltcp::wire::IpEndpoint::new(addr, port);
                         let local = smoltcp::wire::IpListenEndpoint { addr: None, port: 49152 + req.session as u16 };
                         let ok = s.connect(iface.context(), remote, local).is_ok();
-                        if ok { unsafe { NSESS[req.session].label = req.label; NSESS[req.session].live = true; } }
+                        if ok { unsafe { NSESS[req.session].label = req.label; NSESS[req.session].live = true; NSESS[req.session].is_conn = true; } }
                         e::log(0x7503 | ((ok as u64) << 16) | ((port as u64) << 24)); // CONNECT_ALLOWED
                         Some(if ok { 1 } else { 0 })
                     }
                     x if x == e::tcp::SOP_LISTEN => {
                         let port = req.arg as u16;
                         if !acl_allow(req.label, port) { return Some(0); }
-                        unsafe { NSESS[req.session].label = req.label; NSESS[req.session].listen_port = port; NSESS[req.session].live = true; }
+                        unsafe { NSESS[req.session].label = req.label; NSESS[req.session].listen_port = port; NSESS[req.session].live = true; NSESS[req.session].is_conn = false; }
                         if s.state() != TcpState::Closed { s.abort(); }
                         Some(if s.listen(port).is_ok() { 1 } else { 0 })
                     }
@@ -445,7 +488,12 @@ pub extern "C" fn _start() -> ! {
                     }
                     x if x == e::tcp::SOP_CLOSE => {
                         s.abort();
-                        unsafe { NSESS[req.session].listen_port = 0; NSESS[req.session].connected = false; }
+                        unsafe {
+                            NSESS[req.session].listen_port = 0;
+                            NSESS[req.session].connected = false;
+                            NSESS[req.session].live = false;
+                            NSESS[req.session].is_conn = false;
+                        }
                         Some(0)
                     }
                     x if x == e::tcp::SOP_WRITE || x == e::tcp::SOP_READ => {
