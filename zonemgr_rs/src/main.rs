@@ -26,6 +26,8 @@ const OP_KILL: u64 = 1011;
 const OP_STATUS: u64 = 1012;
 const OP_DECLARE: u64 = 1013;
 const OP_SUBZONE: u64 = 1014;   // admin only (subzone-admin): create a subzone
+const OP_SET_QUOTA: u64 = 1015; // admin only: arg = max dynamic services (quota)
+const OP_QUOTA: u64 = 1016;     // -> current dynamic quota (0 = unlimited)
 const SUBZONE_FRAG: &[u8] = b"/etc/zone-sub.manifest";
 const SUBZONE_NAME: &[u8] = b"sub";
 
@@ -47,6 +49,16 @@ static mut STARTED: [bool; MAX_SVC] = [false; MAX_SVC];
 static mut DYN_TIDS: [usize; MAX_DYN] = [0; MAX_DYN];
 static mut DYN_DECLARED: [bool; MAX_DYN] = [false; MAX_DYN];
 static mut DYN_PATH: [u64; MAX_DYN] = [0; MAX_DYN];
+/// Per-zone dynamic-service quota (0 = unlimited, capped at MAX_DYN). Enforced on
+/// dynamic spawn; declared services are always allowed (the fragment is the
+/// policy that authorizes them).
+static mut DYN_QUOTA: u64 = 0;
+
+fn dyn_alive() -> u64 {
+    let mut n = 0u64;
+    for i in 0..MAX_DYN { if unsafe { DYN_TIDS[i] } != 0 && e::task_alive(unsafe { DYN_TIDS[i] }) { n += 1; } }
+    n
+}
 
 // Named-session endpoint registry: one endpoint per provides-name, minted once and
 // reused across restarts (so re-routing a restarted service does not leak).
@@ -267,6 +279,8 @@ fn reconcile(buf: &[u8]) -> usize {
 }
 
 fn dyn_spawn(path_id: u64) -> u64 {
+    let q = unsafe { DYN_QUOTA };
+    if q != 0 && dyn_alive() >= q { e::log(0x6397); return u64::MAX; } // QUOTA_EXCEEDED
     let path: &[u8] = match path_id { 1 => b"/bin/sleepy", _ => b"/bin/echocli2" };
     let img = match load_from_fs(path) { Some(i) => i, None => { return u64::MAX; } };
     let t = match e::spawn_suspended(img) { Some(t) => t, None => { return u64::MAX; } };
@@ -425,6 +439,8 @@ fn main() -> ! {
             let r = match op {
                 OP_RECONCILE => { reconcile_dynamics(); reconcile(frag) as u64 }
                 OP_SUBZONE => create_subzone(),
+                OP_SET_QUOTA => { unsafe { DYN_QUOTA = core::cmp::min(arg, MAX_DYN as u64); } 1 }
+                OP_QUOTA => unsafe { DYN_QUOTA },
                 _ => u64::MAX,
             };
             let _ = e::reply(r);
@@ -444,7 +460,7 @@ fn main() -> ! {
                     }
                     ok
                 }
-                OP_RECONCILE | OP_SUBZONE => { e::log(DENIED); u64::MAX }
+                OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA => { e::log(DENIED); u64::MAX }
                 _ => u64::MAX,
             };
             let _ = e::reply(r);
