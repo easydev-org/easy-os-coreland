@@ -16,6 +16,9 @@ W=/tmp/concw
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W"
 TGT="$S/target/x86_64-unknown-none/release"
+# Rebuild the embedded worker + verifier so the test never runs stale ELFs
+# (the committed .elf blobs go stale after any ABI/runtime change).
+( cd "$S" && cargo build --release --offline -p fsconcwver --bin fsconcw_worker >/dev/null 2>&1 && cp -f "$TGT/fsconcw_worker" fsconcwver/src/fsconcw_worker.elf && cargo build --release --offline -p fsconcwver --bin fsconcwver >/dev/null 2>&1 && cp -f "$TGT/fsconcwver" "$U/fsconcwver.elf" )
 for b in bootinit_rs virtio_blk_rs init_rs switchctl_rs minixfs_rs fsconcwver; do
   [ -x "$TGT/$b" ] && cp -f "$TGT/$b" "$U/$b.elf"
 done
