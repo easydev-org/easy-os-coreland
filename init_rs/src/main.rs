@@ -765,7 +765,10 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
         I::BLK_DATA_RW => {
             // The shared block-DMA page, named "blk-data" (the name the block driver
             // and the fs server both resolve via cap_slot_named(CAP_SHAREDPAGE,...)).
-            let _ = e::cap_copy_named(unsafe { FS_PAGE_SLOT } as usize, target, e::CAP_READ | e::CAP_WRITE, b"blk-data");
+            // Prefer the boot-provided blk-data cap (FS_PAGE_SLOT); on base-linux init
+            // mints blk-data itself (CAP[8]), so fall back to that slot.
+            let blk_slot = unsafe { if FS_PAGE_SLOT >= 0 { FS_PAGE_SLOT as usize } else { CAP[8] } };
+            let _ = e::cap_copy_named(blk_slot, target, e::CAP_READ | e::CAP_WRITE, b"blk-data");
         }
         I::FS_OPEN_SEND => {
             // Grant the client the fs server's OPEN endpoint (SEND|GRANT) so it can
