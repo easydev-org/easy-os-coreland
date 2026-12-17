@@ -26,6 +26,7 @@ members = [
     "sqfs_rs",
     "switchctl_rs",
     "zonemgr_rs",
+    "delegver",
     "zonever",
     "zoneadm",
     "virtio_blk_rs",

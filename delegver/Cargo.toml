@@ -1,0 +1,15 @@
+[package]
+name="delegver"
+version="0.1.0"
+edition="2021"
+[[bin]]
+name="delegver"
+path="src/main.rs"
+[[bin]]
+name="deleg_guest"
+path="src/guest.rs"
+[[bin]]
+name="deleg_bad"
+path="src/bad.rs"
+[dependencies]
+easyrt={workspace=true}
