@@ -217,6 +217,64 @@ impl Blk {
         0
     }
 
+    /// Multi-sector request: ONE virtqueue round-trip DMAs `nsec` consecutive
+    /// sectors (nsec*512 bytes <= 4 KiB) directly between the device and the shared
+    /// blk-data page at physical `data_p` (no copy). Use for bulk read/write so a
+    /// 4 MiB file is a handful of requests, not 8192.
+    fn request_bulk(&mut self, sector: u64, write: bool, data_p: u64, nsec: u64) -> i32 {
+        let req_v = self.qva + 3072;
+        let req_p = self.qphys + 3072;
+        let status_v = req_v + 16;
+        let status_p = req_p + 16;
+        let bytes = (nsec * 512) as u32;
+        unsafe {
+            core::ptr::write_volatile(req_v as *mut u32, if write { 1 } else { 0 });
+            core::ptr::write_volatile((req_v + 4) as *mut u32, 0);
+            core::ptr::write_volatile((req_v + 8) as *mut u64, sector);
+            core::ptr::write_volatile(status_v as *mut u8, 0xff);
+            {
+                let avail = (self.qva + 128) as *mut u16;
+                let used = (self.qva + 2048) as *const u16;
+                let mut spins: u64 = 0;
+                loop {
+                    let a = avail.add(1).read_volatile();
+                    let u = used.add(1).read_volatile();
+                    if a == u { break; }
+                    spins += 1;
+                    if spins > 200_000_000 { return -1; }
+                    core::hint::spin_loop();
+                }
+            }
+            let d = (self.qva as *mut Desc).add(0);
+            d.write(Desc { addr: req_p, len: 16, flags: 1, next: 1 });
+            d.add(1).write(Desc {
+                addr: data_p, len: bytes,
+                flags: if write { 1 } else { 1 | 2 },
+                next: 2,
+            });
+            d.add(2).write(Desc { addr: status_p, len: 1, flags: 2, next: 0 });
+            let avail = (self.qva + 128) as *mut u16;
+            let idx = avail.add(1).read_volatile();
+            avail.add(2 + (idx % self.qnum) as usize).write_volatile(0u16);
+            fence(Ordering::SeqCst);
+            avail.add(1).write_volatile(idx.wrapping_add(1));
+            fence(Ordering::SeqCst);
+        }
+        wr(self.base, R_QNOTIFY, 0);
+        let used = (self.qva + 2048) as *const u16;
+        let mut spins: u64 = 0;
+        while unsafe { used.add(1).read_volatile() } == self.last_used {
+            spins += 1;
+            if spins > 200_000_000 { return -1; }
+        }
+        self.last_used = unsafe { used.add(1).read_volatile() };
+        let isr = rd(self.base, R_ISTATUS);
+        wr(self.base, R_IACK, isr);
+        let st = unsafe { core::ptr::read_volatile(status_v as *const u8) };
+        if st != 0 { return -2; }
+        0
+    }
+
 }
 
 #[allow(unsafe_code)]
@@ -270,16 +328,10 @@ pub extern "C" fn _start() -> ! {
             // Loop single-sector requests (each is proven-reliable) — still one
             // cross-process round-trip for the whole run, which is where the IPC
             // saving comes from. Each request() copies into the client page.
-            let mut got = 0u64;
-            let mut i = 0u64;
-            let mut rc = 0i32;
-            while i < nsec {
-                let off = ((slot + i) as usize) * 512;
-                rc = blk.request(start + i, false, dva + off, dphys + off as u64);
-                if rc != 0 { break; }
-                got += 1;
-                i += 1;
-            }
+            let dpa = dphys + slot * 512;
+            let rc = blk.request_bulk(start, false, dpa, nsec);
+            let got = if rc == 0 { nsec } else { 0 };
+            let _ = dva;
             e::send(rep_ep(), (got << 32) | (if rc == 0 { 0 } else { 1 }));
             continue;
         }
@@ -295,16 +347,10 @@ pub extern "C" fn _start() -> ! {
                 e::send(rep_ep(), u64::MAX);
                 continue;
             }
-            let mut put = 0u64;
-            let mut i = 0u64;
-            let mut rc = 0i32;
-            while i < nsec {
-                let off = ((slot + i) as usize) * 512;
-                rc = blk.request(start + i, true, dva + off, dphys + off as u64);
-                if rc != 0 { break; }
-                put += 1;
-                i += 1;
-            }
+            let dpa = dphys + slot * 512;
+            let rc = blk.request_bulk(start, true, dpa, nsec);
+            let put = if rc == 0 { nsec } else { 0 };
+            let _ = dva;
             e::send(rep_ep(), (put << 32) | (if rc == 0 { 0 } else { 1 }));
             continue;
         }
