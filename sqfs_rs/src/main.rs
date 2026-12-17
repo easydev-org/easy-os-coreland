@@ -388,8 +388,15 @@ impl Fs {
                     out[produced..produced + n].copy_from_slice(&cb[..n]);
                     produced += n;
                 } else {
-                    let d = inflate(&cb[..sz], &mut out[produced..])?;
-                    produced += d;
+                    // Inflate into a full block-sized scratch, then copy only what
+                    // the file still needs. Passing out[produced..] directly lets a
+                    // full block write past a shorter tail buffer (miniz overruns
+                    // the client buffer near EOF -> store fault).
+                    let mut blk = [0u8; MAX_BLOCK];
+                    let d = inflate(&cb[..sz], &mut blk[..])?;
+                    let n = core::cmp::min(d, file_size - produced);
+                    out[produced..produced + n].copy_from_slice(&blk[..n]);
+                    produced += n;
                 }
             }
             loc += sz as u64;
