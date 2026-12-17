@@ -21,6 +21,11 @@ const OP_QUOTA: u64 = 1016;
 const OP_UPDATE_FRAG: u64 = 1017;
 const OP_ROLLBACK_FRAG: u64 = 1018;
 const OP_GEN: u64 = 1019;
+const OP_SET_MEM_QUOTA: u64 = 1020;
+const OP_MEM_QUOTA: u64 = 1021;
+const OP_ALLOC_PAGES: u64 = 1022;
+const OP_FREE_PAGES: u64 = 1023;
+const OP_MEM_USED: u64 = 1024;
 
 fn put_u64(buf: &mut [u8], off: usize, v: u64) -> usize {
     let b = v.to_le_bytes();
@@ -186,12 +191,32 @@ fn main() -> ! {
             && n5 == n0 + 1 && n6 == n0 && g6 == 1 && r3 == u64::MAX && n7 == n0 + 1;
     }
     e::log(0x63B5 | ((upd_ok as u64) << 16));
+    // Per-zone memory quota: set 16 pages; alloc 8 -> ok, alloc 8 -> ok,
+    // alloc 1 -> refused (quota), used == 16, free 4, alloc 4 -> ok.
+    let mem_ok = match adm_ep {
+        Some(a) => {
+            let _ = call(a, rep, OP_SET_MEM_QUOTA, 16);
+            let q = call(a, rep, OP_MEM_QUOTA, 0);
+            let a1 = call(a, rep, OP_ALLOC_PAGES, 8);
+            let a2 = call(a, rep, OP_ALLOC_PAGES, 8);
+            let a3 = call(a, rep, OP_ALLOC_PAGES, 1); // refused
+            let used1 = call(a, rep, OP_MEM_USED, 0);
+            let _ = call(a, rep, OP_FREE_PAGES, 4);
+            let a4 = call(a, rep, OP_ALLOC_PAGES, 4);
+            let used2 = call(a, rep, OP_MEM_USED, 0);
+            let _ = call(a, rep, OP_SET_MEM_QUOTA, 0);
+            let _ = call(a, rep, OP_FREE_PAGES, 16);
+            q == 16 && a1 == 1 && a2 == 1 && a3 == u64::MAX && used1 == 16 && a4 == 1 && used2 == 16
+        }
+        None => false,
+    };
+    e::log(0x63B8 | ((mem_ok as u64) << 16));
     // The subzone manager starts its own service asynchronously; wait until it
     // logs its CFG_OK marker (0x6394) so the test observes a live subzone.
     let mut wt = 0u64;
     while !e::task_alive(sub as usize) && wt < 50 { e::sleep(10); wt += 1; }
     e::sleep(100);
-    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && sub != u64::MAX && upd_ok {
+    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && sub != u64::MAX && upd_ok {
         e::log(0x63B0); // ZONE_DYN_OK
         e::exit(0)
     } else {

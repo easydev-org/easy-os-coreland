@@ -31,6 +31,12 @@ const OP_QUOTA: u64 = 1016;     // -> current dynamic quota (0 = unlimited)
 const OP_UPDATE_FRAG: u64 = 1017; // admin only: arg=0, cap=SharedPage [u64 len][fragment]
 const OP_ROLLBACK_FRAG: u64 = 1018; // admin only: restore the previous fragment generation
 const OP_GEN: u64 = 1019;           // admin only: -> current fragment generation count
+const OP_SET_MEM_QUOTA: u64 = 1020; // admin only: arg = page budget for the zone (0 = unlimited)
+const OP_MEM_QUOTA: u64 = 1021;     // -> memory quota in pages
+const OP_ALLOC_PAGES: u64 = 1022;   // arg = pages -> 1 / u64::MAX (quota exceeded)
+const OP_FREE_PAGES: u64 = 1023;    // arg = pages -> 1
+const OP_MEM_USED: u64 = 1024;      // -> pages currently allocated by the zone
+const POOL_PAGES: u64 = 512;
 const SUBZONE_FRAG: &[u8] = b"/etc/zone-sub.manifest";
 const SUBZONE_NAME: &[u8] = b"sub";
 
@@ -75,6 +81,41 @@ fn set_frag_slot(slot: usize, src: &[u8]) {
     unsafe {
         FRAGS[slot][..n].copy_from_slice(&src[..n]);
         GEN_LEN[slot] = n;
+    }
+}
+
+/// Per-zone memory quota: the manager is the zone's memory broker. Services in
+/// the zone request pages from it; it carves them from the zone's untyped pool
+/// and refuses requests that would exceed the zone's page budget. 0 = unlimited.
+static mut MEM_POOL: usize = usize::MAX;
+static mut MEM_USED: u64 = 0;   // quota accounting (alloc - free)
+static mut MEM_NEXT: u64 = 0;   // bump offset into the pool (never reused)
+static mut MEM_QUOTA: u64 = 0;
+
+fn mem_pool_init() {
+    if unsafe { MEM_POOL } != usize::MAX { return; }
+    match e::untyped_create(POOL_PAGES) {
+        Some(u) => unsafe { MEM_POOL = u; },
+        None => { e::log(0x639C); }
+    }
+}
+
+/// Allocate `pages` from the zone pool if within quota. Returns true on success.
+fn mem_alloc(pages: u64) -> bool {
+    if pages == 0 { return false; }
+    let q = unsafe { MEM_QUOTA };
+    let used = unsafe { MEM_USED };
+    let next = unsafe { MEM_NEXT };
+    if q != 0 && used + pages > q { e::log(0x639B); return false; } // QUOTA_EXCEEDED
+    if next + pages > POOL_PAGES { e::log(0x639B); return false; }
+    mem_pool_init();
+    let pool = unsafe { MEM_POOL };
+    if pool == usize::MAX { return false; }
+    // Carve a region from the zone's untyped pool at the bump offset (the untyped
+    // bitmap is per-page; freed quota is not reused in this simple allocator).
+    match e::region_create_from_untyped(pool, next * 4096, pages) {
+        Some(_rgn) => { unsafe { MEM_USED = used + pages; MEM_NEXT = next + pages; } true }
+        None => false,
     }
 }
 
@@ -510,6 +551,15 @@ fn main() -> ! {
                 OP_UPDATE_FRAG => update_fragment(),
                 OP_ROLLBACK_FRAG => rollback_fragment(),
                 OP_GEN => unsafe { GEN_COUNT as u64 },
+                OP_SET_MEM_QUOTA => { unsafe { MEM_QUOTA = arg; } 1 }
+                OP_MEM_QUOTA => unsafe { MEM_QUOTA },
+                OP_ALLOC_PAGES => if mem_alloc(arg) { 1 } else { u64::MAX },
+                OP_FREE_PAGES => {
+                    let used = unsafe { MEM_USED };
+                    unsafe { MEM_USED = used.saturating_sub(arg); }
+                    1
+                }
+                OP_MEM_USED => unsafe { MEM_USED },
                 _ => u64::MAX,
             };
             let _ = e::reply(r);
@@ -529,7 +579,8 @@ fn main() -> ! {
                     }
                     ok
                 }
-                OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG | OP_ROLLBACK_FRAG | OP_GEN => { e::log(DENIED); u64::MAX }
+                OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG | OP_ROLLBACK_FRAG | OP_GEN
+                | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_ALLOC_PAGES | OP_FREE_PAGES | OP_MEM_USED => { e::log(DENIED); u64::MAX }
                 _ => u64::MAX,
             };
             let _ = e::reply(r);
