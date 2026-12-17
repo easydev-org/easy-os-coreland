@@ -46,12 +46,17 @@ fn build_fragment(buf: &mut [u8]) -> usize {
     o = put_u64(buf, o, 5); o = put_bytes(buf, o, b"echo2");
     o = put_u64(buf, o, 0); // wants count
     o = put_u64(buf, o, u64::MAX); // PATH_MARKER
-    // service 2: ver, path /bin/zonever, wants echo2
+    // service 2: ver, path /bin/zonever, wants echo2, ifaces=[subzone-admin]
     o = put_u64(buf, o, 3); o = put_bytes(buf, o, b"ver");
     o = put_u64(buf, o, 0);
     let p = b"/bin/zonever";
     o = put_u64(buf, o, p.len() as u64); o = put_bytes(buf, o, p);
-    o = put_u64(buf, o, 0); o = put_u64(buf, o, 0); o = put_u64(buf, o, 0);
+    o = put_u64(buf, o, 0); o = put_u64(buf, o, 0);
+    // named interface list: [n_ifaces][name_len][name pad8][arg]
+    o = put_u64(buf, o, 1);
+    let inf = b"subzone-admin";
+    o = put_u64(buf, o, inf.len() as u64); o = put_bytes(buf, o, inf);
+    o = put_u64(buf, o, 0);
     o = put_u64(buf, o, 0); // provides
     o = put_u64(buf, o, 1); // wants count
     o = put_u64(buf, o, 5); o = put_bytes(buf, o, b"echo2");

@@ -20,12 +20,12 @@
 #![no_main]
 use easyrt as e;
 
-const OP_RECONCILE: u64 = 1001;
+const OP_RECONCILE: u64 = 1001; // admin only (subzone-admin)
 const OP_SPAWN: u64 = 1010;
 const OP_KILL: u64 = 1011;
 const OP_STATUS: u64 = 1012;
 const OP_DECLARE: u64 = 1013;
-const OP_SUBZONE: u64 = 1014;   // create a subzone: arg = 0 (fragment from VFS)
+const OP_SUBZONE: u64 = 1014;   // admin only (subzone-admin): create a subzone
 const SUBZONE_FRAG: &[u8] = b"/etc/zone-sub.manifest";
 const SUBZONE_NAME: &[u8] = b"sub";
 
@@ -33,6 +33,7 @@ const UP: u64 = 0x6390;
 const CFG_BAD: u64 = 0x6391;
 const SPAWNED: u64 = 0x6392;
 const CFG_OK: u64 = 0x6394;
+const DENIED: u64 = 0x6396; // OP_DENIED (privileged op on the non-admin endpoint)
 
 const MAX_SVC: usize = 16;
 const MAX_DYN: usize = 8;
@@ -131,6 +132,19 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
             };
             let ep = unsafe { REG_EP[ri] };
             let _ = e::cap_copy_named(ep, t, e::CAP_RECV | e::CAP_GRANT, nm);
+        }
+        // Privileged manager ops (reconcile/subzone) require the service to declare
+        // the subzone-admin interface in the zone fragment; grant it the admin ep.
+        let mut is_admin = false;
+        for k in 0..svc.ifaces.len() {
+            if let Some(it) = svc.ifaces.get(k) {
+                if it.ty == manifest::iface::SUBZONE_ADMIN { is_admin = true; }
+            }
+        }
+        if is_admin {
+            if let Some(adm) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-admin-ctl") {
+                let _ = e::cap_copy_named(adm, t, e::CAP_SEND | e::CAP_GRANT, b"zone-admin-ctl");
+            }
         }
         for k in 0..svc.wants.len() {
             let want = match svc.wants.get(k) { Some(x) => x, None => continue };
@@ -376,8 +390,9 @@ fn main() -> ! {
     let frag = unsafe { e::slice_at(base + 8 + zpad + 8, flen) };
     e::log(CFG_OK | ((zlen as u64) << 16));
 
-    // Control endpoint FIRST: use the one granted as "zone-ctl", or create our own
-    // and tag it, so reconcile() forwards it to the services it spawns.
+    // Control endpoints. "zone-ctl" = plain per-zone ops (spawn/kill/status/declare),
+    // forwarded to every service in the zone. "zone-admin-ctl" = privileged ops
+    // (reconcile/subzone), granted ONLY to services declaring subzone-admin.
     let ctl = match e::endpoint_named(b"zone-ctl") {
         Some(x) => x,
         None => match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
@@ -388,19 +403,40 @@ fn main() -> ! {
             None => 0,
         },
     };
+    let adm = match e::endpoint_named(b"zone-admin-ctl") {
+        Some(x) => x,
+        None => match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
+            Some(slot) => {
+                let _ = e::cap_copy_named(slot, e::self_tid() as usize, e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT, b"zone-admin-ctl");
+                e::cap_objid(slot).unwrap_or(0)
+            }
+            None => 0,
+        },
+    };
     let n = reconcile(frag);
     e::log(0x6395 | ((n as u64) << 16));
-    if ctl != 0 {
-        loop {
-            let w = e::recv(ctl);
-            let op = w & 0xffff_ffff;
-            let arg = w >> 32;
+    loop {
+        // Non-blocking poll of both endpoints so a blocked recv on one cannot
+        // starve the other.
+        let mut w = [0u64; 1];
+        if adm != 0 && e::recvv_nb(adm, &mut w) > 0 {
+            let op = w[0] & 0xffff_ffff;
+            let arg = w[0] >> 32;
             let r = match op {
                 OP_RECONCILE => { reconcile_dynamics(); reconcile(frag) as u64 }
+                OP_SUBZONE => create_subzone(),
+                _ => u64::MAX,
+            };
+            let _ = e::reply(r);
+            continue;
+        }
+        if ctl != 0 && e::recvv_nb(ctl, &mut w) > 0 {
+            let op = w[0] & 0xffff_ffff;
+            let arg = w[0] >> 32;
+            let r = match op {
                 OP_SPAWN => dyn_spawn(arg),
                 OP_KILL => dyn_kill(arg),
                 OP_STATUS => alive_count(),
-                OP_SUBZONE => create_subzone(),
                 OP_DECLARE => {
                     let mut ok = 0u64;
                     for i in 0..MAX_DYN {
@@ -408,12 +444,14 @@ fn main() -> ! {
                     }
                     ok
                 }
+                OP_RECONCILE | OP_SUBZONE => { e::log(DENIED); u64::MAX }
                 _ => u64::MAX,
             };
             let _ = e::reply(r);
+            continue;
         }
+        e::sleep(1);
     }
-    loop { e::sleep(1); }
 }
 
 e::easy_entry!(main);

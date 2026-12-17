@@ -46,17 +46,24 @@ fn main() -> ! {
     e::log(0x63A6 | ((n1 & 0xffff) << 16));
     e::log(0x63A7 | ((k & 0xffff) << 16));
     e::log(0x63A8 | ((n2 & 0xffff) << 16));
-    // Subzone: ask our manager to spawn a child zone-manager (its own fragment
-    // region + fs-open). It must be a child of the manager and start its own
-    // services; we do not share any other cap with it.
-    let sub = call(ctl, rep, OP_SUBZONE, 0);
+    // Privilege check: OP_SUBZONE on the plain zone-ctl endpoint must be DENIED.
+    let denied = call(ctl, rep, OP_SUBZONE, 0);
+    let denied_ok = denied == u64::MAX;
+    e::log(0x63B2 | ((denied_ok as u64) << 16));
+    // Subzone: ask our manager (via the admin endpoint, granted only because this
+    // service declares subzone-admin in the zone fragment) to spawn a child
+    // zone-manager (its own fragment region + fs-open).
+    let sub = match e::endpoint_named(b"zone-admin-ctl") {
+        Some(a) => call(a, rep, OP_SUBZONE, 0),
+        None => u64::MAX,
+    };
     e::log(0x63B1 | ((sub & 0xffff) << 16));
     // The subzone manager starts its own service asynchronously; wait until it
     // logs its CFG_OK marker (0x6394) so the test observes a live subzone.
     let mut wt = 0u64;
     while !e::task_alive(sub as usize) && wt < 50 { e::sleep(10); wt += 1; }
     e::sleep(100);
-    if n1 == n0 + 1 && k == 1 && n2 == n0 && sub != u64::MAX {
+    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && sub != u64::MAX {
         e::log(0x63B0); // ZONE_DYN_OK
         e::exit(0)
     } else {

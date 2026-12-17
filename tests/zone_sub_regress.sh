@@ -31,7 +31,7 @@ rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
 # own zone implicitly): echosrv2 provides "echo2"; zonever wants "echo2".
 python3 "$K/testprog/mkmanifest.py" "$W/zone-a.manifest" \
   "name=srva,path=/bin/echosrv2,persist=1,provides=echo2" \
-  "name=ver,path=/bin/zonever,persist=0,wants=echo2"
+  "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin"
 # Subzone fragment (used by zonemgr OP_SUBZONE): one sleepy service.
 python3 "$K/testprog/mkmanifest.py" "$W/zone-sub.manifest" \
   "name=subsleepy,path=/bin/sleepy,persist=1"
@@ -82,9 +82,10 @@ cfg_ok       = has(0x6394)
 dyn_ok       = has(0x63B0)
 spawned      = has(0x6392)
 sub_spawned  = has(0x63B1)
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and dyn_ok
+denied_priv  = has(0x63B2) and has(0x6396)  # privileged op denied on plain zone-ctl
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and dyn_ok
 print("SEQ: ZONE_SUB_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY
