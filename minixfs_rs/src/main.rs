@@ -341,11 +341,18 @@ impl Fs {
 
     /// Resolve an absolute path to an inode number, walking directories.
     fn lookup(&self, path: &[u8]) -> Option<usize> {
+        self.lookup_from(1, path)
+    }
+
+    /// Resolve `path` relative to `root` (per-session root inode). `..` is
+    /// rejected: a session cannot traverse out of its root subtree.
+    fn lookup_from(&self, root: usize, path: &[u8]) -> Option<usize> {
         let mut comps = SplitPath::new(path);
-        let mut cur = 1usize; // root
+        let mut cur = root;
         let mut ibuf = [0u8; INO_SIZE];
         while let Some(name) = comps.next() {
-            if name.is_empty() { continue; }
+            if name.is_empty() || name == b"." { continue; }
+            if name == b".." { return None; }
             if !self.read_inode(cur, &mut ibuf) || !self.ino_is_dir(&ibuf) { return None; }
             match self.dir_find(&ibuf, name) {
                 Some(child) => cur = child,
@@ -607,8 +614,9 @@ impl Fs {
         false
     }
 
-    /// Find the parent dir inode + final name for a path (for create).
-    fn lookup_parent(&self, path: &[u8]) -> Option<(usize, usize, usize)> {
+    /// Find the parent dir inode + final name for a path (for create), relative
+    /// to session `root`.
+    fn lookup_parent_from(&self, root: usize, path: &[u8]) -> Option<(usize, usize, usize)> {
         // returns (parent_ino, name_start, name_len) in `path`
         let mut last_slash = None;
         for i in (0..path.len()).rev() { if path[i] == b'/' { last_slash = Some(i); break; } }
@@ -616,11 +624,14 @@ impl Fs {
             Some(i) => (&path[..i], &path[i+1..]),
             None => (&path[..0], path),
         };
-        if name.is_empty() { return None; }
-        let parent = if parent_path.is_empty() { 1 } else { self.lookup(parent_path)? };
+        if name.is_empty() || name == b".." { return None; }
+        let parent = if parent_path.is_empty() { root } else { self.lookup_from(root, parent_path)? };
         // find name offset in original path
         let name_off = path.len() - name.len();
         Some((parent, name_off, name.len()))
+    }
+    fn lookup_parent(&self, path: &[u8]) -> Option<(usize, usize, usize)> {
+        self.lookup_parent_from(1, path)
     }
 
     fn dir_find(&self, dir_ino: &[u8; INO_SIZE], name: &[u8]) -> Option<usize> {
@@ -665,11 +676,49 @@ static mut PATHBUF: [u8; 256] = [0u8; 256];
 
 // ---- per-client SESSION server (Genode File_system session) ----------------
 
-struct MinixSrv;
+const SESSROOT_MAX: usize = 32;
+struct MinixSrv { roots: [(u64, u64); SESSROOT_MAX] }
+impl MinixSrv {
+    fn session_root(&self, req: &e::Request) -> usize {
+        for i in 0..SESSROOT_MAX {
+            if self.roots[i].0 == req.session_id && self.roots[i].0 != 0 { return self.roots[i].1 as usize; }
+        }
+        1
+    }
+    fn set_session_root(&mut self, label: u64, sid: u64, path: &[u8]) -> Result<u64, u32> {
+        let fs = unsafe { &*core::ptr::addr_of!(FS_STATIC) };
+        if label == 0 || e::name_hash(path) != label { return Err(e::fs::ERR_INVAL); }
+        let ino = match fs.lookup(path) { Some(i) => i, None => return Err(e::fs::ERR_NOENT) };
+        let mut ib = [0u8; INO_SIZE];
+        if !fs.read_inode(ino, &mut ib) || !fs.ino_is_dir(&ib) { return Err(e::fs::ERR_NOTDIR); }
+        let mut slot = None;
+        for i in 0..SESSROOT_MAX {
+            if self.roots[i].0 == 0 || self.roots[i].0 == sid { slot = Some(i); break; }
+        }
+        if let Some(i) = slot { self.roots[i] = (sid, ino as u64); }
+        Ok(1)
+    }
+}
 impl e::Server for MinixSrv {
     fn handle(&mut self, req: e::Request) -> e::Action {
         let op = req.op;
         let arg = req.arg;
+        if op == e::fs::SOP_SET_ROOT {
+            let req_label = req.label;
+            let req_sid = req.session_id;
+            let r = match req.data {
+                Some(b) => {
+                    let mut pbuf = [0u8; 256];
+                    let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
+                    pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
+                    self.set_session_root(req_label, req_sid, &pbuf[..pl])
+                }
+                None => Err(e::fs::ERR_INVAL),
+            };
+            let rep = match r { Ok(v) => e::Reply::ok(v), Err(e) => e::Reply::err(e) };
+            return e::Action::Reply(rep.word());
+        }
+        let root_ino = self.session_root(&req);
         let buf = req.data;
         let __r: Result<u64, u32> = (|| {
         let fs = unsafe { &*core::ptr::addr_of!(FS_STATIC) };
@@ -681,7 +730,7 @@ impl e::Server for MinixSrv {
                         let mut pbuf = [0u8; 256];
                         let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                         pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                        match fs.lookup(&pbuf[..pl]) {
+                        match fs.lookup_from(root_ino, &pbuf[..pl]) {
                             Some(ino) => {
                                 if !fs.read_inode(ino, &mut ibuf) { Err(e::fs::ERR_IO) }
                                 else if fs.ino_is_dir(&ibuf) { Err(e::fs::ERR_ISDIR) }
@@ -699,7 +748,7 @@ impl e::Server for MinixSrv {
                         let mut pbuf = [0u8; 256];
                         let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                         pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                        match fs.lookup(&pbuf[..pl]) {
+                        match fs.lookup_from(root_ino, &pbuf[..pl]) {
                             None => Err(e::fs::ERR_NOENT),
                             Some(ino) => {
                                 if !fs.read_inode(ino, &mut ibuf) { Err(e::fs::ERR_IO) }
@@ -726,7 +775,7 @@ impl e::Server for MinixSrv {
                         let path = &pbuf[..pl];
                         let dstart = e::fs::SESS_HDR;
                         let dlen = arg.saturating_sub(dstart as u32) as usize;
-                        let ino = match fs.lookup(path) {
+                        let ino = match fs.lookup_from(root_ino, path) {
                             Some(i) => i,
                             None => {
                                 let nino = fs.alloc_inode();
@@ -735,7 +784,7 @@ impl e::Server for MinixSrv {
                                 wr16(&mut ib, 0, 0o100644);
                                 ib[13] = 1;
                                 fs.write_inode(nino, &ib);
-                                if let Some((parent, noff, nlen)) = fs.lookup_parent(path) {
+                                if let Some((parent, noff, nlen)) = fs.lookup_parent_from(root_ino, path) {
                                     fs.dir_add(parent, &path[noff..noff+nlen], nino);
                                 }
                                 nino
@@ -752,7 +801,7 @@ impl e::Server for MinixSrv {
                         let mut pbuf = [0u8; 256];
                         let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                         pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                        match fs.lookup(&pbuf[..pl]) {
+                        match fs.lookup_from(root_ino, &pbuf[..pl]) {
                             Some(ino) => {
                                 if !fs.read_inode(ino, &mut ibuf) { Err(e::fs::ERR_IO) }
                                 else {
@@ -805,7 +854,7 @@ fn main() -> ! {
     // FS_STATIC is .bss-resident so the mount never lives on the (small) stack.
     if !Fs::load_into(unsafe { &mut *core::ptr::addr_of_mut!(FS_STATIC) }) { e::log(BAD); e::exit(1); }
 
-    e::serve_server_session(req_ep(), MinixSrv)
+    e::serve_server_session(req_ep(), MinixSrv { roots: [(0, 0); SESSROOT_MAX] })
 }
 
 static mut WHOLE: [u8; 65536] = [0u8; 65536];

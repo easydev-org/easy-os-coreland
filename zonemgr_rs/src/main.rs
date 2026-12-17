@@ -245,6 +245,13 @@ fn routed_add(t: usize) {
 }
 
 static mut FS_OPEN: u64 = 0;
+/// This zone's name (read from zone-cfg header) and its private fs root path
+/// "/z/<name>" (the manager badges its fs-open cap with name_hash(root) so the
+/// fs server binds every session to this root).
+static mut ZONE_NAME: [u8; 32] = [0; 32];
+static mut ZONE_NLEN: usize = 0;
+static mut ZONE_ROOT: [u8; 48] = [0; 48];
+static mut ZONE_RLEN: usize = 0;
 static mut FS_SESS: Option<e::FsSession> = None;
 static mut NOTIF: usize = 0;
 
@@ -320,6 +327,20 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
         // for a resource the zone does not have is denied (0x63DA).
         for k in 0..svc.ifaces.len() {
             if let Some(it) = svc.ifaces.get(k) {
+                if it.ty == manifest::iface::FS_OPEN_SEND {
+                    // Per-zone fs view: forward our fs-open cap BADGED with
+                    // name_hash("/z/<zone>"). The fs server keys the session root
+                    // off the badge (kernel-stamped), so the service cannot pick
+                    // another zone's root.
+                    if let Some(fs_slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"fs-open-send") {
+                        let root = unsafe { &ZONE_ROOT[..ZONE_RLEN] };
+                        let h = e::name_hash(root);
+                        let _ = e::cap_copy_named_badged(fs_slot, t, e::CAP_SEND | e::CAP_GRANT, b"fs-open-send", h);
+                    } else {
+                        e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16));
+                    }
+                    continue;
+                }
                 let (kind_tag, nm): (u64, &[u8]) = match it.ty {
                     manifest::iface::BLK_DATA_RW => (e::CAP_SHAREDPAGE, b"blk-data"),
                     manifest::iface::NET_DEVICE => (e::CAP_DEVICE, b"net-device"),
@@ -441,7 +462,13 @@ fn reconcile(buf: &[u8]) -> usize {
                 // Zone argv/env startup channel: map a startup page so the child
                 // receives argv/env (like init's services).
                 let argv: [&[u8]; 2] = [b"zone-svc", name];
-                let env: [&[u8]; 1] = [b"ZONE=1"];
+                let root = unsafe { &ZONE_ROOT[..ZONE_RLEN] };
+                let mut env2 = [0u8; 64];
+                let mut e2 = 0usize;
+                for &b in b"ZONE_FS_ROOT=" { env2[e2] = b; e2 += 1; }
+                for &b in root { env2[e2] = b; e2 += 1; }
+                let z2: &[u8] = &env2[..e2];
+                let env: [&[u8]; 2] = [b"ZONE=1", z2];
                 if let Some(sp) = e::build_startup_page(&argv, &env, &[]) {
                     let _ = e::map_into(t, sp, e::STARTUP_VA);
                 }
@@ -631,6 +658,17 @@ fn main() -> ! {
     let base = match e::region_map(rgn) { Some(v) => v, None => { e::log(CFG_BAD | (2 << 16)); e::exit(1); } };
     let zlen = unsafe { core::ptr::read_unaligned(base as *const u64) } as usize;
     let zpad = (zlen + 7) & !7;
+    unsafe {
+        let n = core::cmp::min(zlen, 32);
+        ZONE_NLEN = n;
+        let src = (base + 8) as *const u8;
+        for k in 0..n { ZONE_NAME[k] = *src.add(k); }
+        // root path = "/z/" + zone name (truncated to 44 bytes)
+        ZONE_ROOT[0] = b'/'; ZONE_ROOT[1] = b'z'; ZONE_ROOT[2] = b'/';
+        let rn = core::cmp::min(n, 44);
+        for k in 0..rn { ZONE_ROOT[3 + k] = ZONE_NAME[k]; }
+        ZONE_RLEN = 3 + rn;
+    }
     let flen = unsafe { core::ptr::read_unaligned((base + 8 + zpad) as *const u64) } as usize;
     if flen > FRAG_MAX { e::log(CFG_BAD | (3 << 16)); e::exit(1); }
     {

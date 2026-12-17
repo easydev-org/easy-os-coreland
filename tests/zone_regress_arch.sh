@@ -132,11 +132,15 @@ run_zone_sub_arch() {
   cp "$cd/zonemgr" "$cd/echosrv2" "$cd/zonever" "$cd/sleepy" "$cd/root/bin/"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/zone-a.manifest" \
     "name=srva,path=/bin/echosrv2,persist=1,provides=echo2" \
-    "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,blk-data-rw,net-device" >/dev/null 2>&1
+    "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,fs-open-send,blk-data-rw,net-device" >/dev/null 2>&1
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/zone-sub.manifest" \
     "name=subsleepy,path=/bin/sleepy,persist=1" >/dev/null 2>&1
   cp "$cd/zone-a.manifest" "$cd/root/etc/zone-a.manifest"
   cp "$cd/zone-sub.manifest" "$cd/root/etc/zone-sub.manifest"
+  mkdir -p "$cd/root/z/a" "$cd/root/z/b"
+  printf A > "$cd/root/z/a/inside.txt"
+  printf B > "$cd/root/z/b/inside.txt"
+  printf T > "$cd/root/top.txt"
   printf "x\n" > "$cd/root/placeholder.txt"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/manifest.bin" \
     --zone "a,cfg=/etc/zone-a.manifest,manager=zonemgr" \
@@ -171,9 +175,10 @@ ns_ok        = has(0x63B9) and has(0x63D2) and has(0x63D3) and has(0x63D4)
 res_ok       = has(0x63BA) and has(0x63DA)
 sc_ok        = has(0x63BB)
 argv_ok      = has(0x63BC)
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and dyn_ok
+fs_ok        = has(0x63BD)
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and dyn_ok
 sys.exit(0 if ok else 1)
 PY
   if [ $? -eq 0 ]; then echo "zone_sub_regress :: PASS"; else echo "zone_sub_regress :: FAIL"; fail=1; fi
@@ -195,6 +200,10 @@ run_zone_dyn_arch() {
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/zone-sub.manifest" \
     "name=subsleepy,path=/bin/sleepy,persist=1" >/dev/null 2>&1
   cp "$cd/zone-sub.manifest" "$cd/root/etc/zone-sub.manifest"
+  mkdir -p "$cd/root/z/dyn" "$cd/root/z/b"
+  printf A > "$cd/root/z/dyn/inside.txt"
+  printf B > "$cd/root/z/b/inside.txt"
+  printf T > "$cd/root/top.txt"
   printf "x\n" > "$cd/root/placeholder.txt"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/manifest.bin" \
     "name=zoneadm,path=/bin/zoneadm,persist=0,ifaces=zone-admin" >/dev/null 2>&1
@@ -227,11 +236,12 @@ ns_ok    = has(0x63B9) and has(0x63D2) and has(0x63D3) and has(0x63D4)
 res_ok   = has(0x63BA)
 sc_ok    = has(0x63BB)
 argv_ok  = has(0x63BC)
+fs_ok    = has(0x63BD)
 done    = has(0x63D0)
 destroyed = first_hi(0xEF64) == 1
-print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s dyn_ok=%s done=%s destroyed=%s" %
-      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, dyn_ok, done, destroyed))
-ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and dyn_ok and done and destroyed
+print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s dyn_ok=%s done=%s destroyed=%s" %
+      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, dyn_ok, done, destroyed))
+ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and dyn_ok and done and destroyed
 sys.exit(0 if ok else 1)
 PY
   if [ $? -eq 0 ]; then echo "zone_dyn_regress :: PASS"; else echo "zone_dyn_regress :: FAIL"; fail=1; fi

@@ -438,6 +438,53 @@ impl Fs {
         Some(core::cmp::min(produced, file_size))
     }
 
+    /// Resolve a path starting from an arbitrary directory inode (per-session
+    /// root). `..` is rejected: a session is confined to its root subtree.
+    fn lookup_from(&self, root: u64, want: &[u8]) -> Option<(u64, u16)> {
+        let mut cur = root;
+        let mut ibuf = [0u8; NAME_MAX];
+        let mut comps = SplitPath::new(want);
+        let mut found_type = 1u16;
+        while let Some(name) = comps.next() {
+            if name.is_empty() { continue; }
+            if name == b"." { continue; }
+            if name == b".." { return None; } // never traverse out of the root
+            self.inode(cur, &mut ibuf)?;
+            if rd16(&ibuf[..], 0) != 1 { return None; }
+            let block_idx = rd32(&ibuf, 16) as u64;
+            let file_size = rd16(&ibuf, 24) as usize;
+            let block_off = rd16(&ibuf, 26) as usize;
+            if file_size < 4 { return None; }
+            let total = file_size - 3;
+            let mut dbuf_buf = [0u8; META_BS];
+            let dbuf = &mut dbuf_buf[..];
+            let got = self.meta_at(self.sb.dir_tbl, block_idx, block_off, total, &mut dbuf[..])?;
+            let mut p = 0usize;
+            let mut matched: Option<(u64, u16)> = None;
+            while p < got {
+                let count = rd32(&dbuf[..], p) as usize;
+                let start = rd32(&dbuf[..], p + 4) as u64;
+                p += 12;
+                for _ in 0..(count + 1) {
+                    if p + 8 > got { break; }
+                    let offset = rd16(&dbuf[..], p) as u64;
+                    let etype = rd16(&dbuf[..], p + 4);
+                    let name_sz = rd16(&dbuf[..], p + 6) as usize;
+                    p += 8;
+                    if p + name_sz + 1 > got { break; }
+                    let nm = &dbuf[p..p + name_sz + 1];
+                    p += name_sz + 1;
+                    if nm == name { matched = Some(((start << 16) | offset, etype)); }
+                }
+            }
+            match matched {
+                Some((r, t)) => { cur = r; found_type = t; }
+                None => return None,
+            }
+        }
+        Some((cur, found_type))
+    }
+
     /// Look up an absolute path; returns (inode_ref, inode_type) or None.
     fn lookup(&self, want: &[u8]) -> Option<(u64, u16)> {
         let mut cur = self.sb.root_inode;
@@ -502,14 +549,58 @@ impl<'a> Iterator for SplitPath<'a> {
 // per-session open-file handle is needed, but each client still gets its OWN
 // endpoint + buffer — sessions are isolated and can be closed independently.
 // ---- sqfs as a unified `Server` (per-client Genode File_system session) ------
-struct SqfsServer { fs: Fs }
+const SESSROOT_MAX: usize = 32;
+struct SqfsServer { fs: Fs, roots: [(u64, u64); SESSROOT_MAX] }
+
+impl SqfsServer {
+    /// Find the per-session root inode for request `req`. Unseen sessions get the
+    /// global root. A session's root can only be set via SOP_SET_ROOT, which
+    /// requires the caller's open-endpoint badge to equal name_hash(root_path).
+    fn session_root(&self, req: &e::Request) -> u64 {
+        for i in 0..SESSROOT_MAX {
+            if self.roots[i].0 == req.session_id && self.roots[i].0 != 0 { return self.roots[i].1; }
+        }
+        self.fs.sb.root_inode
+    }
+    fn set_session_root(&mut self, label: u64, sid: u64, path: &[u8]) -> Result<u64, u32> {
+        // Policy: the root must be delegated via a badged open-endpoint cap.
+        if label == 0 || e::name_hash(path) != label { return Err(e::fs::ERR_INVAL); }
+        match self.fs.lookup(path) {
+            Some((iref, t)) if t == 1 || t == 8 => {
+                let mut slot = None;
+                for i in 0..SESSROOT_MAX {
+                    if self.roots[i].0 == 0 || self.roots[i].0 == sid { slot = Some(i); break; }
+                }
+                if let Some(i) = slot { self.roots[i] = (sid, iref); }
+                Ok(1)
+            }
+            _ => Err(e::fs::ERR_NOENT),
+        }
+    }
+}
 
 impl e::Server for SqfsServer {
     fn handle(&mut self, req: e::Request) -> e::Action {
-        let fs = &self.fs;
-        let buf = req.data;
         let mut ibuf = [0u8; INODE_MAX];
         let op = req.op;
+        if op == e::fs::SOP_SET_ROOT {
+            let req_label = req.label;
+            let req_sid = req.session_id;
+            let r = match req.data {
+                Some(b) => {
+                    let mut pbuf = [0u8; 256];
+                    let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
+                    pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
+                    self.set_session_root(req_label, req_sid, &pbuf[..pl])
+                }
+                None => Err(e::fs::ERR_INVAL),
+            };
+            let rep = match r { Ok(v) => e::Reply::ok(v), Err(e) => e::Reply::err(e) };
+            return e::Action::Reply(rep.word());
+        }
+        let root_ino = self.session_root(&req);
+        let fs = &self.fs;
+        let buf = req.data;
         // Every op returns Result<u64, errno>; encoded once at the end via the
         // unified reply envelope (bit63=error). This distinguishes "missing file"
         // (Err NOENT) from "0-byte file" (Ok(0)) — impossible with a raw 0.
@@ -519,7 +610,7 @@ impl e::Server for SqfsServer {
                     let mut pbuf = [0u8; 256];
                     let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                     pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                    match fs.lookup(&pbuf[..pl]) {
+                    match fs.lookup_from(root_ino, &pbuf[..pl]) {
                         Some((iref, _t)) => {
                             if fs.inode(iref, &mut ibuf[..]).is_some() {
                                 let ty = rd16(&ibuf[..], 0);
@@ -538,7 +629,7 @@ impl e::Server for SqfsServer {
                     let mut pbuf = [0u8; 256];
                     let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                     pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                    match fs.lookup(&pbuf[..pl]) {
+                    match fs.lookup_from(root_ino, &pbuf[..pl]) {
                         None => Err(e::fs::ERR_NOENT),
                         Some((iref, _t)) => {
                             if fs.inode(iref, &mut ibuf[..]).is_none() { Err(e::fs::ERR_IO) }
@@ -569,7 +660,7 @@ impl e::Server for SqfsServer {
                     let mut pbuf = [0u8; 256];
                     let pl = e::rd_cstr(b.as_slice(), 0).len().min(255);
                     pbuf[..pl].copy_from_slice(&e::rd_cstr(b.as_slice(), 0)[..pl]);
-                    match fs.lookup(&pbuf[..pl]) {
+                    match fs.lookup_from(root_ino, &pbuf[..pl]) {
                         None => Err(e::fs::ERR_NOENT),
                         Some((iref, _t)) => {
                             if fs.inode(iref, &mut ibuf[..]).is_none() { Err(e::fs::ERR_IO) }
@@ -622,7 +713,7 @@ fn main() -> ! {
     unsafe { PG = page_va; PG_LEN = page_len; }
     let fs = match Fs::load() { Some(f) => f, None => { e::log(BAD); e::exit(1); } };
     e::log(PARSED);
-    e::serve_server_session(req_ep(), SqfsServer { fs })
+    e::serve_server_session(req_ep(), SqfsServer { fs, roots: [(0, 0); SESSROOT_MAX] })
 }
 
 easyrt::easy_entry!(main);

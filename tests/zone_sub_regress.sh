@@ -31,7 +31,7 @@ rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
 # own zone implicitly): echosrv2 provides "echo2"; zonever wants "echo2".
 python3 "$K/testprog/mkmanifest.py" "$W/zone-a.manifest" \
   "name=srva,path=/bin/echosrv2,persist=1,provides=echo2" \
-  "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,blk-data-rw,net-device"
+  "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,fs-open-send,blk-data-rw,net-device"
 # Subzone fragment (used by zonemgr OP_SUBZONE): one sleepy service.
 python3 "$K/testprog/mkmanifest.py" "$W/zone-sub.manifest" \
   "name=subsleepy,path=/bin/sleepy,persist=1"
@@ -51,6 +51,10 @@ cp "$W/zonemgr" "$W/root/bin/zonemgr"
 cp "$W/echosrv2" "$W/root/bin/echosrv2"
 cp "$W/zonever" "$W/root/bin/zonever"
 cp "$W/sleepy" "$W/root/bin/sleepy"
+mkdir -p "$W/root/z/a" "$W/root/z/b"
+printf A > "$W/root/z/a/inside.txt"
+printf B > "$W/root/z/b/inside.txt"
+printf T > "$W/root/top.txt"
 cp "$W/zone-sub.manifest" "$W/root/etc/zone-sub.manifest"
 cp "$W/sleepy" "$W/root/bin/sleepy"
 cp "$W/zone-a.manifest" "$W/root/etc/zone-a.manifest"
@@ -90,9 +94,10 @@ ns_ok        = has(0x63B9) and has(0x63D2) and has(0x63D3) and has(0x63D4)  # zo
 res_ok       = has(0x63BA) and has(0x63DA)  # per-zone resource forwarding/denial
 sc_ok        = has(0x63BB)  # per-zone SC quota
 argv_ok      = has(0x63BC)  # zone argv/env startup channel
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and dyn_ok
+fs_ok        = has(0x63BD)  # per-zone fs session-root isolation
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and dyn_ok
 print("SEQ: ZONE_SUB_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

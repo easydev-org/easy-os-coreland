@@ -106,3 +106,33 @@ completes much faster).
 - `zone_sub_regress.sh` — per-zone manager, private fragment region, dynamic
   spawn/kill, admin-only subzone, quota, hot fragment update.
 - `zone_dyn_regress.sh` — dynamic zone create/destroy via `zone-admin`.
+
+## Per-zone filesystem isolation (seL4/Genode session-root model)
+
+A zone does not receive the raw `fs-open` cap. The zone manager holds the
+delegated `fs-open-send` cap and forwards it to a service only when the zone
+fragment declares `ifaces=fs-open-send`, minted with a **badge**
+(`CAP_COPY_NAMED` a3) whose value is `name_hash("/z/<zone>")` — the zone's
+private root path. The fs servers (`sqfs_rs`, `minixfs_rs`) use the kernel
+delivery badge as per-session policy state:
+
+- On `OPEN`, `SessionSlot.label` captures the badge of the caller's
+  open-endpoint cap (kernel-stamped; the client cannot forge it).
+- `SOP_SET_ROOT` (0x50) binds the session to a directory path. The server
+  accepts it only when `label != 0 && name_hash(path) == label`, resolves the
+  path in the shared tree, and records `(session_id -> root inode)`.
+- Every subsequent request (`SOP_SIZE/READ/WRITE/STAT`) resolves its path
+  **relative to that root**; `..` is rejected, and an unbadged/legacy session
+  only sees the global root.
+
+Consequences:
+- No separate slice server and no capacity partitioning: a zone sees a
+  subdirectory view of the shared tree; capacity/quota is accounted separately.
+- A zone cannot read outside its root: `..`, other-zone absolute paths, and
+  global-root paths all return ERR_NOENT; asking for a different root through a
+  zone-badged cap fails `SOP_SET_ROOT` (badge mismatch).
+- The zone manager passes the root path in the startup env (`ZONE_FS_ROOT=...`)
+  so a zone service can open its rooted session directly.
+
+Tests assert marker `0x63BD` (`fs_ok`): inside read succeeds, traversal into
+`/z/b` or `/top.txt` fails, and re-rooting to another zone's path is refused.

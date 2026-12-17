@@ -60,7 +60,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=43009b4#43009b4d8a5bc0880245893342a4385e04fd9445"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=00c56ce#00c56ce1cd33aedce752cd7d2e0e27b3123d2708"
 
 [[package]]
 name = "fsconcver"
@@ -325,7 +325,7 @@ dependencies = [
 [[package]]
 name = "wayland"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=c6d1938cbee649fb73b8e5fe085f68abb19bcfae#4f08d06c7413608d6ea69b6c61597919e286d93b"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?rev=c6d1938cbee649fb73b8e5fe085f68abb19bcfae#c6d1938cbee649fb73b8e5fe085f68abb19bcfae"
 
 [[package]]
 name = "wayland_client_rs"

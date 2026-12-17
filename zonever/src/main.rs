@@ -61,9 +61,12 @@ fn build_updated_fragment(buf: &mut [u8], nsleepy: usize) -> usize {
     o = put_u64(buf, o, p.len() as u64); o = put_bytes(buf, o, p);
     o = put_u64(buf, o, 0); // need
     o = put_u64(buf, o, 0); // persist
-    o = put_u64(buf, o, 1); // n_ifaces
+    o = put_u64(buf, o, 2); // n_ifaces
     let inf = b"subzone-admin";
     o = put_u64(buf, o, inf.len() as u64); o = put_bytes(buf, o, inf);
+    o = put_u64(buf, o, 0); // iface arg
+    let inf2 = b"fs-open-send";
+    o = put_u64(buf, o, inf2.len() as u64); o = put_bytes(buf, o, inf2);
     o = put_u64(buf, o, 0); // iface arg
     o = put_u64(buf, o, 0); // provides
     o = put_u64(buf, o, 1); // wants count
@@ -296,12 +299,72 @@ fn main() -> ! {
     let en = e::startup_env(0, &mut eb);
     let argv_ok = an == 8 && &ab[..8] == b"zone-svc" && en == 6 && &eb[..6] == b"ZONE=1";
     e::log(0x63BC | ((argv_ok as u64) << 16));
+    // Per-zone fs view (seL4/Genode session-root model): this service holds a
+    // BADGED fs-open-send cap (badge = name_hash("/z/<zone>")); opening a session
+    // rooted there confines all paths to that subtree. Reading "." inside works;
+    // a path into another zone, ".." traversal, and setting a different root are
+    // all refused.
+    let mut fsv = [0u8; 64];
+    let mut fl = 0usize;
+    for i in 0..e::startup_env_count() {
+        let mut tmp = [0u8; 64];
+        let n = e::startup_env(i, &mut tmp);
+        let e_ = &tmp[..n];
+        if e_.starts_with(b"ZONE_FS_ROOT=") {
+            let p = &e_[13..];
+            let m = core::cmp::min(p.len(), 64);
+            fsv[..m].copy_from_slice(&p[..m]);
+            fl = m;
+            break;
+        }
+    }
+    let root_path: [u8; 64] = fsv;
+    let mut inside_ok = false;
+    let mut escape_ok = false;
+    let mut setroot_ok = false;
+
+    let fs_ok = if fl > 0 {
+        match e::endpoint_named(b"fs-open-send") {
+            Some(fe) => {
+                // 1) open rooted session, read inside file (created by the test
+                //    image at <root>/inside.txt)
+                let r1 = e::FsSession::open_root(fe, &root_path[..fl]);
+                inside_ok = match r1 {
+                    Some(sess) => match sess.try_read_all(b"/inside.txt") {
+                        Ok((b, n)) => n == 1 && b.as_slice()[0] == b'A',
+                        Err(_) => false,
+                    },
+                    None => false,
+                };
+                // 2) escape attempts via a fresh ROOTED session must fail:
+                //    parent traversal, absolute other-zone path, global root file.
+                let r2 = e::FsSession::open_root(fe, &root_path[..fl]);
+                escape_ok = match r2 {
+                    Some(sess) => {
+                        let a = sess.try_read_all(b"/../b/inside.txt").is_err();
+                        let b = sess.try_read_all(b"/z/b/inside.txt").is_err();
+                        let c = sess.try_read_all(b"/top.txt").is_err();
+                        a && b && c
+                    }
+                    None => false,
+                };
+                // 3) a session with a DIFFERENT root must be refused at SOP_SET_ROOT
+                //    (badge mismatch: the kernel-stamped badge on the cap ties it
+                //    to exactly one root path; another path's hash differs).
+                let r3 = e::FsSession::open_root(fe, b"/z/b");
+                setroot_ok = r3.is_none();
+                inside_ok && escape_ok && setroot_ok
+            }
+            None => false,
+        }
+    } else { false };
+    e::log(0x63BD | ((fs_ok as u64) << 16));
     // The subzone manager starts its own service asynchronously; wait until it
     // logs its CFG_OK marker (0x6394) so the test observes a live subzone.
     let mut wt = 0u64;
     while !e::task_alive(sub as usize) && wt < 50 { e::sleep(10); wt += 1; }
     e::sleep(100);
-    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && res_ok && sc_ok && argv_ok && sub != u64::MAX && upd_ok {
+    if n1 == n0 + 1 && k == 1 && n2 == n0 && denied_ok && quota_ok && mem_ok && ns_ok && res_ok && sc_ok && argv_ok && fs_ok && sub != u64::MAX && upd_ok {
         e::log(0x63B0); // ZONE_DYN_OK
         e::exit(0)
     } else {

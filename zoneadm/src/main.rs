@@ -53,9 +53,12 @@ fn build_fragment(buf: &mut [u8]) -> usize {
     o = put_u64(buf, o, p.len() as u64); o = put_bytes(buf, o, p);
     o = put_u64(buf, o, 0); o = put_u64(buf, o, 0);
     // named interface list: [n_ifaces][name_len][name pad8][arg]
-    o = put_u64(buf, o, 1);
+    o = put_u64(buf, o, 2);
     let inf = b"subzone-admin";
     o = put_u64(buf, o, inf.len() as u64); o = put_bytes(buf, o, inf);
+    o = put_u64(buf, o, 0);
+    let inf2 = b"fs-open-send";
+    o = put_u64(buf, o, inf2.len() as u64); o = put_bytes(buf, o, inf2);
     o = put_u64(buf, o, 0);
     o = put_u64(buf, o, 0); // provides
     o = put_u64(buf, o, 1); // wants count
