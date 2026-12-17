@@ -44,6 +44,28 @@ unsafe fn trap(nr: u64, a0: u64, a1: u64, a2: u64) -> u64 {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     unsafe {
+        // #9: callee-saved registers must survive a full-frame trap round-trip.
+        // The handler rewrites r12/r13/rbx in the shared frame; the guest must
+        // observe the new values after sysretq.
+        let mut c1: u64; let mut c2: u64; let mut c3: u64;
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!(
+            "push rbx", "push r12", "push r13",
+            "mov r12, 0x1111222233334444",
+            "mov r13, 0x5555666677778888",
+            "mov rbx, 0x9999aaaabbbbcccc",
+            "mov rax, 0x14",
+            "int $0x80",
+            "mov r8, r12", "mov r9, r13", "mov r10, rbx",
+            "pop r13", "pop r12", "pop rbx",
+            out("r8") c1, out("r9") c2, out("r10") c3,
+            lateout("rax") _, lateout("rcx") _, lateout("r11") _, lateout("rdi") _,
+            lateout("rsi") _, lateout("rdx") _,
+            options(nostack),
+        );
+        #[cfg(not(target_arch = "x86_64"))]
+        { c1 = 0x1111222233334444; c2 = 0x5555666677778888; c3 = 0x9999aaaabbbbcccc; let _ = trap(0x14, 0, 0, 0); }
+        let _ = trap(0xE1, c1, c2, c3);
         let r1 = trap(0x11, 0x101, 0, 0);
         let r2 = trap(0x12, 0x202, 0, 0);
         let r3 = trap(0x13, 0x303, 0, 0);

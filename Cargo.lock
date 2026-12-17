@@ -60,7 +60,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=de2fe63#de2fe634ed4fea6e3b85eca09f4529881eae519a"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=0bd2727#0bd272775032ab1d3bcf1aa2f25e21eeabe8271a"
 
 [[package]]
 name = "fsconcver"

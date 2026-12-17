@@ -54,6 +54,7 @@ fn main() -> ! {
     if !e::start_task(g) { e::log(0x64A7); e::exit(1); }
     let mut calls = 0u64;
     let mut observed = [0u64; 3];
+    let mut callee = [0u64; 3];
     loop {
         let _ = e::wait_notify(notif);
         // Read the arch trap frame straight out of the shared page.
@@ -73,6 +74,36 @@ fn main() -> ! {
             let _ = e::resume_task(g);
             break;
         }
+        if nr == 0xE1 {
+            callee[0] = rd(reg::A0);
+            callee[1] = rd(reg::A1);
+            callee[2] = rd(reg::A2);
+            let _ = e::resume_task(g);
+            continue;
+        }
+        if nr == 0x14 {
+            // #9: handler rewrites the callee-saved registers in the shared frame;
+            // the guest must observe the new values after sysretq.
+            let mut buf = [0u64; 64];
+            for i in 0..64 {
+                let mut v = 0u64;
+                for k in 0..8 { v |= (frame[i * 8 + k] as u64) << (k * 8); }
+                buf[i] = v;
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                buf[0] = 0xAAAA0000AAAA0001;  // r15
+                buf[1] = 0xAAAA0000AAAA0002;  // r14
+                buf[2] = 0xAAAA0000AAAA0003;  // r13
+                buf[3] = 0xAAAA0000AAAA0004;  // r12
+                buf[8] = 0xAAAA0000AAAA0005;  // rbp
+                buf[13] = 0xAAAA0000AAAA0006; // rbx
+            }
+            let dst = e::slice_at_mut(tf_va, 64 * 8);
+            for i in 0..64 { for k in 0..8 { dst[i * 8 + k] = (buf[i] >> (k * 8)) as u8; } }
+            let _ = e::resume_task(g);
+            continue;
+        }
         let ret = match nr { 0x11 => 0x1000, 0x12 => 0x2000, 0x13 => 0x3000, _ => 0xBAD };
         calls += 1;
         // Write the translated return value into the shared frame, then resume.
@@ -89,7 +120,27 @@ fn main() -> ! {
         if calls > 8 { e::log(0x64A9); e::exit(1); }
     }
     let _ = e::task_kill(g);
-    let deleg_ok = calls == 3 && observed[0] == 0x1000 && observed[1] == 0x2000 && observed[2] == 0x3000;
+    #[cfg(target_arch = "x86_64")]
+    let callee_ok = callee[0] == 0xAAAA0000AAAA0004 && callee[1] == 0xAAAA0000AAAA0003 && callee[2] == 0xAAAA0000AAAA0006;
+    #[cfg(not(target_arch = "x86_64"))]
+    let callee_ok = true;
+    // #12: register API + TLS + exit-code query.
+    let mut rbuf = [0u64; 64];
+    let rr = e::read_regs(g, &mut rbuf).unwrap_or(0);
+    let wr = e::write_regs(g, &rbuf[..22]).unwrap_or(0);
+    let regs_ok = rr > 0 && wr == 22;
+    let tls_ok = e::set_tls(g, 0x1234_5678) && e::get_tls(g) == Some(0x1234_5678);
+    e::log(0x64C6 | ((observed[0] & 0xffff) << 16));
+    e::log(0x64C7 | ((observed[1] & 0xffff) << 16));
+    e::log(0x64C8 | ((observed[2] & 0xffff) << 16));
+    e::log(0x64C0 | ((callee[0] & 0xffff) << 16));
+    e::log(0x64C1 | ((callee[1] & 0xffff) << 16));
+    e::log(0x64C2 | ((callee[2] & 0xffff) << 16));
+    e::log(0x64C3 | (((rr as u64) & 0xffff) << 16));
+    e::log(0x64C4 | (((wr as u64) & 0xffff) << 16));
+    e::log(0x64C5 | ((tls_ok as u64) << 16) | ((regs_ok as u64) << 17) | ((callee_ok as u64) << 18));
+    let deleg_ok = calls == 3 && observed[0] == 0x1000 && observed[1] == 0x2000 && observed[2] == 0x3000
+        && callee_ok && regs_ok && tls_ok;
     e::log(0x64B0 | ((calls & 0xffff) << 16));
     e::log(0x64B1 | ((observed[0] & 0xffff) << 16));
 
@@ -111,7 +162,8 @@ fn main() -> ! {
     if !mapped { e::log(0x64AB); e::exit(1); }
     let _ = e::start_task(b);
     let code = e::wait(b);
-    let issue5_ok = code == 0;
+    let exit_ok = e::task_exit_code(b) == Some(0);
+    let issue5_ok = code == 0 && exit_ok;
     e::log(0x64B2 | (((code as u64) & 0xffff) << 16));
     if deleg_ok && issue5_ok {
         e::log(0x64E0); // DELEG_ALL_OK
