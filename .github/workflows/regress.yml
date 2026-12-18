@@ -249,7 +249,9 @@ jobs:
 
   riscv-system:
     name: regress-riscv64-vm
-    runs-on: ubuntu-26.04
+    # TCG on the ARM64 runner (same policy as aarch64-system: no x86 host
+    # emulating cross-arch; both arm and riscv TCG boot on ubuntu-26.04-arm).
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 40
     steps:
       - name: Checkout servers (tests + this repo)
@@ -278,7 +280,7 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup target add riscv64gc-unknown-none-elf
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-riscv device-tree-compiler ipxe-qemu
+          sudo apt-get install -y --no-install-recommends qemu-system-misc device-tree-compiler ipxe-qemu || sudo apt-get install -y --no-install-recommends qemu-system-riscv device-tree-compiler ipxe-qemu
           qemu-system-riscv64 --version | head -1
           rustc --version
 
