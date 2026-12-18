@@ -16,7 +16,14 @@ name: regress
 on:
   # MANUAL ONLY: no push/PR auto-trigger. Run from the Actions tab, or dispatch
   # via the Actions API workflow_dispatch endpoint.
+  #   suite=smoke  -> fast kernel-mechanism + core-service gate (~40s)
+  #   suite=full   -> full regression (default)
   workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Test suite for the amd64 VM job (smoke|full)'
+        required: false
+        default: 'full'
 
 env:
   ORG: easydev-org
@@ -493,7 +500,7 @@ jobs:
           sudo chmod 666 /dev/kvm
           ls -l /dev/kvm
           cd userland/build/deps/easy-os-servers
-          bash tests/run_regress.sh 2>&1 | tee "${{ github.workspace }}/regress.log"
+          bash tests/run_regress.sh --suite "${{ github.event.inputs.suite || 'full' }}" 2>&1 | tee "${{ github.workspace }}/regress.log"
 
       - name: Upload regress + serial logs on failure
         if: failure()

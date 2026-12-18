@@ -12,10 +12,29 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE/.."
 
+# Suite selection: `--suite smoke` runs the fast kernel-mechanism + core-service
+# tests (~40s); `--suite full` (default) runs everything.
+SUITE=full
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --suite) SUITE="${2:-full}"; shift 2 ;;
+    --suite=*) SUITE="${1#--suite=}"; shift ;;
+    *) echo "usage: run_regress.sh [--suite smoke|full]" >&2; exit 2 ;;
+  esac
+done
+
 # Order: cheap/foundational first, long/heavy last. Keep in sync with the suite.
-TESTS="fs_regress minix_regress minix_write idl_regress fs_conc_regress fs_concw_regress \
+SMOKE_TESTS="fs_regress minix_regress idl_regress net_regress session_regress name_regress \
+live_regress deleg_regress cow_regress fork_regress huge_regress"
+FULL_TESTS="fs_regress minix_regress minix_write idl_regress fs_conc_regress fs_concw_regress \
 net_regress simplefetch_regress session_regress name_regress live_regress reap_regress \
 resilience_regress route_regress deleg_regress cow_regress fork_regress huge_regress desktop_regress zone_regress zone_sub_regress zone_dyn_regress"
+case "$SUITE" in
+  smoke) TESTS="$SMOKE_TESTS" ;;
+  full)  TESTS="$FULL_TESTS" ;;
+  *) echo "unknown suite '$SUITE' (smoke|full)" >&2; exit 2 ;;
+esac
+echo "SUITE $SUITE"
 
 # Load-sensitive STRESS tests: these assert perfect per-client-isolation under
 # heavy CPU contention. On a 2-vCPU shared CI runner the scheduling jitter can
