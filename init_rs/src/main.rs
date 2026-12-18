@@ -484,9 +484,22 @@ fn main() -> ! {
                 SWITCH => {
                     if let (Some(mb), Some(cp)) = (e::region_map(manifest_slot), ctl_page) {
                         let l = manifest_len_at(cp);
-                        e::slice_at_mut(mb, l).copy_from_slice(&e::slice_at(cp, l));
-                        nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rzone, &mut rzlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
-                        e::log(0xEF05 | ((nalive as u64) << 16));
+                        // Validate the staged manifest before copying: magic + a
+                        // successful parse of every service and zone record. A bad
+                        // stage (or a too-large page) is rejected with NO partial
+                        // copy into the live manifest region (two-phase apply).
+                        let staged_ok = l > 24 && l <= mlen && {
+                            let buf = e::slice_at(cp, l);
+                            manifest::parse(buf, |_s: manifest::Service| {}).is_ok()
+                                && manifest::parse_zones(buf, |_z: manifest::Zone| {}).is_ok()
+                        };
+                        if staged_ok {
+                            e::slice_at_mut(mb, l).copy_from_slice(&e::slice_at(cp, l));
+                            nalive = reconcile(e::slice_at(mb, mlen), &mut rname, &mut rlen, &mut rzone, &mut rzlen, &mut rifaces, &mut rifn, &mut rtid, nalive, notif);
+                            e::log(0xEF05 | ((nalive as u64) << 16));
+                        } else {
+                            e::log(0xEF09); // SWITCH_REJECTED (bad staged manifest)
+                        }
                     }
                 }
                 ROLLBACK => {
@@ -644,6 +657,25 @@ fn manifest_len_at(base: usize) -> usize {
         // SAFETY: single-threaded no_std static or kernel-mapped memory access.
         let el = unsafe { r64m(p, off) }; off += 8;
         if el != u64::MAX { off += ((el as usize) + 7) & !7; }
+    }
+    if ver >= 3 {
+        // v3 zones section: [count] then per zone [name][cfg][manager], each
+        // length-prefixed + pad8. Bounded by the manifest region so a malformed
+        // count cannot walk past the page.
+        let nz = unsafe { r64m(p, off) } as usize;
+        if nz <= manifest::MAX_SERVICES {
+            let mut o2 = off + 8;
+            let mut ok = true;
+            for _ in 0..nz {
+                for _ in 0..3 {
+                    let l = unsafe { r64m(p, o2) } as usize;
+                    if l > manifest::MAX_NAME || o2 + 8 + ((l + 7) & !7) > 65536 { ok = false; break; }
+                    o2 += 8 + ((l + 7) & !7);
+                }
+                if !ok { break; }
+            }
+            if ok { return o2; }
+        }
     }
     off
 }

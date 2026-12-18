@@ -223,6 +223,7 @@ pub extern "C" fn _start() -> ! {
     // manifest and spawns the services FROM THE ROOTFS via the VFS. init then stays
     // resident as a reconcile supervisor.
     let mut switch_handle: Option<(usize, usize, usize, usize)> = None; // (mva, mr, init_tid, mlen)
+    let mut live_region: Option<usize> = None; // init's manifest region (shared READ-ONLY with switchctl)
     if let (Some(init_img), Some(manifest)) = (
         load(b"bin/init").or_else(|| load(b"/bin/init")),
         load(b"etc/manifest").or_else(|| load(b"/etc/manifest")),
@@ -245,6 +246,7 @@ pub extern "C" fn _start() -> ! {
                         let _ = e::start_task(it);
                         e::log(0xB0D2);
                         switch_handle = Some((mva, mr, it, mlen));
+                        live_region = Some(mr);
                     }
                 }
             }
@@ -298,11 +300,41 @@ pub extern "C" fn _start() -> ! {
             }
             // Give init the control page as its SP#1 (so it can stage on SWITCH).
             let _ = e::cap_copy_named(ctl, it, e::CAP_READ | e::CAP_WRITE, b"manifest-ctl");
-            // Spawn the switchctl CLI: it needs ep95 SEND + the control page (SP#0).
+            // Spawn the switchctl CLI: it needs ep95 SEND, the control page
+            // (manifest-ctl), a READ-ONLY view of init's live manifest region
+            // (live-manifest, for diffing), and the fs OPEN endpoint + control
+            // page so it can read a target manifest from the VFS.
             if let Some(cli) = load(b"bin/switchctl").or_else(|| load(b"/bin/switchctl")) {
-                if let Some(ct) = e::spawn(cli) {
+                if let Some(ct) = e::spawn_suspended(cli) {
                     let _ = e::cap_copy_named(ctl, ct, e::CAP_READ | e::CAP_WRITE, b"manifest-ctl");
+                    if let Some(lr) = live_region {
+                        let _ = e::cap_copy_named(lr, ct, e::CAP_READ, b"live-manifest");
+                    }
                     grant_ep_named(ct, EP_CTL, manifest::endpoint::CTL, e::CAP_SEND);
+                    grant_ep_named(ct, EP_FS_OPEN, b"fs-open-send", e::CAP_SEND);
+                    // Optional argv from /etc/switch.argv (whitespace-separated).
+                    let mut argv_store: [[u8; 96]; 8] = [[0u8; 96]; 8];
+                    let mut argn = [0usize; 8];
+                    let mut nargs = 0usize;
+                    if let Some(conf) = load(b"etc/switch.argv").or_else(|| load(b"/etc/switch.argv")) {
+                        let mut i = 0usize;
+                        while i < conf.len() && nargs < 8 {
+                            while i < conf.len() && (conf[i] == b' ' || conf[i] == b'\n' || conf[i] == b'\t' || conf[i] == b'\r') { i += 1; }
+                            if i >= conf.len() { break; }
+                            let st = i;
+                            while i < conf.len() && conf[i] != b' ' && conf[i] != b'\n' && conf[i] != b'\t' && conf[i] != b'\r' { i += 1; }
+                            let l = core::cmp::min(i - st, 96);
+                            argv_store[nargs][..l].copy_from_slice(&conf[st..st + l]);
+                            argn[nargs] = l;
+                            nargs += 1;
+                        }
+                    }
+                    let mut argrefs: [&[u8]; 8] = [b""; 8];
+                    for k in 0..nargs { argrefs[k] = &argv_store[k][..argn[k]]; }
+                    if let Some(sp) = e::build_startup_page(&argrefs[..nargs], &[], &[]) {
+                        let _ = e::map_into(ct, sp, e::STARTUP_VA);
+                    }
+                    let _ = e::start_task(ct);
                     e::log(0xB0D3); // switchctl (CLI) spawned
                 }
             }

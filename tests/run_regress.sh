@@ -28,7 +28,7 @@ SMOKE_TESTS="fs_regress minix_regress idl_regress net_regress session_regress na
 live_regress deleg_regress cow_regress fork_regress huge_regress"
 FULL_TESTS="fs_regress minix_regress minix_write idl_regress fs_conc_regress fs_concw_regress \
 net_regress simplefetch_regress session_regress name_regress live_regress reap_regress \
-resilience_regress route_regress deleg_regress cow_regress fork_regress huge_regress desktop_regress zone_regress zone_sub_regress zone_dyn_regress zone_http8_regress"
+resilience_regress route_regress deleg_regress cow_regress fork_regress huge_regress desktop_regress zone_regress zone_sub_regress zone_dyn_regress zone_http8_regress switch_regress switch_edit_regress"
 case "$SUITE" in
   smoke) TESTS="$SMOKE_TESTS" ;;
   full)  TESTS="$FULL_TESTS" ;;
