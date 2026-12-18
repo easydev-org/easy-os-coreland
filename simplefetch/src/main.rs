@@ -10,7 +10,7 @@
 // format "IP:PORT". simplefetch opens a TCP connection there, sends a minimal
 // HTTP/1.0 GET (Host derived from the config or a default), strips the response
 // headers, and writes the body to "/download.html" on the same minixfs disk.
-// This exercises a REAL public fetch (e.g. example.org) end to end.
+// The harness serves HTTP from the host loopback (slirp 10.0.2.2).
 #![no_std]
 #![no_main]
 #![allow(unsafe_code)]
@@ -75,7 +75,7 @@ fn main_() -> ! {
         let mut h1 = cfg;
         for k in h0..cfg { if cfgbuf[k] == b'\n' || cfgbuf[k] == b'\r' { h1 = k; break; } }
         &cfgbuf[h0..h1]
-    } else { b"example.org" };
+    } else { b"fetch.easyos.local" };
 
     // Build "connect:IP:PORT".
     let mut spec = [0u8; 64];

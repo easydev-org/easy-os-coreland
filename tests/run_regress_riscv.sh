@@ -396,20 +396,38 @@ PY
 }
 
 # SIMPLEFETCH: REAL public fetch end-to-end on qemu-aarch64. Host resolves
-# example.org, writes /fetch.cfg onto a minix data disk populated with
+# host-local HTTP server, writes /fetch.cfg onto a minix data disk populated with
 # netstack + simplefetch; the guest boots minixfs (VFS) + netstack + simplefetch
-# (preset=fetch), fetches example.org:80 over slirp NAT, strips headers, and writes
+# (preset=fetch), fetches from 10.0.2.2:18080 over slirp NAT, strips headers, and writes
 # the body to /download.html on the same disk. Host reads the disk and asserts the
-# real example.org page. Same test as x86's simplefetch_regress.sh.
+# host server page. Same test as x86 simplefetch_regress.sh.
 run_fetch_test() {
   local cd="$W/fetch"; mkdir -p "$cd/root/bin"
   buildp2() { rustc --edition 2021 --target riscv64gc-unknown-none-elf $FF -C linker=rust-lld \
       --extern easyrt="$W/libeasyrt.rlib" --extern manifest="$W/libmanifest.rlib" "$@" ; }
   if ! command -v mkfs.minix >/dev/null; then echo "simplefetch :: SKIP (mkfs.minix missing)"; return; fi
-  local IP
-  IP=$(python3 -c 'import socket;print(socket.getaddrinfo("example.org",80,socket.AF_INET)[0][4][0])' 2>/dev/null) || {
-    echo "simplefetch :: SKIP (no public network / DNS)"; return; }
-  printf '%s:80\nexample.org\n' "$IP" > "$cd/fetch.cfg"
+  # Local host HTTP server (no external network / DNS dependency): QEMU slirp
+  # maps guest 10.0.2.2 to host loopback -> fetch from 10.0.2.2:18080.
+python3 - <<'PY' > "$W/host.log" 2>&1 &
+import socket
+body = b"<!doctype html><html><body>easyos local fetch ok</body></html>"
+resp = (b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body)) + body
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 18080)); srv.listen(4); srv.settimeout(60)
+try:
+    while True:
+        c, _ = srv.accept(); c.settimeout(10)
+        try:
+            c.recv(4096)
+            c.sendall(resp)
+        finally:
+            c.close()
+except Exception:
+    pass
+PY
+HP=$!
+  printf '10.0.2.2:18080\nfetch.easyos.local\n' > "$cd/fetch.cfg"
   buildp2 -o "$cd/bootinit" "$S/bootinit_rs/src/main.rs" 2>/dev/null
   buildp2 -o "$cd/blk" "$S/virtio_blk_rs/src/main.rs" 2>/dev/null
   buildp2 -o "$cd/minixfs" "$S/minixfs_rs/src/main.rs" 2>/dev/null
@@ -494,7 +512,7 @@ PY
   pkill -9 qemu-system-riscv64 2>/dev/null; sleep 1
   bash "$HERE/_qemu_run_arch.sh" qemu-system-riscv64 "$log" 150 "rdi=29183\b" -- \
     -machine virt -bios none -m 1024M -nographic -no-reboot     -global virtio-mmio.force-legacy=false     -drive id=hd0,file="$cd/disk.img",if=none,format=raw -device virtio-blk-device,drive=hd0     -netdev user,id=n0 -device virtio-net-device,netdev=n0     -device loader,file="$W/fetch.dtb",addr=0x87000000,force-raw=on     -device loader,file="$cd/boot.cpio",addr=0x84000000,force-raw=on     -kernel "$KERNEL"
-  # Verify /download.html off the disk is the real example.org page.
+  # Verify /download.html off the disk is the host server page.
   python3 - "$cd/disk.img" <<'PY'
 import sys, struct
 raw=open(sys.argv[1],"rb").read()
@@ -520,17 +538,19 @@ if ino is None:
     print("FAIL: /download.html not on disk"); sys.exit(1)
 d=read_file(ino).lower()
 print("DISK /download.html len=%d"%len(d))
-ok=(b"<!doctype html" in d or b"<html" in d) and b"example" in d
-print("looks like example.org:", ok)
+ok=(b"<!doctype html" in d or b"<html" in d) and b"easyos local fetch ok" in d
+print("looks like the local host page:", ok)
 sys.exit(0 if ok else 1)
 PY
-  if [ $? -eq 0 ]; then echo "simplefetch :: PASS"; else echo "simplefetch :: FAIL (bad/absent download.html; see $log)"; fail=1; fi
+  local rc=$?
+  kill -9 $HP 2>/dev/null || true; wait $HP 2>/dev/null || true
+  if [ $rc -eq 0 ]; then echo "simplefetch :: PASS"; else echo "simplefetch :: FAIL (bad/absent download.html; see $log)"; fail=1; fi
 }
 
 run_desktop_test
 run_net_test
-# Network-dependent fetch test: a single retry accommodates external host/network
-# flakes (example.org unreachable) without masking a real regression.
+# Fetch test: a single retry accommodates local host-server startup races
+# flakes (host server unreachable) without masking a real regression.
 run_fetch_test
 if [ "$fail" -ne 0 ]; then
   echo "simplefetch failed once — retrying once (external network flake tolerance)"

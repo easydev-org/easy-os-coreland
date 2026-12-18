@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# simplefetch_regress.sh — REAL public fetch end-to-end:
-#   * host resolves example.org's IPv4 and writes "/fetch.cfg" (IP:PORT + Host)
+# simplefetch_regress.sh — HTTP fetch end-to-end against a host-local server:
+#   * host starts a local HTTP server on 127.0.0.1:18080 (slirp 10.0.2.2) and writes "/fetch.cfg"
 #     into the minix data disk,
 #   * boot minixfs (as the VFS) + netstack + simplefetch (role FETCH),
-#   * simplefetch opens a TCP connection to example.org:80 (via slirp NAT), sends
+#   * simplefetch opens a TCP connection to the host server (slirp NAT), sends
 #     "GET / HTTP/1.0", strips the response headers, and writes the BODY to
 #     /download.html on the minixfs disk,
-#   * host reads /download.html off the disk and checks it is the real example.org
-#     page (contains "<!doctype html" / "example").
+#   * host reads /download.html off the disk and checks it is the host server page
+#     (contains "<!doctype html" / "easyos local fetch ok").
 set -eu
 : "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 : "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
@@ -19,11 +19,30 @@ W=/tmp/fetchreg
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rm -rf "$W"; mkdir -p "$W/root/bin"
 
-# Resolve example.org IPv4 (fail the test if the pod itself has no public net).
-IP=$(python3 -c 'import socket;print(socket.getaddrinfo("example.org",80,socket.AF_INET)[0][4][0])')
-echo "example.org IPv4 = $IP"
+# Local host HTTP server (no external network / DNS dependency): QEMU slirp maps
+# guest 10.0.2.2 to the host loopback, so the guest fetches from 10.0.2.2:18080.
+python3 - <<'PY' > "$W/host.log" 2>&1 &
+import socket
+body = b"<!doctype html><html><body>easyos local fetch ok</body></html>"
+resp = (b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body)) + body
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 18080)); srv.listen(4); srv.settimeout(60)
+try:
+    while True:
+        c, _ = srv.accept(); c.settimeout(10)
+        try:
+            c.recv(4096)
+            c.sendall(resp)
+        finally:
+            c.close()
+except Exception:
+    pass
+PY
+HP=$!
+echo "host fetch server on 10.0.2.2:18080 (host 127.0.0.1:18080)"
 # fetch.cfg: line1 "IP:PORT", line2 Host.
-printf '%s:80\nexample.org\n' "$IP" > "$W/fetch.cfg"
+printf '10.0.2.2:18080\nfetch.easyos.local\n' > "$W/fetch.cfg"
 
 # 1) Data disk: /bin/netstack + /bin/fetch + /fetch.cfg (loaded by init over the fs).
 cp "$S/target/x86_64-unknown-none/release/netstack_rs" "$W/root/bin/netstack"
@@ -100,20 +119,6 @@ python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/ff_minixfs.elf:/bin/sqfs /tmp/ff_init_rs.elf:/bin/init /tmp/ff_switchctl_rs.elf:/bin/switchctl \
   "$W/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
 
-# Reference: what does example.org actually return right now (body only)?
-python3 - "$IP" "$W/ref.html" <<'PY'
-import socket,sys
-ip=sys.argv[1]; s=socket.create_connection((ip,80),timeout=10)
-s.sendall(b"GET / HTTP/1.0\r\nHost: example.org\r\nConnection: close\r\n\r\n")
-d=b""
-while True:
-    x=s.recv(4096)
-    if not x: break
-    d+=x
-i=d.find(b"\r\n\r\n"); open(sys.argv[2],"wb").write(d[i+4:] if i>=0 else d)
-print("HOST ref body bytes:", len(d)-i-4 if i>=0 else len(d))
-PY
-
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
 bash "$HERE/_qemu_run.sh" "$W/serial.log" 120 "rdi=29183" -- \
  -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 1024M \
@@ -122,8 +127,9 @@ bash "$HERE/_qemu_run.sh" "$W/serial.log" 120 "rdi=29183" -- \
   -device virtio-gpu-device -device virtio-keyboard-device \
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -initrd "$W/boot.cpio" -kernel "$K/build/kernel.elf"
+kill -9 $HP 2>/dev/null || true; wait $HP 2>/dev/null || true
 
-# 3) Verify: read /download.html off the disk, assert it's the real example.org page.
+# 3) Verify: read /download.html off the disk, assert it is the host server page.
 python3 - "$W/disk.img" <<'PY'
 import sys, struct
 img=sys.argv[1]; raw=open(img,"rb").read()
@@ -163,8 +169,8 @@ if ino is None:
     print("FAIL: /download.html not found on disk"); sys.exit(1)
 body=read_file(ino).lower()
 print("DISK /download.html len=%d" % len(body))
-ok = (b"<!doctype html" in body or b"<html" in body) and b"example" in body
-print("looks like the example.org page:", ok)
+ok = (b"<!doctype html" in body or b"<html" in body) and b"easyos local fetch ok" in body
+print("looks like the local host page:", ok)
 print("SEQ: SIMPLEFETCH_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY
