@@ -5,25 +5,23 @@
 //!   - a BADGED per-zone TCP session cap with ACL allow-list port 9997
 //!     (no raw net-device)
 //!   - startup env ZONE=1 + ZONE_FS_ROOT=/z/sub
-//! Marker 0x63F0 SUB_ISO_OK: bit0 inside read ok, bit1 escape blocked,
-//! bit2 net allow, bit3 net deny, bit4 no raw net-device.
+//! Marker 0x63F0 SUB_ISO_OK: bit0 ok, bit1 inside, bit2 escape, bit3 allow net,
+//! bit4 deny net, bit5 env, bit6 no raw net-device.
 #![no_std]
 #![no_main]
 use easyrt as e;
 
-fn env_has(prefix: &[u8], want: &[u8]) -> bool {
+fn env_is(want: &[u8]) -> bool {
     let mut buf = [0u8; 64];
     for i in 0..e::startup_env_count() {
         let n = e::startup_env(i, &mut buf);
         if n == want.len() && &buf[..n] == want { return true; }
-        let _ = prefix;
     }
     false
 }
 
 fn main() -> ! {
     e::log(0x63F1); // SUBVER_UP
-    // startup channel
     let mut root = [0u8; 64];
     let mut rl = 0usize;
     for i in 0..e::startup_env_count() {
@@ -38,8 +36,7 @@ fn main() -> ! {
             break;
         }
     }
-    let env_ok = env_has(b"ZONE=", b"ZONE=1") && rl == 7 && &root[..7] == b"/z/sub";
-    // fs isolation: rooted /z/sub
+    let env_ok = env_is(b"ZONE=1") && rl == 6 && &root[..6] == b"/z/sub";
     let (mut inside_ok, mut escape_ok) = (false, false);
     if let Some(fe) = e::endpoint_named(b"fs-open-send") {
         if let Some(sess) = e::FsSession::open_root(fe, &root[..rl]) {
@@ -52,15 +49,16 @@ fn main() -> ! {
             escape_ok = a && b;
         }
     }
-    // net isolation: allow 9997, deny others, no raw net-device
     let raw_net_dev = e::cap_slot_named(e::CAP_DEVICE, b"net-device").is_some();
     let (mut allow_net, mut deny_net) = (false, false);
     if let Some(open_ep) = e::endpoint_named(b"net-open-send") {
-        if let Some(ts) = e::TcpSession::open(open_ep) {
-            allow_net = ts.connect([10, 0, 2, 2], 9997) && ts.listen(9997);
-            deny_net = !ts.connect([10, 0, 2, 2], 9998) && !ts.listen(1);
-            ts.close();
-        }
+        // separate sessions: connect vs listen
+        let c = e::TcpSession::open(open_ep).map(|t| { let r = t.connect([10, 0, 2, 2], 9997); t.close(); r }).unwrap_or(false);
+        let l = e::TcpSession::open(open_ep).map(|t| { let r = t.listen(9997); t.close(); r }).unwrap_or(false);
+        let dc = e::TcpSession::open(open_ep).map(|t| { let r = t.connect([10, 0, 2, 2], 9998); t.close(); r }).unwrap_or(true);
+        let dl = e::TcpSession::open(open_ep).map(|t| { let r = t.listen(1); t.close(); r }).unwrap_or(true);
+        allow_net = c && l;
+        deny_net = !dc && !dl;
     }
     let ok = env_ok && inside_ok && escape_ok && allow_net && deny_net && !raw_net_dev;
     e::log(0x63F0 | ((ok as u64) << 16)
@@ -68,7 +66,7 @@ fn main() -> ! {
         | ((allow_net as u64) << 19) | ((deny_net as u64) << 20)
         | ((if env_ok { 1u64 } else { 0 }) << 21)
         | ((if raw_net_dev { 1u64 } else { 0 }) << 22));
-    if ok { e::exit(0) } else { e::exit(1) }
+    if ok { e::log(0x63AF); e::exit(0) } else { e::exit(1) }
 }
 
 e::easy_entry!(main);

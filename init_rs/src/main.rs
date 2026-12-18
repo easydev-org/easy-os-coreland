@@ -701,7 +701,7 @@ fn do_create_zone(notif: usize) -> u64 {
     // endpoint (it registers its zone's allowed ports).
     unsafe {
         if NET_OPEN >= 0 { let _ = e::cap_copy_named(NET_OPEN as usize, t, e::CAP_SEND | e::CAP_GRANT, b"net-open-send"); }
-        if NET_POLICY >= 0 { let _ = e::cap_copy_named(NET_POLICY as usize, t, e::CAP_SEND, b"net-policy-send"); }
+        if NET_POLICY >= 0 { let _ = e::cap_copy_named(NET_POLICY as usize, t, e::CAP_SEND | e::CAP_GRANT, b"net-policy-send"); }
     }
     let _ = e::start_task(t);
     let mut slot = None;
@@ -1003,7 +1003,7 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
         I::NET_POLICY_SEND => {
             unsafe {
                 if NET_POLICY >= 0 {
-                    let _ = e::cap_copy_named(NET_POLICY as usize, target, e::CAP_SEND, b"net-policy-send");
+                    let _ = e::cap_copy_named(NET_POLICY as usize, target, e::CAP_SEND | e::CAP_GRANT, b"net-policy-send");
                 }
             }
         }

@@ -158,7 +158,7 @@ run_zone_sub_arch() {
   _zone_cpio "$cd"
   _zone_dtb "$cd"
   local log="$cd/serial.log"; : > "$log"
-  _zone_qemu "$log" 240 "rdi=(25520|25535)\b" "$cd/boot.cpio" "$DTB" "$img"
+  _zone_qemu "$log" 300 "rdi=25520\b" "$cd/boot.cpio" "$DTB" "$img"
   python3 - "$log" <<'PY'
 import re,sys
 d=open(sys.argv[1],"rb").read().decode("latin1")
@@ -186,7 +186,7 @@ argv_ok      = has(0x63BC)
 fs_ok        = has(0x63BD)
 net_ok       = has(0x63D5)
 netq_ok      = has(0x63D6)
-sub_iso      = has(0x63F0)
+sub_iso      = any((v&0xffff)==0x63F0 and ((v>>16)&1)==1 for v in vals)
 print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s sub_iso=%s dyn_ok=%s" %
       (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, sub_iso, dyn_ok))
 ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and sub_iso and dyn_ok
@@ -227,7 +227,7 @@ run_zone_dyn_arch() {
   _zone_cpio "$cd"
   _zone_dtb "$cd"
   local log="$cd/serial.log"; : > "$log"
-  _zone_qemu "$log" 300 "rdi=25552\b" "$cd/boot.cpio" "$DTB" "$img"
+  _zone_qemu "$log" 360 "rdi=25552\b" "$cd/boot.cpio" "$DTB" "$img"
   python3 - "$log" <<'PY'
 import re,sys
 d=open(sys.argv[1],"rb").read().decode("latin1")
@@ -254,7 +254,7 @@ argv_ok  = has(0x63BC)
 fs_ok    = has(0x63BD)
 net_ok   = has(0x63D5)
 netq_ok  = has(0x63D6)
-sub_iso  = has(0x63F0)
+sub_iso  = any((v&0xffff)==0x63F0 and ((v>>16)&1)==1 for v in vals)
 done    = has(0x63D0)
 destroyed = first_hi(0xEF64) == 1
 print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s sub_iso=%s dyn_ok=%s done=%s destroyed=%s" %

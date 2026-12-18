@@ -77,7 +77,7 @@ python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/zs_init_rs.elf:/bin/init /tmp/zs_switchctl_rs.elf:/bin/switchctl \
   "$W/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
-bash "$HERE/_qemu_run.sh" "$W/serial.log" 40 "rdi=25408|rdi=29184|rdi=29185" -- \
+bash "$HERE/_qemu_run.sh" "$W/serial.log" 120 "rdi=25520" -- \
  -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$W/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
@@ -110,7 +110,11 @@ argv_ok      = has(0x63BC)  # zone argv/env startup channel
 fs_ok        = has(0x63BD)  # per-zone fs session-root isolation
 net_ok       = has(0x63D5)  # per-zone network ACL (allow 9999, deny 9998/1; no raw net-device)
 netq_ok      = has(0x63D6)  # per-zone network connection quota
-sub_iso      = has(0x63F0)  # subzone inherits fs/net isolation (subver)
+def sub_ok(t):
+    for v in vals:
+        if (v&0xffff)==t: return ((v>>16)&1)==1
+    return False
+sub_iso      = sub_ok(0x63F0)  # subzone inherits fs/net isolation (subver)
 print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s sub_iso=%s dyn_ok=%s" %
       (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, sub_iso, dyn_ok))
 ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and sub_iso and dyn_ok

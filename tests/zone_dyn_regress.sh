@@ -57,7 +57,7 @@ python3 ${EASY_USERLAND}/tools/mkcpio.py "$W/boot.cpio" \
   /tmp/zd_init_rs.elf:/bin/init /tmp/zd_switchctl_rs.elf:/bin/switchctl \
   "$W/manifest.bin:/etc/manifest" DIR:/bin DIR:/etc >/dev/null 2>&1
 pkill -9 qemu-system 2>/dev/null || true; sleep 1
-bash "$HERE/_qemu_run.sh" "$W/serial.log" 60 "rdi=25408|rdi=29184|rdi=29185" -- \
+bash "$HERE/_qemu_run.sh" "$W/serial.log" 150 "rdi=25552" -- \
  -machine microvm,accel=kvm -cpu "${EASY_QEMU_CPU:-host,+vmx}" -smp 2 -m 1024M \
   -nographic -no-reboot -global virtio-mmio.force-legacy=false \
   -drive id=hd0,file="$W/disk.img",readonly=on,if=none,format=raw -device virtio-blk-device,drive=hd0 \
@@ -91,7 +91,11 @@ net_ok   = has(0x63D5)
 netq_ok  = has(0x63D6)
 done    = has(0x63D0)
 destroyed = first_hi(0xEF64) == 1
-sub_iso = has(0x63F0)  # subzone inherits fs/net isolation (subver)
+def sub_ok(t):
+    for v in vals:
+        if (v&0xffff)==t: return ((v>>16)&1)==1
+    return False
+sub_iso = sub_ok(0x63F0)  # subzone inherits fs/net isolation (subver)
 print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s sub_iso=%s dyn_ok=%s done=%s destroyed=%s" %
       (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, sub_iso, dyn_ok, done, destroyed))
 ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and sub_iso and dyn_ok and done and destroyed
