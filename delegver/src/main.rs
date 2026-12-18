@@ -18,6 +18,8 @@ use easyrt as e;
 const G: &[u8] = include_bytes!("deleg_guest.elf");
 const B: &[u8] = include_bytes!("deleg_bad.elf");
 const UD: &[u8] = include_bytes!("deleg_ud.elf");
+#[cfg(target_arch = "x86_64")]
+const XM: &[u8] = include_bytes!("deleg_xm.elf");
 
 #[cfg(target_arch = "x86_64")]
 mod reg {
@@ -97,6 +99,18 @@ fn main() -> ! {
             fcw_val = rd(reg::A1);
             let _ = e::resume_task(g);
             continue;
+        }
+        // easyrt #3: unix_reg::PC must be RIP (17) and FLAGS must be rflags (19),
+        // not CS(18). On x86 verify the saved frame's CS has user RPL=3 while PC
+        // is a valid code address and FLAGS is nonzero.
+        #[cfg(target_arch = "x86_64")]
+        {
+            let _unix_ok = e::unix_reg::PC == 17
+                && e::unix_reg::FLAGS == 19
+                && (rd(e::unix_reg::PC) > 0x1000)
+                && (rd(18) & 3 == 3)
+                && (rd(e::unix_reg::FLAGS) != 0);
+            e::log(0x64D1 | ((_unix_ok as u64) << 16));
         }
         if nr == 0x14 {
             // #9: handler rewrites the callee-saved registers in the shared frame;
@@ -189,13 +203,44 @@ fn main() -> ! {
         }
     }
     let _ = e::task_kill(u);
+    // #13: a delegated guest that unmasks an SSE exception and executes divss 0/0
+    // raises #XM (vector 19); the handler must receive TF_EVENT_FAULT (fault PC
+    // nonzero, task parked ST_FAULTED) instead of the machine halting.
+    #[cfg(target_arch = "x86_64")]
+    let xm_ok = {
+        let x = match e::spawn_suspended(XM) { Some(t) => t, None => { e::log(0x64CF); e::exit(1) } };
+        let xtf = match e::frame_create() { Some(f) => f, None => { e::log(0x64CF); e::exit(1) } };
+        let xva = match e::map_frame(xtf) { Some(v) => v, None => { e::log(0x64CF); e::exit(1) } };
+        let ok_set = e::set_trap_frame(x, Some(xtf)) && e::set_handler(x, notif) && e::start_task(x);
+        let mut ok = false;
+        if ok_set {
+            for _ in 0..8 {
+                let _ = e::wait_notify(notif);
+                let f3 = e::slice_at(xva, 64 * 8);
+                let rd3 = |idx: usize| -> u64 {
+                    let mut v = 0u64;
+                    for k in 0..8 { v |= (f3[idx * 8 + k] as u64) << (k * 8); }
+                    v
+                };
+                if rd3(e::TF_EVENT) == e::TF_EVENT_FAULT {
+                    ok = rd3(e::TF_FAULT_PC) != 0 && e::task_state(x) == e::TASK_FAULTED;
+                    break;
+                }
+            }
+        }
+        let _ = e::task_kill(x);
+        ok
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let xm_ok = true;
     let deleg_ok = calls == 3 && observed[0] == 0x1000 && observed[1] == 0x2000 && observed[2] == 0x3000
-        && callee_ok && regs_ok && tls_ok && avx_ok && fpu_ok && fault_ok;
+        && callee_ok && regs_ok && tls_ok && avx_ok && fpu_ok && fault_ok && xm_ok;
     e::log(0x64C9 | ((xgetbv_val & 0xffff) << 16));
     e::log(0x64CA | ((avx_ok as u64) << 16));
     e::log(0x64CC | ((mxcsr_val & 0xffff) << 16));
     e::log(0x64CD | ((fcw_val & 0xffff) << 16));
     e::log(0x64CE | ((fpu_ok as u64) << 16));
+    e::log(0x64CF | ((xm_ok as u64) << 16));
 
     e::log(0x64B0 | ((calls & 0xffff) << 16));
     e::log(0x64B1 | ((observed[0] & 0xffff) << 16));

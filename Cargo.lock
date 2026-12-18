@@ -51,6 +51,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "cowver"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
+
+[[package]]
 name = "delegver"
 version = "0.1.0"
 dependencies = [
@@ -60,7 +67,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=f4dd32b#f4dd32bff8f35b2693c35e72a7d15d27127bd361"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=4c81da8#4c81da883f3713b2997db53fc1a7aaeb82a63813"
 
 [[package]]
 name = "fsconcver"
