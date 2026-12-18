@@ -37,6 +37,7 @@ fn map_elf(vs: usize, img: &[u8], out: &mut [MapEnt; 32]) -> Option<(u64, usize)
         let off = phoff + pi * phentsize;
         let ptype = u32::from_le_bytes([img[off], img[off+1], img[off+2], img[off+3]]) as u64;
         if ptype == 1 {
+            let p_flags = u32::from_le_bytes([img[off+4], img[off+5], img[off+6], img[off+7]]);
             let p_offset = e::rd_u64(img, off + 8) as usize;
             let p_vaddr = e::rd_u64(img, off + 16);
             let p_filesz = e::rd_u64(img, off + 32) as usize;
@@ -57,7 +58,7 @@ fn map_elf(vs: usize, img: &[u8], out: &mut [MapEnt; 32]) -> Option<(u64, usize)
                     }
                 }
                 let _ = e::unmap_frame(f);
-                let mok = e::vspace_map_rights(vs, f, va, e::CAP_READ | e::CAP_WRITE);
+                let mok = e::vspace_map_rights(vs, f, va, e::CAP_READ | e::CAP_WRITE | if p_flags & 1 != 0 { e::CAP_EXEC } else { 0 });
                 if !mok { return None; }
                 if n < 32 { out[n] = MapEnt { va, frame: f }; n += 1; }
                 va += 4096;
