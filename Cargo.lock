@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?branch=main#864f764af55856d203d2d50cfdc0d72447d4e1d4"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?branch=main#281ea76324283d9ac853cb22013ac272465f335d"
 
 [[package]]
 name = "forkver"
@@ -121,6 +121,13 @@ dependencies = [
 
 [[package]]
 name = "hello_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
+
+[[package]]
+name = "httpsrv"
 version = "0.1.0"
 dependencies = [
  "easyrt",
@@ -296,6 +303,13 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "substarter"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
 
 [[package]]
 name = "switchctl_rs"

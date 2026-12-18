@@ -496,6 +496,13 @@ pub extern "C" fn _start() -> ! {
                         }
                         Some(0)
                     }
+                    x if x == 0x7416 => {
+                        // Half-close: queue a FIN after pending TX data (HTTP
+                        // response); keep the session live for the peer's ACK/FIN.
+                        let was = s.state();
+                        s.close();
+                        Some(if was == TcpState::Established || was == TcpState::CloseWait { 1 } else { 0 })
+                    }
                     x if x == e::tcp::SOP_WRITE || x == e::tcp::SOP_READ => {
                         let r = match req.data {
                             Some(mut buf) => {

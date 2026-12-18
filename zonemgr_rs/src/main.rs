@@ -119,7 +119,7 @@ static mut NET_QUOTA: u64 = 0;
 /// Map the standard zone startup page into a spawned service: argv = ["zone-svc",
 /// <name>], env = ["ZONE=1", "ZONE_FS_ROOT=/z/<zone>"]. Shared by declared,
 /// dynamic and respawned services so every zone service sees the same contract.
-fn spawn_env(t: usize, name: &[u8]) {
+fn spawn_env(t: usize, name: &[u8], net_port: u16) {
     let argv: [&[u8]; 2] = [b"zone-svc", name];
     let rl = unsafe { ZONE_RLEN };
     let root = unsafe { &ZONE_ROOT[..rl] };
@@ -128,10 +128,57 @@ fn spawn_env(t: usize, name: &[u8]) {
     for &b in b"ZONE_FS_ROOT=" { env2[e2] = b; e2 += 1; }
     for &b in root { env2[e2] = b; e2 += 1; }
     let z2: &[u8] = &env2[..e2];
-    let env: [&[u8]; 2] = [b"ZONE=1", z2];
-    if let Some(sp) = e::build_startup_page(&argv, &env, &[]) {
-        let _ = e::map_into(t, sp, e::STARTUP_VA);
+    // ZONE_NAME=<zone> (what the manager read from the zone-cfg header)
+    let mut env3 = [0u8; 48];
+    let mut e3 = 0usize;
+    for &b in b"ZONE_NAME=" { env3[e3] = b; e3 += 1; }
+    let nl = unsafe { core::cmp::min(ZONE_NLEN, 32) };
+    for k in 0..nl { env3[e3] = unsafe { ZONE_NAME[k] }; e3 += 1; }
+    let z3: &[u8] = &env3[..e3];
+    // ZONE_NET_PORT=<port> (only when the fragment declares a net-session port)
+    let mut env4 = [0u8; 32];
+    let mut e4 = 0usize;
+    if net_port != 0 {
+        for &b in b"ZONE_NET_PORT=" { env4[e4] = b; e4 += 1; }
+        let mut num = [0u8; 6];
+        let mut n = 0usize;
+        let mut v = net_port as u32;
+        if v == 0 { num[0] = b'0'; n = 1; }
+        else {
+            let mut d = [0u8; 6];
+            let mut k = 0usize;
+            while v > 0 { d[k] = b'0' + (v % 10) as u8; v /= 10; k += 1; }
+            while k > 0 { k -= 1; num[n] = d[k]; n += 1; }
+        }
+        for k in 0..n { env4[e4] = num[k]; e4 += 1; }
     }
+    let z4: &[u8] = &env4[..e4];
+    if net_port != 0 {
+        let env: [&[u8]; 4] = [b"ZONE=1", z2, z3, z4];
+        if let Some(sp) = e::build_startup_page(&argv, &env, &[]) {
+            let _ = e::map_into(t, sp, e::STARTUP_VA);
+        }
+    } else {
+        let env: [&[u8]; 3] = [b"ZONE=1", z2, z3];
+        if let Some(sp) = e::build_startup_page(&argv, &env, &[]) {
+            let _ = e::map_into(t, sp, e::STARTUP_VA);
+        }
+    }
+}
+
+/// Port declared by a service's `net-session:<port>` interface in fragment `buf`
+/// (0 if none). Used to pass ZONE_NET_PORT to the service's startup env.
+fn net_port_of(buf: &[u8], name: &[u8]) -> u16 {
+    let mut port = 0u16;
+    let _ = manifest::parse(buf, |svc: manifest::Service| {
+        if svc.name != name { return; }
+        for k in 0..svc.ifaces.len() {
+            if let Some(it) = svc.ifaces.get(k) {
+                if it.ty == manifest::iface::NET_SESSION { port = it.arg as u16; }
+            }
+        }
+    });
+    port
 }
 
 fn mem_pool_init() {
@@ -522,7 +569,7 @@ fn reconcile(buf: &[u8]) -> usize {
                 // Per-zone SC quota: give the service a bounded CPU budget.
                 apply_sc_quota(t, nd);
                 // Zone argv/env startup channel (shared contract with dynamic).
-                spawn_env(t, name);
+                spawn_env(t, name, net_port_of(buf, name));
                 let s = unsafe { NATIVE };
                 if s < MAX_SVC {
                     unsafe {
@@ -562,7 +609,7 @@ fn dyn_spawn(path_id: u64) -> u64 {
     }
     // Same startup channel + SC bound as declared services.
     apply_sc_quota(t, 1);
-    spawn_env(t, b"dyn");
+    spawn_env(t, b"dyn", 0);
     // Dynamic instance: starts immediately. It is NOT in the fragment; it lives
     // until killed or the manager exits (kernel subtree kill).
     let _ = e::start_task(t);
@@ -604,7 +651,7 @@ fn reconcile_dynamics() {
                         let _ = e::cap_copy_named(cs, nt, e::CAP_SEND, b"zone-ctl");
                     }
                     apply_sc_quota(nt, 1);
-                    spawn_env(nt, b"dyn");
+                    spawn_env(nt, b"dyn", 0);
                     let _ = e::start_task(nt);
                     unsafe { DYN_TIDS[i] = nt; }
                 }

@@ -41,6 +41,8 @@ members = [
     "wayland_client_rs",
     "sqboot",
     "sqtest_rs",
+    "httpsrv",
+    "substarter",
 ]
 
 [profile.release]
