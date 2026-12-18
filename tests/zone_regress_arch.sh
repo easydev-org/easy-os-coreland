@@ -85,6 +85,49 @@ _zone_sqwfs() { # cd imgout
   mksquashfs "$cd/root" "$out" -noappend -comp gzip -b 131072 >/dev/null 2>&1
 }
 
+# ---------- huge_regress: seL4-sized 2 MiB Frame (arch-portable) ----------
+run_huge_regress_arch() {
+  local cd="$W/huge"; mkdir -p "$cd"
+  _zone_buildp "$cd/huge_guest" "$S/hugever/src/guest.rs"
+  cp -f "$cd/huge_guest" "$S/hugever/src/huge_guest.elf"
+  _zone_buildp "$cd/root" "$S/hugever/src/main.rs"
+  ( cd "$S" && git checkout -- "*.elf" 2>/dev/null || true )
+  if ! [ -s "$cd/root" ]; then echo "huge_regress :: FAIL (build)"; fail=1; return; fi
+  local log="$cd/serial.log"; : > "$log"
+  local sz end
+  if [ "$ARCH" = aarch64 ]; then
+    sz=$(stat -c%s "$cd/root"); end=$((0x44000000+sz))
+    sed "s|chosen {|chosen { linux,initrd-start = <0x44000000>; linux,initrd-end = <0x$(printf %x $end)>;|" \
+      "$W/base.dts" > "$cd/t.dts"
+    dtc -I dts -O dtb "$cd/t.dts" -o "$cd/t.dtb" 2>/dev/null
+    bash "$HERE/_qemu_run_arch.sh" qemu-system-aarch64 "$log" 40 "rdi=29169|rdi=29168|rdi=29170|rdi=29171|rdi=29172|rdi=29173|rdi=29174|rdi=29175|rdi=29176" -- \
+      -machine virt,secure=on -cpu cortex-a57 -m 256M -nographic -no-reboot -nic none \
+      -device loader,file="$cd/t.dtb",addr=0x48000000,force-raw=on \
+      -device loader,file="$cd/root",addr=0x44000000,force-raw=on \
+      -kernel "$KERNEL"
+  else
+    sz=$(stat -c%s "$cd/root"); end=$((0x84000000+sz))
+    sed "s|chosen {|chosen { linux,initrd-start = <0x84000000>; linux,initrd-end = <0x$(printf %x $end)>;|" \
+      "$W/base.dts" > "$cd/t.dts"
+    dtc -I dts -O dtb "$cd/t.dts" -o "$cd/t.dtb" 2>/dev/null
+    pkill -9 qemu-system-riscv64 2>/dev/null || true; sleep 1
+    bash "$HERE/_qemu_run_arch.sh" qemu-system-riscv64 "$log" 40 "rdi=29169|rdi=29168|rdi=29170|rdi=29171|rdi=29172|rdi=29173|rdi=29174|rdi=29175|rdi=29176" -- \
+      -machine virt -bios none -m 512M -nographic -no-reboot -nic none \
+      -device loader,file="$cd/t.dtb",addr=0x87000000,force-raw=on \
+      -device loader,file="$cd/root",addr=0x84000000,force-raw=on \
+      -kernel "$KERNEL"
+  fi
+  python3 - "$log" <<'PY'
+import re,sys
+d=open(sys.argv[1],"rb").read().decode("latin1")
+vals=[int(m.group(1)) for m in re.finditer(r"rdi=(\d+)",d)]
+ok = any((v&0xffff)==0x71f1 and ((v>>16)&7)==7 for v in vals)
+print("huge_regress: ok=%s" % ok)
+sys.exit(0 if ok else 1)
+PY
+  if [ $? -eq 0 ]; then echo "huge_regress :: PASS"; else echo "huge_regress :: FAIL (want 0x71F1 ok+saw_e0+saw_e1)"; fail=1; fi
+}
+
 # ---------- zone_regress: zone isolation + cross-zone edges ----------
 run_zone_regress_arch() {
   local cd="$W/zone_reg"; mkdir -p "$cd/root/bin"

@@ -562,6 +562,7 @@ fi
 # Sourced after the fetch retry so a fetch flake cannot reset a zone failure.
 ARCH=riscv64
 . "$HERE/zone_regress_arch.sh"
+run_huge_regress_arch
 run_zone_regress_arch
 run_zone_sub_arch
 run_zone_dyn_arch
