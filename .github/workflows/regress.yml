@@ -486,10 +486,10 @@ jobs:
             base="$(basename "$idl" .idl)"
             python3 userland/idl/idlgen.py "$idl" "build/${base}_rpc.rs"
           done
-          # easyrt is pinned to branch main: re-resolve it so each run picks up
-          # the latest easyrt commit (Cargo.lock would otherwise stick to the
-          # commit it was generated with).
-          cargo update -p easyrt 2>&1 | tail -2 || true
+          # easyrt/manifest/wayland/stdcompat follow branch main: re-resolve
+          # them so each run picks up the latest commits (Cargo.lock would
+          # otherwise stick to the commits it was generated with).
+          cargo update -p easyrt -p manifest -p wayland 2>&1 | tail -3 || true
           cargo build --workspace --release
 
       - name: Run the regression suite

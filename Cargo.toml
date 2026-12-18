@@ -51,8 +51,8 @@ opt-level = 2
 # All shared crates are pinned by git so the workspace builds from any checkout
 # (no requirement that sibling repos be checked out at particular relative paths).
 easyrt = { git = "https://github.com/easydev-org/easy-os-easyrt.git", branch = "main" }
-stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", rev = "baebca6027044b75cd5a95a6ce50b9a12f0bd8cd" }
-manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "927d13b" }
-wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", rev = "c6d1938cbee649fb73b8e5fe085f68abb19bcfae" }
+stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", branch = "main" }
+manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", branch = "main" }
+wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", branch = "main" }
 smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
 miniz_oxide = { git = "https://github.com/Frommi/miniz_oxide.git", tag = "0.8.9", default-features = false, package = "miniz_oxide" }
