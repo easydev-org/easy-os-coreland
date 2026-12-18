@@ -1,0 +1,15 @@
+[package]
+name = "hugever"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "hugever"
+path = "src/main.rs"
+
+[[bin]]
+name = "huge_guest"
+path = "src/guest.rs"
+
+[dependencies]
+easyrt = { workspace = true }

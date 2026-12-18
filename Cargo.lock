@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=4c81da8#4c81da883f3713b2997db53fc1a7aaeb82a63813"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=5c0b0a3ec00e844d0e64278cc502fb429d5fe51c#5c0b0a3ec00e844d0e64278cc502fb429d5fe51c"
 
 [[package]]
 name = "forkver"
@@ -121,6 +121,13 @@ dependencies = [
 
 [[package]]
 name = "hello_rs"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
+
+[[package]]
+name = "hugever"
 version = "0.1.0"
 dependencies = [
  "easyrt",
