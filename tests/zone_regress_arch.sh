@@ -130,20 +130,23 @@ run_zone_sub_arch() {
   _zone_buildp "$cd/echosrv2" "$S/routever/src/srv2.rs"
   _zone_buildp "$cd/zonever" "$S/zonever/src/main.rs"
   _zone_buildp "$cd/sleepy" "$S/zonever/src/sleepy.rs"
+  _zone_buildp "$cd/subver" "$S/zonever/src/subver.rs"
   if ! { [ -s "$cd/init" ] && [ -s "$cd/zonemgr" ] && [ -s "$cd/zonever" ]; }; then
     echo "zone_sub_regress :: FAIL (build)"; fail=1; return
   fi
-  cp "$cd/zonemgr" "$cd/echosrv2" "$cd/zonever" "$cd/sleepy" "$cd/netstack" "$cd/root/bin/"
+  cp "$cd/zonemgr" "$cd/echosrv2" "$cd/zonever" "$cd/sleepy" "$cd/subver" "$cd/netstack" "$cd/root/bin/"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/zone-a.manifest" \
     "name=srva,path=/bin/echosrv2,persist=1,provides=echo2" \
     "name=ver,path=/bin/zonever,persist=0,wants=echo2,ifaces=subzone-admin,fs-open-send,net-session:9999,blk-data-rw,net-device" >/dev/null 2>&1
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/zone-sub.manifest" \
-    "name=subsleepy,path=/bin/sleepy,persist=1" >/dev/null 2>&1
+    "name=subsleepy,path=/bin/sleepy,persist=1" \
+    "name=subver,path=/bin/subver,persist=0,ifaces=fs-open-send,net-session:9997" >/dev/null 2>&1
   cp "$cd/zone-a.manifest" "$cd/root/etc/zone-a.manifest"
   cp "$cd/zone-sub.manifest" "$cd/root/etc/zone-sub.manifest"
-  mkdir -p "$cd/root/z/a" "$cd/root/z/b"
+  mkdir -p "$cd/root/z/a" "$cd/root/z/b" "$cd/root/z/sub"
   printf A > "$cd/root/z/a/inside.txt"
   printf B > "$cd/root/z/b/inside.txt"
+  printf A > "$cd/root/z/sub/inside.txt"
   printf T > "$cd/root/top.txt"
   printf "x\n" > "$cd/root/placeholder.txt"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/manifest.bin" \
@@ -183,9 +186,10 @@ argv_ok      = has(0x63BC)
 fs_ok        = has(0x63BD)
 net_ok       = has(0x63D5)
 netq_ok      = has(0x63D6)
-print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s dyn_ok=%s" %
-      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, dyn_ok))
-ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and dyn_ok
+sub_iso      = has(0x63F0)
+print("zone_sub: zones=%s cfg_granted=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s sub_iso=%s dyn_ok=%s" %
+      (zones_parsed, cfg_granted, mgr_up, cfg_ok, spawned, sub_spawned, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, sub_iso, dyn_ok))
+ok = zones_parsed and cfg_granted and mgr_up and cfg_ok and spawned and sub_spawned and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and sub_iso and dyn_ok
 sys.exit(0 if ok else 1)
 PY
   if [ $? -eq 0 ]; then echo "zone_sub_regress :: PASS"; else echo "zone_sub_regress :: FAIL"; fail=1; fi
@@ -200,16 +204,19 @@ run_zone_dyn_arch() {
   _zone_buildp "$cd/echosrv2" "$S/routever/src/srv2.rs"
   _zone_buildp "$cd/zonever" "$S/zonever/src/main.rs"
   _zone_buildp "$cd/sleepy" "$S/zonever/src/sleepy.rs"
+  _zone_buildp "$cd/subver" "$S/zonever/src/subver.rs"
   if ! { [ -s "$cd/init" ] && [ -s "$cd/zoneadm" ] && [ -s "$cd/zonemgr" ]; }; then
     echo "zone_dyn_regress :: FAIL (build)"; fail=1; return
   fi
-  cp "$cd/zoneadm" "$cd/zonemgr" "$cd/echosrv2" "$cd/zonever" "$cd/sleepy" "$cd/netstack" "$cd/root/bin/"
+  cp "$cd/zoneadm" "$cd/zonemgr" "$cd/echosrv2" "$cd/zonever" "$cd/sleepy" "$cd/subver" "$cd/netstack" "$cd/root/bin/"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/zone-sub.manifest" \
-    "name=subsleepy,path=/bin/sleepy,persist=1" >/dev/null 2>&1
+    "name=subsleepy,path=/bin/sleepy,persist=1" \
+    "name=subver,path=/bin/subver,persist=0,ifaces=fs-open-send,net-session:9997" >/dev/null 2>&1
   cp "$cd/zone-sub.manifest" "$cd/root/etc/zone-sub.manifest"
-  mkdir -p "$cd/root/z/dyn" "$cd/root/z/b"
+  mkdir -p "$cd/root/z/dyn" "$cd/root/z/b" "$cd/root/z/sub"
   printf A > "$cd/root/z/dyn/inside.txt"
   printf B > "$cd/root/z/b/inside.txt"
+  printf A > "$cd/root/z/sub/inside.txt"
   printf T > "$cd/root/top.txt"
   printf "x\n" > "$cd/root/placeholder.txt"
   python3 "$EASY_KERNEL/testprog/mkmanifest.py" "$cd/manifest.bin" \
@@ -247,11 +254,12 @@ argv_ok  = has(0x63BC)
 fs_ok    = has(0x63BD)
 net_ok   = has(0x63D5)
 netq_ok  = has(0x63D6)
+sub_iso  = has(0x63F0)
 done    = has(0x63D0)
 destroyed = first_hi(0xEF64) == 1
-print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s dyn_ok=%s done=%s destroyed=%s" %
-      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, dyn_ok, done, destroyed))
-ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and dyn_ok and done and destroyed
+print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s sub_iso=%s dyn_ok=%s done=%s destroyed=%s" %
+      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, sub_iso, dyn_ok, done, destroyed))
+ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and sub_iso and dyn_ok and done and destroyed
 sys.exit(0 if ok else 1)
 PY
   if [ $? -eq 0 ]; then echo "zone_dyn_regress :: PASS"; else echo "zone_dyn_regress :: FAIL"; fail=1; fi

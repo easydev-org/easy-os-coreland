@@ -25,7 +25,8 @@ rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
   && cargo build --release --offline -p zonemgr_rs --bin zonemgr >/dev/null 2>&1 \
   && cargo build --release --offline -p routever --bin echosrv2 >/dev/null 2>&1 \
   && cargo build --release --offline -p zonever --bin zonever >/dev/null 2>&1 \
-  && cargo build --release --offline -p zonever --bin sleepy >/dev/null 2>&1 )
+  && cargo build --release --offline -p zonever --bin sleepy >/dev/null 2>&1 \
+  && cargo build --release --offline -p zonever --bin subver >/dev/null 2>&1 )
 python3 "$K/testprog/mkmanifest.py" "$W/manifest.bin" \
   "name=netstack,path=/bin/netstack,persist=1,preset=net" \
   "name=zoneadm,path=/bin/zoneadm,persist=0,ifaces=zone-admin"
@@ -34,16 +35,18 @@ for b in bootinit_rs sqfs_rs virtio_blk_rs init_rs switchctl_rs; do
 done
 cp "$TGT/netstack_rs" "$W/netstack"
 strip -s -o "$W/root/bin/netstack" "$W/netstack"
-for n in zoneadm zonemgr echosrv2 zonever sleepy; do
+for n in zoneadm zonemgr echosrv2 zonever sleepy subver; do
   strip -s -o "$W/$n" "$TGT/$n"
   cp "$W/$n" "$W/root/bin/$n"
 done
 # Subzone fragment for the dynamic zone manager's OP_SUBZONE path.
 python3 "$K/testprog/mkmanifest.py" "$W/zone-sub.manifest" \
-  "name=subsleepy,path=/bin/sleepy,persist=1"
-mkdir -p "$W/root/z/dyn" "$W/root/z/b"
+  "name=subsleepy,path=/bin/sleepy,persist=1" \
+  "name=subver,path=/bin/subver,persist=0,ifaces=fs-open-send,net-session:9997"
+mkdir -p "$W/root/z/dyn" "$W/root/z/b" "$W/root/z/sub"
 printf A > "$W/root/z/dyn/inside.txt"
 printf B > "$W/root/z/b/inside.txt"
+printf A > "$W/root/z/sub/inside.txt"
 printf T > "$W/root/top.txt"
 strip -s -o "$W/netstack" "$TGT/netstack_rs"
 cp "$W/netstack" "$W/root/bin/netstack"
@@ -88,9 +91,10 @@ net_ok   = has(0x63D5)
 netq_ok  = has(0x63D6)
 done    = has(0x63D0)
 destroyed = first_hi(0xEF64) == 1
-print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s dyn_ok=%s done=%s destroyed=%s" %
-      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, dyn_ok, done, destroyed))
-ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and dyn_ok and done and destroyed
+sub_iso = has(0x63F0)  # subzone inherits fs/net isolation (subver)
+print("zone_dyn: created=%s mgr_up=%s cfg_ok=%s spawned=%s sub=%s denied=%s quota=%s upd=%s mem=%s ns=%s res=%s sc=%s argv=%s fs=%s net=%s netq=%s sub_iso=%s dyn_ok=%s done=%s destroyed=%s" %
+      (created, mgr_up, cfg_ok, spawned, sub, denied_priv, quota_ok, upd_ok, mem_ok, ns_ok, res_ok, sc_ok, argv_ok, fs_ok, net_ok, netq_ok, sub_iso, dyn_ok, done, destroyed))
+ok = created and mgr_up and cfg_ok and spawned and sub and denied_priv and quota_ok and upd_ok and mem_ok and ns_ok and res_ok and sc_ok and argv_ok and fs_ok and net_ok and netq_ok and sub_iso and dyn_ok and done and destroyed
 print("SEQ: ZONE_DYN_ALL_PASS" if ok else "SEQ: FAIL")
 sys.exit(0 if ok else 1)
 PY

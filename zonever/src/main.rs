@@ -159,6 +159,11 @@ fn main() -> ! {
         None => u64::MAX,
     };
     e::log(0x63B1 | ((sub & 0xffff) << 16));
+    // Subzone isolation: the subzone manager inherits the same authority and
+    // spawns /bin/subver inside /z/sub, which verifies the same per-zone fs/net
+    // contract (marker 0x63F0, asserted by the regression script). Wait for it
+    // to run before this verifier exits and the test tears the zone down.
+    e::sleep(600);
     // Hot fragment update + multi-generation rollback:
     //   gen1 = boot fragment (n0 alive)
     //   update -> gen2 (ver + sleepy1 + sleepy2): n0+1

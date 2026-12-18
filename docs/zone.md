@@ -90,12 +90,46 @@ init's control endpoint and may send:
   `argv[0]="zone-svc"`, `argv[1]=<manifest name>` and `ZONE=1` through the
   normal `startup_argv`/`startup_env` API (marker `0x63BC`).
 
+## Subzone inheritance (unified contract)
+
+A subzone is created by the parent zone manager (`OP_SUBZONE`, admin-only) and
+gets the SAME zone isolation authority as a top-level zone, never the parent's
+control plane:
+
+- its own private `zone-cfg` fragment region (`SharedRegion`, only it holds it);
+- the shared `fs-open-send` (GRANT, unbadged — the manager loads its services
+  from the shared root) so the subzone manager can badge copies with
+  `name_hash("/z/sub")` for its own services;
+- `net-open-send` (GRANT) + `net-policy-send` so it can open per-zone TCP
+  sessions and register its own port ACL with netstack;
+- **not** the parent's `zone-ctl` / `zone-ns` / `zone-admin-ctl` caps, so it
+  cannot reach or control the parent zone's services or the root zone.
+
+A service in a subzone therefore sees exactly the same contract as a top-level
+zone service: badged `fs-open-send` rooted at `/z/sub`, badged `net-open-send`
+with a per-zone port ACL, `ZONE=1` + `ZONE_FS_ROOT=/z/sub` in its startup env,
+and no raw `net-device`. `zonever` asks its manager for `OP_SUBZONE` and the
+subzone manager spawns `/bin/subver`, which asserts the full fs/net contract
+(marker `0x63F0`, `sub_iso` in the zone tests).
+
+## Capability hygiene
+
+Crucial zone caps forwarded to a zone service are **SEND-only (no GRANT)**:
+badged `fs-open-send`, badged `net-open-send`, `zone-ctl`, `zone-ns`, and
+`zone-admin-ctl` (to services declaring `subzone-admin`). A service cannot
+re-mint a cap with another zone's badge; only the zone manager (which holds the
+unbadged cap with GRANT) can mint per-zone badged copies.
+
+Declared, dynamic and respawned services all share the same startup contract
+(`spawn_env`: argv=[zone-svc,<name>], env ZONE=1 / ZONE_FS_ROOT) and the same SC
+quota binding.
+
 ## Portable regression suite
 
 The full zone suite runs on all three architectures and is exercised by CI:
 `zone_regress_arch.sh` (sourced by `run_regress_aarch64.sh` and
 `run_regress_riscv.sh`) boots the real init + per-zone manager + dynamic
-`zoneadm` under QEMU/TCG. `zoneadm` waits 3000 ticks before `DESTROY_ZONE` so
+`zoneadm` under QEMU/TCG. `zoneadm` waits 5000 ticks before `DESTROY_ZONE` so
 the TCG-based ARM/RISC-V runs have time to complete the zonever checks (x86 KVM
 completes much faster).
 

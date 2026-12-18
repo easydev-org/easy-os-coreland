@@ -11,5 +11,9 @@ path = "src/main.rs"
 name = "sleepy"
 path = "src/sleepy.rs"
 
+[[bin]]
+name = "subver"
+path = "src/subver.rs"
+
 [dependencies]
 easyrt = { workspace = true }
