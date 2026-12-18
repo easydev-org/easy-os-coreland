@@ -28,6 +28,7 @@ members = [
     "zonemgr_rs",
     "delegver",
     "cowver",
+    "forkver",
     "zonever",
     "zoneadm",
     "virtio_blk_rs",

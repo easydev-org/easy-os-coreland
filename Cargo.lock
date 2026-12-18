@@ -70,6 +70,13 @@ version = "0.1.0"
 source = "git+https://github.com/easydev-org/easy-os-easyrt.git?rev=4c81da8#4c81da883f3713b2997db53fc1a7aaeb82a63813"
 
 [[package]]
+name = "forkver"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
+
+[[package]]
 name = "fsconcver"
 version = "0.1.0"
 dependencies = [
