@@ -2,10 +2,13 @@
 //!
 //! Gets from its zone manager: a badged `net-open-send` cap, a badged
 //! `fs-open-send` cap and a startup page with `ZONE_NAME=<zone>`,
-//! `ZONE_NET_PORT=<port>` and `ZONE_FS_ROOT=/z/<zone>`. It opens a per-session
-//! TCP terminal on netstack, listens on the port, and answers every request with
-//! the zone's own `/index.html` (read from its zone-rooted fs session), or a
-//! generated page naming the zone when no file exists.
+//! `ZONE_LOCAL_PORT=<port>` and `ZONE_FS_ROOT=/z/<zone>`. It opens a per-session
+//! TCP terminal on netstack and listens on its INTERNAL loopback port
+//! (127.x.y.z, private to the zone); the zone fragment's `net-publish` mapping
+//! (decided by the zone, not by this service) decides whether/where that port
+//! is exposed externally. Every request is answered with the zone's own
+//! `/index.html` (read from its zone-rooted fs session), or a generated page
+//! naming the zone when no file exists.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -66,7 +69,12 @@ fn main() -> ! {
     let zn = read_env(b"ZONE_NAME", &mut zbuf);
     let zone = &zbuf[..zn];
     let mut ebuf = [0u8; 16];
-    let en = read_env(b"ZONE_NET_PORT", &mut ebuf);
+    let mut en = read_env(b"ZONE_LOCAL_PORT", &mut ebuf);
+    let local_only = en > 0;
+    if en == 0 {
+        // Legacy flag: zones that still publish an explicit external port.
+        en = read_env(b"ZONE_NET_PORT", &mut ebuf);
+    }
     let port = if en > 0 { parse_u16(&ebuf[..en]) } else { 8080 };
 
     // Prefer the zone's own /index.html from its rooted fs view, if granted.
@@ -103,7 +111,7 @@ fn main() -> ! {
         None => { e::log(0x64A2); e::exit(1) }
     };
     mark(3);
-    let ok = ts.listen(port);
+    let ok = if local_only { ts.listen_local(port) } else { ts.listen(port) };
     mark(if ok { 4 } else { 5 });
     if !ok { e::exit(1); }
 

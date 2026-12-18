@@ -20,12 +20,12 @@
 
 use easyrt as e;
 
-use smoltcp::iface::{Config, Interface, SocketSet, SocketStorage};
+use smoltcp::iface::{Config, Interface, Route, SocketSet, SocketStorage};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 
 use smoltcp::socket::tcp::{Socket as TcpSocket, SocketBuffer as TcpBuffer, State as TcpState};
 use smoltcp::time::Instant;
-use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr};
+use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Cidr};
 use core::sync::atomic::{fence, Ordering};
 
 const R_MAGIC: usize = 0x000;
@@ -291,7 +291,116 @@ impl<'a> TxToken for NetTxToken<'a> {
     }
 }
 
+// ---- Zone loopback (internal-only) virtual IP device ------------------------
+//
+// Each zone gets a private loopback address 127.<p>.<q>.<r> derived from its
+// capability badge label (name_hash("/z/<zone>")). A service that declares
+// `net-local:<port>` listens on that private address only; the zone fragment's
+// `net-publish:<ext>:<local>` mapping is the ONLY way a port becomes reachable
+// on the external virtio-net interface. For a published port netstack keeps an
+// external listener at <ext> and a loopback client to 127.x.y.z:<local>, and
+// forwards bytes between them, so the service never learns the external port.
+const LO_Q: usize = 8;
+const LO_FRAME: usize = 1600;
+struct IpLoop {
+    bufs: [[u8; LO_FRAME]; LO_Q],
+    lens: [usize; LO_Q],
+    head: usize,
+    tail: usize,
+}
+impl IpLoop {
+    fn new() -> Self { IpLoop { bufs: [[0u8; LO_FRAME]; LO_Q], lens: [0; LO_Q], head: 0, tail: 0 } }
+}
+struct LoopRx { buf: [u8; LO_FRAME], len: usize }
+struct LoopTx<'a> { dev: &'a mut IpLoop }
+impl Device for IpLoop {
+    type RxToken<'a> = LoopRx;
+    type TxToken<'a> = LoopTx<'a>;
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut caps = DeviceCapabilities::default();
+        caps.medium = Medium::Ip;
+        caps.max_transmission_unit = 1500;
+        caps
+    }
+    fn receive(&mut self, _t: Instant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+        if self.head == self.tail { return None; }
+        let i = self.head;
+        let len = self.lens[i];
+        let mut buf = [0u8; LO_FRAME];
+        buf[..len].copy_from_slice(&self.bufs[i][..len]);
+        self.head = (self.head + 1) % LO_Q;
+        Some((LoopRx { buf, len }, LoopTx { dev: self }))
+    }
+    fn transmit(&mut self, _t: Instant) -> Option<Self::TxToken<'_>> {
+        if (self.tail + 1) % LO_Q == self.head { return None; }
+        Some(LoopTx { dev: self })
+    }
+}
+impl RxToken for LoopRx {
+    fn consume<R, F: FnOnce(&mut [u8]) -> R>(mut self, f: F) -> R { f(&mut self.buf[..self.len]) }
+}
+impl<'a> TxToken for LoopTx<'a> {
+    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
+        let n = core::cmp::min(len, LO_FRAME);
+        let mut buf = [0u8; LO_FRAME];
+        let r = f(&mut buf[..n]);
+        let d = self.dev;
+        let t = d.tail;
+        d.bufs[t][..n].copy_from_slice(&buf[..n]);
+        d.lens[t] = n;
+        d.tail = (t + 1) % LO_Q;
+        r
+    }
+}
+
+/// The zone's private loopback IPv4, derived from its cap badge label. Always
+/// 127.64..127.127.x.y (never 127.0.0.1), deterministic per zone.
+fn zone_lo_ip(label: u64) -> [u8; 4] {
+    [127, (0x40 | ((label >> 16) & 0x3f)) as u8, ((label >> 8) & 0xff) as u8, (label & 0xff) as u8]
+}
+
+// Local (loopback-only) ACL and external publish mappings from zone managers.
+const NET_POLICY_LOCAL_OP: u64 = 0x7510;   // policy: allow local (label, port)
+const NET_POLICY_PUBLISH_OP: u64 = 0x7511; // policy: publish (label, (ext<<16)|local)
+const LACL_MAX: usize = 32;
+static mut LACL: [(u64, u16); LACL_MAX] = [(0, 0); LACL_MAX];
+static mut LACL_N: usize = 0;
+fn lacl_allow(label: u64, port: u16) -> bool {
+    if label == 0 { return false; }
+    for i in 0..unsafe { LACL_N } {
+        let (l, p) = unsafe { LACL[i] };
+        if l == label && p == port { return true; }
+    }
+    false
+}
+fn lacl_add(label: u64, port: u16) {
+    if label == 0 || port == 0 { return; }
+    if lacl_allow(label, port) { return; }
+    let n = unsafe { LACL_N };
+    if n < LACL_MAX { unsafe { LACL[n] = (label, port); LACL_N = n + 1; } }
+}
+const PUB_MAX: usize = 16;
+static mut PUB: [(u64, u16, u16); PUB_MAX] = [(0, 0, 0); PUB_MAX]; // (label, local, ext)
+static mut PUB_N: usize = 0;
+fn pub_add(label: u64, ext: u16, local: u16) {
+    if label == 0 || ext == 0 || local == 0 { return; }
+    for i in 0..unsafe { PUB_N } {
+        let (l, lo, ex) = unsafe { PUB[i] };
+        if ex == ext && (l != label || lo != local) { return; } // never steal another port
+        if l == label && lo == local { return; }
+    }
+    if unsafe { PUB_N } < PUB_MAX {
+        unsafe { PUB[PUB_N] = (label, local, ext); PUB_N += 1; }
+    }
+}
+
+struct Bridge { started: bool, ext_fin: bool, lo_fin: bool }
+const EMPTY_BR: Bridge = Bridge { started: false, ext_fin: false, lo_fin: false };
+static mut BR: [Bridge; PUB_MAX] = [EMPTY_BR; PUB_MAX];
+
 const TCP_BUF: usize = 8192;
+const LO_BUF: usize = 4096;
+const BR_BUF: usize = 2048;
 
 struct Sess { listen: bool, port: u16, connected: bool }
 static mut TST: Sess = Sess { listen: false, port: 0, connected: false };
@@ -357,8 +466,11 @@ struct NetSess {
     /// True when this session is an outbound CONNECT (counts against the label's
     /// connection quota); false for LISTEN.
     is_conn: bool,
+    /// True when this session's socket lives on the zone-loopback interface
+    /// (127.x.y.z), false when it lives on the external virtio-net interface.
+    local: bool,
 }
-static mut NSESS: [NetSess; e::MAX_SESSIONS] = [const { NetSess { live: false, label: 0, listen_port: 0, connected: false, is_conn: false } }; e::MAX_SESSIONS];
+static mut NSESS: [NetSess; e::MAX_SESSIONS] = [const { NetSess { live: false, label: 0, listen_port: 0, connected: false, is_conn: false, local: false } }; e::MAX_SESSIONS];
 
 /// Count live outbound CONNECT sessions for `label` (quota accounting).
 fn active_conns(label: u64) -> u16 {
@@ -395,7 +507,9 @@ pub extern "C" fn _start() -> ! {
     // ---- Per-session TCP sockets (MAX_SESSIONS slots) ----
     static mut TCP_RX: [[u8; TCP_BUF]; e::MAX_SESSIONS] = [[0u8; TCP_BUF]; e::MAX_SESSIONS];
     static mut TCP_TX: [[u8; TCP_BUF]; e::MAX_SESSIONS] = [[0u8; TCP_BUF]; e::MAX_SESSIONS];
-    let mut sockets_storage = [SocketStorage::EMPTY; e::MAX_SESSIONS];
+    // Extra sockets after the per-session ones: published-port bridges (one
+    // external listener + one loopback connector per PUB entry).
+    let mut sockets_storage = [SocketStorage::EMPTY; e::MAX_SESSIONS + PUB_MAX];
     let mut sockets = SocketSet::new(&mut sockets_storage[..]);
     let mut handles = [smoltcp::iface::SocketHandle::default(); e::MAX_SESSIONS];
     for i in 0..e::MAX_SESSIONS {
@@ -403,6 +517,51 @@ pub extern "C" fn _start() -> ! {
         let tx = unsafe { &mut *core::ptr::addr_of_mut!(TCP_TX[i]) };
         let sock = TcpSocket::new(TcpBuffer::new(&mut rx[..]), TcpBuffer::new(&mut tx[..]));
         handles[i] = sockets.add(sock);
+    }
+    static mut BR_ERX: [[u8; BR_BUF]; PUB_MAX] = [[0u8; BR_BUF]; PUB_MAX];
+    static mut BR_ETX: [[u8; BR_BUF]; PUB_MAX] = [[0u8; BR_BUF]; PUB_MAX];
+    let mut br_ext = [smoltcp::iface::SocketHandle::default(); PUB_MAX];
+    for i in 0..PUB_MAX {
+        let rx = unsafe { &mut *core::ptr::addr_of_mut!(BR_ERX[i]) };
+        let tx = unsafe { &mut *core::ptr::addr_of_mut!(BR_ETX[i]) };
+        br_ext[i] = sockets.add(TcpSocket::new(TcpBuffer::new(&mut rx[..]), TcpBuffer::new(&mut tx[..])));
+    }
+
+    // ---- Zone loopback interface (internal-only 127.x.y.z) ----
+    let mut lo_dev = IpLoop::new();
+    let mut lo_cfg = Config::new(HardwareAddress::Ip);
+    lo_cfg.random_seed = (e::clock_millis() ^ 0x9e37_79b9) | 1;
+    let mut lo_iface = Interface::new(lo_cfg, &mut lo_dev, now());
+    lo_iface.update_ip_addrs(|addrs| {
+        let _ = addrs.push(IpCidr::Ipv4(Ipv4Cidr::new(smoltcp::wire::Ipv4Address::new(127, 0, 0, 1), 8)));
+    });
+    lo_iface.set_any_ip(true);
+    lo_iface.routes_mut().update(|routes| {
+        let _ = routes.push(Route {
+            cidr: IpCidr::Ipv4(Ipv4Cidr::new(smoltcp::wire::Ipv4Address::new(127, 0, 0, 0), 8)),
+            via_router: IpAddress::v4(127, 0, 0, 1),
+            preferred_until: None,
+            expires_at: None,
+        });
+    });
+    static mut LO_RX: [[u8; LO_BUF]; e::MAX_SESSIONS] = [[0u8; LO_BUF]; e::MAX_SESSIONS];
+    static mut LO_TX: [[u8; LO_BUF]; e::MAX_SESSIONS] = [[0u8; LO_BUF]; e::MAX_SESSIONS];
+    let mut lo_storage = [SocketStorage::EMPTY; e::MAX_SESSIONS + PUB_MAX];
+    let mut lo_sockets = SocketSet::new(&mut lo_storage[..]);
+    let mut lo_handles = [smoltcp::iface::SocketHandle::default(); e::MAX_SESSIONS];
+    for i in 0..e::MAX_SESSIONS {
+        let rx = unsafe { &mut *core::ptr::addr_of_mut!(LO_RX[i]) };
+        let tx = unsafe { &mut *core::ptr::addr_of_mut!(LO_TX[i]) };
+        let sock = TcpSocket::new(TcpBuffer::new(&mut rx[..]), TcpBuffer::new(&mut tx[..]));
+        lo_handles[i] = lo_sockets.add(sock);
+    }
+    static mut BR_LRX: [[u8; BR_BUF]; PUB_MAX] = [[0u8; BR_BUF]; PUB_MAX];
+    static mut BR_LTX: [[u8; BR_BUF]; PUB_MAX] = [[0u8; BR_BUF]; PUB_MAX];
+    let mut br_lo = [smoltcp::iface::SocketHandle::default(); PUB_MAX];
+    for i in 0..PUB_MAX {
+        let rx = unsafe { &mut *core::ptr::addr_of_mut!(BR_LRX[i]) };
+        let tx = unsafe { &mut *core::ptr::addr_of_mut!(BR_LTX[i]) };
+        br_lo[i] = lo_sockets.add(TcpSocket::new(TcpBuffer::new(&mut rx[..]), TcpBuffer::new(&mut tx[..])));
     }
 
     // Endpoint ordinals are DERIVED from the preset (manifest::preset::NET), not
@@ -423,15 +582,101 @@ pub extern "C" fn _start() -> ! {
     let mut polls: u64 = 0;
     loop {
         iface.poll(now(), &mut device, &mut sockets);
-        // Per-session listen re-arm + connection state tracking.
+        lo_iface.poll(now(), &mut lo_dev, &mut lo_sockets);
+        // Per-session listen re-arm + connection state tracking. A session's
+        // socket lives on the zone loopback (127.x.y.z) or the external iface.
         for i in 0..e::MAX_SESSIONS {
             let st = unsafe { &mut NSESS[i] };
             if !st.live { continue; }
-            let s = sockets.get_mut::<TcpSocket>(handles[i]);
-            if st.listen_port != 0 && s.state() == TcpState::Closed {
-                let _ = s.listen(st.listen_port);
+            if st.local {
+                let s = lo_sockets.get_mut::<TcpSocket>(lo_handles[i]);
+                if st.listen_port != 0 && (s.state() == TcpState::Closed || s.state() == TcpState::TimeWait) {
+                    let ip = zone_lo_ip(st.label);
+                    let ep = smoltcp::wire::IpListenEndpoint {
+                        addr: Some(IpAddress::v4(ip[0], ip[1], ip[2], ip[3])),
+                        port: st.listen_port,
+                    };
+                    let _ = s.listen(ep);
+                }
+                st.connected = s.state() == TcpState::Established;
+            } else {
+                let s = sockets.get_mut::<TcpSocket>(handles[i]);
+                if st.listen_port != 0 && (s.state() == TcpState::Closed || s.state() == TcpState::TimeWait) {
+                    let _ = s.listen(st.listen_port);
+                }
+                st.connected = s.state() == TcpState::Established;
             }
-            st.connected = s.state() == TcpState::Established;
+        }
+
+        // Published-port bridges: external ext listener <-> loopback local
+        // connector. Bytes are pumped between the two smoltcp sockets so an
+        // external client reaches the zone-internal 127.x.y.z listener.
+        {
+            let npub = unsafe { PUB_N };
+            for bi in 0..npub {
+                let (label, local, ext) = unsafe { PUB[bi] };
+                let es = sockets.get_mut::<TcpSocket>(br_ext[bi]);
+                let ls = lo_sockets.get_mut::<TcpSocket>(br_lo[bi]);
+                let st = unsafe { &mut BR[bi] };
+                // Arm the external listener when idle.
+                if es.state() == TcpState::Closed || es.state() == TcpState::TimeWait {
+                    if es.state() != TcpState::Closed { es.abort(); }
+                    let _ = es.listen(ext);
+                    st.started = false;
+                    st.ext_fin = false;
+                    st.lo_fin = false;
+                    // Reset the loopback connector for the next connection.
+                    if ls.state() != TcpState::Closed { ls.abort(); }
+                    continue;
+                }
+                // Once the external peer connects, dial the zone loopback.
+                if !st.started && es.state() == TcpState::Established {
+                    let ip = zone_lo_ip(label);
+                    let addr = IpAddress::v4(ip[0], ip[1], ip[2], ip[3]);
+                    let remote = smoltcp::wire::IpEndpoint::new(addr, local);
+                    let lport = 40000 + bi as u16 * 2;
+                    let lsrc = smoltcp::wire::IpListenEndpoint { addr: None, port: lport };
+                    if ls.state() != TcpState::Closed { ls.abort(); }
+                    let ok = ls.connect(lo_iface.context(), remote, lsrc).is_ok();
+                    if ok { st.started = true; }
+                }
+                if !st.started { continue; }
+                if ls.state() == TcpState::Closed {
+                    // Connection to the zone loopback was refused/reset.
+                    es.abort();
+                    st.started = false; st.ext_fin = false; st.lo_fin = false;
+                    continue;
+                }
+                // Pump bytes both ways.
+                let mut tmp = [0u8; 1024];
+                if es.can_recv() && ls.can_send() {
+                    if let Ok(n) = es.recv_slice(&mut tmp) {
+                        if n > 0 { let _ = ls.send_slice(&tmp[..n]); }
+                    }
+                }
+                if ls.can_recv() && es.can_send() {
+                    if let Ok(n) = ls.recv_slice(&mut tmp) {
+                        if n > 0 { let _ = es.send_slice(&tmp[..n]); }
+                    }
+                }
+                // Close propagation: external FIN -> close loopback TX; once the
+                // loopback side is finished (Closed/TimeWait, or never connected)
+                // -> close external TX after its bytes drained.
+                if !es.may_recv() && !st.ext_fin && ls.may_send() {
+                    ls.close();
+                    st.ext_fin = true;
+                }
+                let lo_closed = ls.state() == TcpState::Closed || ls.state() == TcpState::TimeWait;
+                if lo_closed && !st.lo_fin && es.may_send() {
+                    es.close();
+                    st.lo_fin = true;
+                }
+                // When both sides finished, reset for the next client.
+                if (st.ext_fin && st.lo_fin) || (lo_closed && !es.may_send() && !es.may_recv()) {
+                    es.abort(); ls.abort();
+                    st.started = false; st.ext_fin = false; st.lo_fin = false;
+                }
+            }
         }
 
         // Policy endpoint: ACL registrations from zone managers.
@@ -444,6 +689,12 @@ pub extern "C" fn _start() -> ! {
             } else if n >= 3 && w[0] == NET_POLICY_QUOTA_OP {
                 net_quota_set(w[1], w[2] as u16);
                 e::log(0x7506 | ((w[1] as u64 & 0xffff) << 16) | ((w[2] as u64 & 0xffff) << 32)); // QUOTA_SET
+            } else if n >= 3 && w[0] == NET_POLICY_LOCAL_OP {
+                lacl_add(w[1], w[2] as u16);
+            } else if n >= 3 && w[0] == NET_POLICY_PUBLISH_OP {
+                let ext = ((w[2] >> 16) & 0xffff) as u16;
+                let local = (w[2] & 0xffff) as u16;
+                pub_add(w[1], ext, local);
             }
         }
 
@@ -451,9 +702,48 @@ pub extern "C" fn _start() -> ! {
         if let Some(t) = table.as_mut() {
             while t.accept().is_some() {}
             if let Some((idx, op, arg)) = t.poll_req(|req| {
-                let s = &mut sockets.get_mut::<TcpSocket>(handles[req.session]);
+                // I/O and state ops run on whichever socket this session holds
+                // (external interface or the zone loopback interface).
+                macro_rules! io_op {
+                    ($s:expr) => {{
+                        let s = $s;
+                        match req.op {
+                            x if x == e::tcp::SOP_STATE => {
+                                Some(if s.state() == TcpState::Established { 1 } else { 0 })
+                            }
+                            x if x == e::tcp::SOP_CLOSE => {
+                                s.abort();
+                                unsafe {
+                                    NSESS[req.session].listen_port = 0;
+                                    NSESS[req.session].connected = false;
+                                    NSESS[req.session].live = false;
+                                    NSESS[req.session].is_conn = false;
+                                }
+                                Some(0)
+                            }
+                            x if x == 0x7416 => {
+                                let was = s.state();
+                                s.close();
+                                Some(if was == TcpState::Established || was == TcpState::CloseWait { 1 } else { 0 })
+                            }
+                            x if x == e::tcp::SOP_WRITE || x == e::tcp::SOP_READ => {
+                                let r = match req.data {
+                                    Some(mut buf) => {
+                                        let blen = buf.as_slice().len();
+                                        if x == e::tcp::SOP_WRITE { do_write(s, buf.as_mut_slice(), blen) }
+                                        else { do_read(s, buf.as_mut_slice(), blen) }
+                                    }
+                                    None => 0,
+                                };
+                                Some(r)
+                            }
+                            _ => Some(0),
+                        }
+                    }};
+                }
                 match req.op {
                     x if x == e::tcp::SOP_CONNECT => {
+                        let s = &mut sockets.get_mut::<TcpSocket>(handles[req.session]);
                         let ipw = ((req.arg as u64) >> 16) as u32;
                         let port = (req.arg & 0xffff) as u16;
                         if !acl_allow(req.label, port) {
@@ -472,49 +762,62 @@ pub extern "C" fn _start() -> ! {
                         let remote = smoltcp::wire::IpEndpoint::new(addr, port);
                         let local = smoltcp::wire::IpListenEndpoint { addr: None, port: 49152 + req.session as u16 };
                         let ok = s.connect(iface.context(), remote, local).is_ok();
-                        if ok { unsafe { NSESS[req.session].label = req.label; NSESS[req.session].live = true; NSESS[req.session].is_conn = true; } }
+                        if ok { unsafe { NSESS[req.session].label = req.label; NSESS[req.session].live = true; NSESS[req.session].is_conn = true; NSESS[req.session].local = false; } }
                         e::log(0x7503 | ((ok as u64) << 16) | ((port as u64) << 24)); // CONNECT_ALLOWED
                         Some(if ok { 1 } else { 0 })
                     }
+                    x if x == e::tcp::SOP_CONNECT_LOCAL => {
+                        // Connect to another service inside the SAME zone via the
+                        // zone's private loopback address (derived from the badge).
+                        let s = &mut lo_sockets.get_mut::<TcpSocket>(lo_handles[req.session]);
+                        let port = req.arg as u16;
+                        if !lacl_allow(req.label, port) {
+                            return Some(0);
+                        }
+                        let ip = zone_lo_ip(req.label);
+                        let addr = smoltcp::wire::IpAddress::v4(ip[0], ip[1], ip[2], ip[3]);
+                        let remote = smoltcp::wire::IpEndpoint::new(addr, port);
+                        let local = smoltcp::wire::IpListenEndpoint { addr: None, port: 49152 + req.session as u16 };
+                        let ok = s.connect(lo_iface.context(), remote, local).is_ok();
+                        if ok { unsafe { NSESS[req.session].label = req.label; NSESS[req.session].live = true; NSESS[req.session].is_conn = true; NSESS[req.session].local = true; } }
+                        Some(if ok { 1 } else { 0 })
+                    }
                     x if x == e::tcp::SOP_LISTEN => {
+                        let s = &mut sockets.get_mut::<TcpSocket>(handles[req.session]);
                         let port = req.arg as u16;
                         if !acl_allow(req.label, port) { return Some(0); }
-                        unsafe { NSESS[req.session].label = req.label; NSESS[req.session].listen_port = port; NSESS[req.session].live = true; NSESS[req.session].is_conn = false; }
+                        unsafe { NSESS[req.session].label = req.label; NSESS[req.session].listen_port = port; NSESS[req.session].live = true; NSESS[req.session].is_conn = false; NSESS[req.session].local = false; }
                         if s.state() != TcpState::Closed { s.abort(); }
                         Some(if s.listen(port).is_ok() { 1 } else { 0 })
                     }
-                    x if x == e::tcp::SOP_STATE => {
-                        Some(if s.state() == TcpState::Established { 1 } else { 0 })
-                    }
-                    x if x == e::tcp::SOP_CLOSE => {
-                        s.abort();
-                        unsafe {
-                            NSESS[req.session].listen_port = 0;
-                            NSESS[req.session].connected = false;
-                            NSESS[req.session].live = false;
-                            NSESS[req.session].is_conn = false;
-                        }
-                        Some(0)
-                    }
-                    x if x == 0x7416 => {
-                        // Half-close: queue a FIN after pending TX data (HTTP
-                        // response); keep the session live for the peer's ACK/FIN.
-                        let was = s.state();
-                        s.close();
-                        Some(if was == TcpState::Established || was == TcpState::CloseWait { 1 } else { 0 })
-                    }
-                    x if x == e::tcp::SOP_WRITE || x == e::tcp::SOP_READ => {
-                        let r = match req.data {
-                            Some(mut buf) => {
-                                let blen = buf.as_slice().len();
-                                if x == e::tcp::SOP_WRITE { do_write(s, buf.as_mut_slice(), blen) }
-                                else { do_read(s, buf.as_mut_slice(), blen) }
-                            }
-                            None => 0,
+                    x if x == e::tcp::SOP_LISTEN_LOCAL => {
+                        // Internal-only listen on the zone's private loopback
+                        // address 127.x.y.z:port. Whether it is reachable from
+                        // outside is decided solely by the zone's net-publish
+                        // mapping (the netstack bridge), never by this service.
+                        let port = req.arg as u16;
+                        let label = req.label;
+                        if !lacl_allow(label, port) { return Some(0); }
+                        let ip = zone_lo_ip(label);
+                        let s = &mut lo_sockets.get_mut::<TcpSocket>(lo_handles[req.session]);
+                        unsafe { NSESS[req.session].label = label; NSESS[req.session].listen_port = port; NSESS[req.session].live = true; NSESS[req.session].is_conn = false; NSESS[req.session].local = true; }
+                        if s.state() != TcpState::Closed { s.abort(); }
+                        let ep = smoltcp::wire::IpListenEndpoint {
+                            addr: Some(IpAddress::v4(ip[0], ip[1], ip[2], ip[3])),
+                            port,
                         };
-                        Some(r)
+                        Some(if s.listen(ep).is_ok() { 1 } else { 0 })
                     }
-                    _ => Some(0),
+                    _ => {
+                        let local = unsafe { NSESS[req.session].local };
+                        if local {
+                            let s = &mut lo_sockets.get_mut::<TcpSocket>(lo_handles[req.session]);
+                            io_op!(s)
+                        } else {
+                            let s = &mut sockets.get_mut::<TcpSocket>(handles[req.session]);
+                            io_op!(s)
+                        }
+                    }
                 }
             }) { let _ = (idx, op, arg); }
         }

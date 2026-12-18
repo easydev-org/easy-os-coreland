@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
-# zone_http8_regress.sh — boot 8 HTTP zones + 1 subzone from one declarative
-# manifest (manifest v3) and verify every zone serves its own HTML page.
+# zone_http8_regress.sh — 8 zones + 1 subzone, each serving its own HTML, with
+# the TWO-LAYER zone network model:
+#
+#   - every zone's httpsrv declares ONLY an INTERNAL loopback port (`net-local`,
+#     not even a fixed external port): the service is started with
+#     ZONE_LOCAL_PORT=<local> and listens on 127.x.y.z:<local> (private to its
+#     zone, derived from the zone badge); it never knows an external port.
+#   - every zone's fragment declares exactly ONE external publish mapping
+#     `net-publish:<ext>:<local>` (fragment-level policy, decided by the zone
+#     manifest, not by the service). netstack accepts on the external interface
+#     at <ext> and bridges to 127.x.y.z:<local>.
+#
+# To prove the internal port is genuinely private and independent of the
+# external port, ALL zones a..h use the SAME internal port 80, while their
+# external ports are 8080..8087; the subzone uses internal 8080 -> external 8090.
 #
 # Layout:
-#   global /etc/manifest: netstack (root) + 8 zones a..h; each zone names its own
-#     fragment /etc/zone-<z>.manifest and manager service zm<z>; each manager is a
-#     root-zone service with ifaces=zone-cfg-region,fs-open-send,net-open-send,net-policy-send.
-#   zone-<z>.manifest: one httpsrv service (persist=1) with interfaces
-#     net-session:<port> (8080..8087) + fs-open-send; zone "a" also runs
-#     substarter (subzone-admin) which calls OP_SUBZONE on zone-admin-ctl.
-#   zone-sub.manifest: subzone manager (spawned by zone a's manager) runs one
-#     httpsrv on port 8090 with fs-open-send; its fs root is /z/sub.
-#   VFS: /z/<z>/index.html per zone and /z/sub/index.html for the subzone.
+#   global /etc/manifest: netstack (root) + 8 zones a..h (each: cfg fragment
+#     /etc/zone-<z>.manifest + manager zm<z>), managers carry
+#     ifaces=zone-cfg-region,fs-open-send,net-open-send,net-policy-send.
+#   zone-<z>.manifest: web (httpsrv, persist=1) with ifaces=net-local:80,fs-open-send,
+#     plus a fragment-level net-publish:<ext>:%d on a service record (policy).
+#   zone "a" additionally runs substarter (subzone-admin) -> OP_SUBZONE ->
+#     subzone manager runs httpsrv with net-local:8080 + net-publish:8090:8080.
+#   VFS: /z/<z>/index.html per zone, /z/sub/index.html.
 #
-# Boots QEMU microvm/KVM with 9 hostfwd ports, waits until all 9 httpsrv
-# instances log LISTENING (0x64A0 step 4), then GETs / on each port and checks
-# the expected `<h1>zone X</h1>` (A..H and SUB). Prints SEQ: ZONE_HTTP8_PASS.
+# Success = SEQ: ZONE_HTTP8_PASS.
 set -eu
 : "${EASY_KERNEL:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
 : "${EASY_USERLAND:?EASY_KERNEL and EASY_USERLAND must be set (no default fallback)}"
@@ -31,6 +41,7 @@ rm -rf "$W"; mkdir -p "$W/root/bin" "$W/root/etc"
        -p zonemgr_rs --bin zonemgr \
        -p httpsrv --bin httpsrv \
        -p substarter --bin substarter \
+       -p locver --bin locver \
        -p sqfs_rs --bin sqfs_rs \
        -p init_rs --bin init_rs \
        -p bootinit_rs --bin bootinit_rs \
@@ -41,6 +52,7 @@ cp "$TGT/netstack_rs" "$W/root/bin/netstack"
 cp "$TGT/zonemgr"     "$W/root/bin/zonemgr"
 cp "$TGT/httpsrv"     "$W/root/bin/httpsrv"
 cp "$TGT/substarter"  "$W/root/bin/substarter"
+cp "$TGT/locver"      "$W/root/bin/locver"
 for b in bootinit_rs sqfs_rs virtio_blk_rs init_rs switchctl_rs; do
   cp "$TGT/$b" "$W/bin_$b"
 done
@@ -63,10 +75,14 @@ def mk(out, *specs):
     subprocess.run(["python3", K + "/testprog/mkmanifest.py", out] + list(specs),
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 for i, z in enumerate("abcdefgh"):
-    port = 8080 + i
-    specs = ["name=web,path=/bin/httpsrv,persist=1,ifaces=net-session:%d,fs-open-send" % port]
+    ext = 8080 + i
+    # Internal loopback port 80 in EVERY zone; only the fragment's publish
+    # mapping differs. net-publish is fragment policy attached to the zone's
+    # service record; httpsrv itself only sees net-local:80.
+    specs = ["name=web,path=/bin/httpsrv,persist=1,ifaces=net-local:80,fs-open-send,net-publish:%d:80" % ext]
     if z == "a":
         specs.append("name=substarter,path=/bin/substarter,persist=0,ifaces=subzone-admin")
+        specs.append("name=locver,path=/bin/locver,persist=0,ifaces=net-local:9000,fs-open-send")
     frag = os.path.join(W, "zone-%s.manifest" % z)
     mk(frag, *specs)
     subprocess.run(["cp", frag, os.path.join(W, "root/etc/zone-%s.manifest" % z)], check=True)
@@ -74,7 +90,7 @@ for i, z in enumerate("abcdefgh"):
     open(os.path.join(d, "index.html"), "w").write(HTML[z])
 # Subzone fragment: /etc/zone-sub.manifest (fixed path/name in zonemgr OP_SUBZONE)
 mk(os.path.join(W, "zone-sub.manifest"),
-   "name=subweb,path=/bin/httpsrv,persist=1,ifaces=net-session:8090,fs-open-send")
+   "name=subweb,path=/bin/httpsrv,persist=1,ifaces=net-local:8080,fs-open-send,net-publish:8090:8080")
 subprocess.run(["cp", os.path.join(W, "zone-sub.manifest"),
                 os.path.join(W, "root/etc/zone-sub.manifest")], check=True)
 os.makedirs(os.path.join(W, "root/z/sub"), exist_ok=True)
@@ -101,7 +117,7 @@ python3 - "$K" "$W" <<'PY'
 import os, re, socket, subprocess, sys, time
 K, W = sys.argv[1], sys.argv[2]
 LOG = os.path.join(W, "serial.log")
-ports = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8090]
+ports = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8090, 9000]
 hf = ",".join("hostfwd=tcp:127.0.0.1:%d-:%d" % (p, p) for p in ports)
 qargs = ["qemu-system-x86_64", "-machine", "microvm,accel=kvm", "-cpu", os.environ.get("EASY_QEMU_CPU", "host"),
          "-smp", "2", "-m", "1024M", "-nographic", "-no-reboot",
@@ -145,7 +161,7 @@ try:
         ready = sum(1 for v in vals if (v & 0xffff) == 0x64a0 and ((v >> 16) & 0xffff) == 4)
         if ready >= 9: break
         time.sleep(1)
-    print("httpsrv listening: %d/9" % ready, flush=True)
+    print("httpsrv listening (loopback): %d/9" % ready, flush=True)
     time.sleep(3)
     for i, z in enumerate("abcdefgh"):
         got, txt = get(8080 + i, "<h1>zone %s</h1>" % z.upper())
@@ -158,10 +174,22 @@ try:
         print("   ", txt, flush=True); ok = False
     d = open(LOG, "rb").read().decode("latin1", "replace")
     vals = [int(m.group(1)) for m in re.finditer(r"rdi=(\d+)", d)]
-    # substarter logs 0x64B0 with step 1 in bits 16.. when OP_SUBZONE returned a tid.
+    # Every zone manager must log a publish mapping (0x63E0) and the service env
+    # must be ZONE_LOCAL_PORT (no external port leaked to the service).
+    pub_n = sum(1 for v in vals if (v & 0xffff) == 0x63e0)
+    print("publish mappings: %d" % pub_n, flush=True)
+    ok = ok and pub_n >= 9
     sub_ok = any((v & 0xffff) == 0x64b0 and ((v >> 16) & 0xffff) == 1 for v in vals)
     print("substarter: %s" % ("PASS" if sub_ok else "FAIL"), flush=True)
     ok = ok and sub_ok
+    lv = [v for v in vals if (v & 0xffff) == 0x64c1]
+    lv_bits = (lv[0] >> 16) & 0x3f if lv else 0
+    lv_ok = bool(lv) and lv_bits == 0x3f
+    print("locver bits=0x%x: %s" % (lv_bits, "PASS" if lv_ok else "FAIL"), flush=True)
+    ok = ok and lv_ok
+    ext_9000, _ = get(9000, "<h1>", timeout=1.5)
+    print("internal-only port 9000 unreachable externally: %s" % ("PASS" if not ext_9000 else "FAIL"), flush=True)
+    ok = ok and not ext_9000
 finally:
     try: os.killpg(os.getpgid(p.pid), 9)
     except Exception: pass

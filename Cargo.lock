@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?branch=main#281ea76324283d9ac853cb22013ac272465f335d"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?branch=main#37a8c4246070a8f0dc601d560bdb180d801f2f16"
 
 [[package]]
 name = "forkver"
@@ -165,6 +165,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "locver"
+version = "0.1.0"
+dependencies = [
+ "easyrt",
+]
+
+[[package]]
 name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -173,7 +180,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 [[package]]
 name = "manifest"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?branch=main#b6e59cece0f63345999865e016faba1649e20ed9"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?branch=main#819be974bf3b50be3cee4425078c5480bb503e14"
 
 [[package]]
 name = "minixfs_rs"
@@ -360,7 +367,7 @@ dependencies = [
 [[package]]
 name = "wayland"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?branch=main#b6e59cece0f63345999865e016faba1649e20ed9"
+source = "git+https://github.com/easydev-org/easy-os-userland.git?branch=main#819be974bf3b50be3cee4425078c5480bb503e14"
 
 [[package]]
 name = "wayland_client_rs"

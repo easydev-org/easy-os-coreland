@@ -1,0 +1,11 @@
+[package]
+name = "locver"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "locver"
+path = "src/main.rs"
+
+[dependencies]
+easyrt = { workspace = true }

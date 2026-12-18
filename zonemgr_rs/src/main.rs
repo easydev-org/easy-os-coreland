@@ -119,7 +119,7 @@ static mut NET_QUOTA: u64 = 0;
 /// Map the standard zone startup page into a spawned service: argv = ["zone-svc",
 /// <name>], env = ["ZONE=1", "ZONE_FS_ROOT=/z/<zone>"]. Shared by declared,
 /// dynamic and respawned services so every zone service sees the same contract.
-fn spawn_env(t: usize, name: &[u8], net_port: u16) {
+fn spawn_env(t: usize, name: &[u8], net_port: u16, local_port: bool) {
     let argv: [&[u8]; 2] = [b"zone-svc", name];
     let rl = unsafe { ZONE_RLEN };
     let root = unsafe { &ZONE_ROOT[..rl] };
@@ -139,7 +139,11 @@ fn spawn_env(t: usize, name: &[u8], net_port: u16) {
     let mut env4 = [0u8; 32];
     let mut e4 = 0usize;
     if net_port != 0 {
-        for &b in b"ZONE_NET_PORT=" { env4[e4] = b; e4 += 1; }
+        if local_port {
+            for &b in b"ZONE_LOCAL_PORT=" { env4[e4] = b; e4 += 1; }
+        } else {
+            for &b in b"ZONE_NET_PORT=" { env4[e4] = b; e4 += 1; }
+        }
         let mut num = [0u8; 6];
         let mut n = 0usize;
         let mut v = net_port as u32;
@@ -166,19 +170,23 @@ fn spawn_env(t: usize, name: &[u8], net_port: u16) {
     }
 }
 
-/// Port declared by a service's `net-session:<port>` interface in fragment `buf`
-/// (0 if none). Used to pass ZONE_NET_PORT to the service's startup env.
-fn net_port_of(buf: &[u8], name: &[u8]) -> u16 {
+/// Port declared by a service's `net-session:<port>` or `net-local:<port>`
+/// interface in fragment `buf`: returns (port, is_local). A local port becomes
+/// ZONE_LOCAL_PORT in the service env (the service only knows its internal
+/// loopback port); a legacy net-session port becomes ZONE_NET_PORT.
+fn net_port_of(buf: &[u8], name: &[u8]) -> (u16, bool) {
     let mut port = 0u16;
+    let mut is_local = false;
     let _ = manifest::parse(buf, |svc: manifest::Service| {
         if svc.name != name { return; }
         for k in 0..svc.ifaces.len() {
             if let Some(it) = svc.ifaces.get(k) {
-                if it.ty == manifest::iface::NET_SESSION { port = it.arg as u16; }
+                if it.ty == manifest::iface::NET_LOCAL { port = it.arg as u16; is_local = true; }
+                else if it.ty == manifest::iface::NET_SESSION && !is_local { port = it.arg as u16; }
             }
         }
     });
-    port
+    (port, is_local)
 }
 
 fn mem_pool_init() {
@@ -445,6 +453,29 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
                     }
                     continue;
                 }
+                if it.ty == manifest::iface::NET_LOCAL {
+                    // Zone-internal loopback port: forward our net-open-send cap
+                    // BADGED with the zone label and register (label, port) as a
+                    // LOOPBACK-only allowance with netstack. The service can only
+                    // reach 127.x.y.z:<port>; exposure externally is decided by
+                    // the fragment's net-publish entry, never by the service.
+                    let port = it.arg as u16;
+                    let label = zone_label();
+                    if label != 0 && port != 0 {
+                        let pol = unsafe { NET_POLICY };
+                        if pol != 0 {
+                            e::sendv(pol, &[0x7510, label, port as u64]);
+                        }
+                        if let Some(slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"net-open-send") {
+                            let _ = e::cap_copy_named_badged(slot, t, e::CAP_SEND, b"net-open-send", label);
+                        } else {
+                            e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16));
+                        }
+                    } else {
+                        e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16));
+                    }
+                    continue;
+                }
                 // NET_DEVICE is never forwarded to a zone service: zones use
                 // per-zone NET_SESSION instead (raw device = no isolation).
                 if it.ty == manifest::iface::NET_DEVICE {
@@ -491,6 +522,30 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
         }
     });
     let _ = n;
+}
+
+/// Register the zone fragment's declarative publish mappings with netstack:
+/// every service in the active fragment that declares NET_PUBLISH with
+/// arg = (ext_port << 16) | local_port publishes that one external port. The
+/// mapping belongs to the zone fragment (policy), not to the internal service.
+fn apply_publish(buf: &[u8]) {
+    let label = zone_label();
+    let pol = unsafe { NET_POLICY };
+    if label == 0 || pol == 0 { return; }
+    let _ = manifest::parse(buf, |svc: manifest::Service| {
+        for k in 0..svc.ifaces.len() {
+            if let Some(it) = svc.ifaces.get(k) {
+                if it.ty == manifest::iface::NET_PUBLISH {
+                    let ext = ((it.arg >> 16) & 0xffff) as u16;
+                    let local = (it.arg & 0xffff) as u16;
+                    if ext != 0 && local != 0 {
+                        e::sendv(pol, &[0x7511, label, ((ext as u64) << 16) | local as u64]);
+                        e::log(0x63E0 | ((ext as u64 & 0xffff) << 16) | ((local as u64 & 0xffff) << 32));
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Route every service whose tid has not been routed yet (newly spawned or
@@ -569,7 +624,8 @@ fn reconcile(buf: &[u8]) -> usize {
                 // Per-zone SC quota: give the service a bounded CPU budget.
                 apply_sc_quota(t, nd);
                 // Zone argv/env startup channel (shared contract with dynamic).
-                spawn_env(t, name, net_port_of(buf, name));
+                let (np, nl) = net_port_of(buf, name);
+                spawn_env(t, name, np, nl);
                 let s = unsafe { NATIVE };
                 if s < MAX_SVC {
                     unsafe {
@@ -609,7 +665,7 @@ fn dyn_spawn(path_id: u64) -> u64 {
     }
     // Same startup channel + SC bound as declared services.
     apply_sc_quota(t, 1);
-    spawn_env(t, b"dyn", 0);
+    spawn_env(t, b"dyn", 0, false);
     // Dynamic instance: starts immediately. It is NOT in the fragment; it lives
     // until killed or the manager exits (kernel subtree kill).
     let _ = e::start_task(t);
@@ -651,7 +707,7 @@ fn reconcile_dynamics() {
                         let _ = e::cap_copy_named(cs, nt, e::CAP_SEND, b"zone-ctl");
                     }
                     apply_sc_quota(nt, 1);
-                    spawn_env(nt, b"dyn", 0);
+                    spawn_env(nt, b"dyn", 0, false);
                     let _ = e::start_task(nt);
                     unsafe { DYN_TIDS[i] = nt; }
                 }
@@ -724,6 +780,7 @@ fn update_fragment() -> u64 {
     };
     set_frag_slot(next, src);
     e::log(0x6398 | ((len as u64 & 0xffff) << 16)); // FRAG_UPDATED len
+    apply_publish(active_frag());
     reconcile_dynamics();
     reconcile(active_frag()) as u64
 }
@@ -738,6 +795,7 @@ fn rollback_fragment() -> u64 {
     }
     let len = unsafe { GEN_LEN[GEN_CUR] };
     e::log(0x639A | ((len as u64 & 0xffff) << 16)); // FRAG_ROLLED_BACK len
+    apply_publish(active_frag());
     reconcile_dynamics();
     reconcile(active_frag()) as u64
 }
@@ -787,6 +845,7 @@ fn main() -> ! {
         unsafe { GEN_CUR = 0; GEN_COUNT = 1; }
     }
     e::log(CFG_OK | ((zlen as u64) << 16));
+    apply_publish(active_frag());
 
     // Control endpoints. "zone-ctl" = plain per-zone ops (spawn/kill/status/declare),
     // forwarded to every service in the zone. "zone-admin-ctl" = privileged ops

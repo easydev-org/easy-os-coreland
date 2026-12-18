@@ -43,6 +43,7 @@ members = [
     "sqtest_rs",
     "httpsrv",
     "substarter",
+    "locver",
 ]
 
 [profile.release]
@@ -56,5 +57,5 @@ easyrt = { git = "https://github.com/easydev-org/easy-os-easyrt.git", branch = "
 stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", branch = "main" }
 manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", branch = "main" }
 wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", branch = "main" }
-smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
+smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","medium-ip","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
 miniz_oxide = { git = "https://github.com/Frommi/miniz_oxide.git", tag = "0.8.9", default-features = false, package = "miniz_oxide" }
