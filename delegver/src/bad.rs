@@ -17,8 +17,8 @@ fn main() -> ! {
     }
     if tid == 0 { e::log(0x64C1); e::exit(2); }
     let kill_ok = e::task_kill(tid);
-    let handler_ok = e::set_handler(tid, 0);
-    let tf_ok = e::set_trap_frame(tid, None);
+    let handler_ok = e::set_delegate(tid, true);
+    let tf_ok = e::set_fault_endpoint(tid, None);
     let tls_ok = e::set_tls(tid, 0);
     let res_ok = e::resume_task(tid);
     if !kill_ok && !handler_ok && !tf_ok && !tls_ok && !res_ok {

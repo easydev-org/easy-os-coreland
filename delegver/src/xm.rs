@@ -1,7 +1,6 @@
 //! deleg_xm — a delegated guest that unmasks an SSE floating-point exception
 //! (MXCSR.IM=0) and executes a signalling SSE op (`divss 0/0`), raising #XM
-//! (vector 19). Issue #13: the kernel must deliver TF_EVENT_FAULT to the handler
-//! (shared trap frame) instead of halting the machine.
+//! (vector 19). Issue #13: the kernel must deliver a FAULT message to the handler fault endpoint instead of halting the machine.
 #![no_std]
 #![no_main]
 #[panic_handler]

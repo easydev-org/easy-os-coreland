@@ -7,7 +7,7 @@
 //! shared trap frame, starts it, and:
 //!   1. guest writes 0x1111, traps nr=0x10: server protects the data page RO
 //!      (VSPACE_PROTECT READ|USER) and resumes the guest.
-//!   2. guest's second store MUST #PF (TF_EVENT_FAULT at the store PC). The
+//!   2. guest's second store MUST #PF (FAULT message at the store PC). The
 //!      server restores the page RW (VSPACE_PROTECT READ|WRITE|USER), resumes.
 //!   3. guest loads 0x2222 and traps nr=0xE0 → success marker.
 //! On x86_64 only (TLB/PCID issue). Other arches: trivial pass marker.
@@ -72,9 +72,10 @@ fn map_elf(vs: usize, img: &[u8], out: &mut [MapEnt; 32]) -> Option<(u64, usize)
 #[cfg(target_arch = "x86_64")]
 fn x86_main() -> ! {
     e::log(0x64EF); // COWVER_UP
-    let notif = match e::create_notification(e::CAP_RECV | e::CAP_GRANT) {
+    let ep = match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x64F1); e::exit(1) }
     };
+    let ep_id = match e::cap_objid(ep) { Some(x) => x, None => { e::log(0x64F1); e::exit(1) } };
     let vs = match e::vspace_create() { Some(v) => v, None => { e::log(0x64F2); e::exit(1) } };
     let mut ents = [MapEnt { va: 0, frame: 0 }; 32];
     let r = map_elf(vs, G, &mut ents);
@@ -85,63 +86,56 @@ fn x86_main() -> ! {
     // stack page
     let sf = match e::frame_create() { Some(f) => f, None => { e::log(0x64F6); e::exit(1) } };
     if !e::vspace_map_rights(vs, sf, STACK_VA - 4096, e::CAP_READ | e::CAP_WRITE) { e::log(0x64F7); e::exit(1); }
-    // trap frame page
-    let tf = match e::frame_create() { Some(f) => f, None => { e::log(0x64F8); e::exit(1) } };
-    let tf_va = match e::map_frame(tf) { Some(v) => v, None => { e::log(0x64F9); e::exit(1) } };
     let tid = match e::create_task_in_vspace(vs, entry, STACK_VA, 0) { Some(t) => t, None => { e::log(0x64FA); e::exit(1) } };
-    if !e::set_trap_frame(tid, Some(tf)) { e::log(0x64FB); e::exit(1); }
-    if !e::set_handler(tid, notif) { e::log(0x64FC); e::exit(1); }
-    // Pre-seed the initial frame: rip=entry, rsp=STACK_VA, rflags=0x202, cs/ss handled by enter_user_frame.
+    if !e::set_fault_endpoint(tid, Some(ep)) { e::log(0x64FB); e::exit(1); }
+    if !e::set_delegate(tid, true) { e::log(0x64FC); e::exit(1); }
+    // Seed the TCB register context: rip=entry, rsp=STACK_VA, rflags=0x202.
     {
-        let dst = e::slice_at_mut(tf_va, 64 * 8);
         let mut w = [0u64; 64];
         w[17] = entry;
         w[19] = 0x202;
         w[20] = STACK_VA;
-        for i in 0..64 { for k in 0..8 { dst[i * 8 + k] = (w[i] >> (k * 8)) as u8; } }
+        if e::write_regs(tid, &w[..22]).is_none() { e::log(0x64FD); e::exit(1); }
     }
     if !e::start_task(tid) { e::log(0x64FD); e::exit(1); }
     let mut protected = false;
     let mut fault_seen = false;
     let mut got_val = 0u64;
-    let mut need_wait = true;
     for _ in 0..12 {
-        if need_wait { let _ = e::wait_notify(notif); }
-        need_wait = true;
-        let frame = e::slice_at(tf_va, 64 * 8);
-        let rd = |idx: usize| -> u64 {
-            let mut v = 0u64;
-            for k in 0..8 { v |= (frame[idx * 8 + k] as u64) << (k * 8); }
-            v
-        };
-        let ev = rd(e::TF_EVENT);
-        if ev == e::TF_EVENT_FAULT {
-            let pc = rd(e::TF_FAULT_PC);
-            fault_seen = pc != 0;
-            // restore write access, resume the faulting store
+        let mut fw = [0u64; 8];
+        let n = e::recvv(ep_id, &mut fw);
+        if n == 0 || n == usize::MAX { e::log(0x64FE); e::exit(1); }
+        let ftid = e::msg_badge() as usize;
+        let mut w = [0u64; 64];
+        let rn = match e::read_regs(ftid, &mut w) { Some(n) if n > 20 => n, _ => { e::log(0x64FE); e::exit(1) } };
+        if fw[0] == e::FAULT_VM || fw[0] == e::FAULT_USER {
+            fault_seen = fw[2] != 0;
+            // restore write access, resume the faulting store (reply -> retry)
             let _ = e::vspace_protect(vs, DATA_VA, e::CAP_READ | e::CAP_WRITE);
-            // ReplyRecv-style combined resume + wait (seL4 analogue): this
-            // returns the next event, so skip the top-of-loop wait.
-            let _ = e::resume_and_wait(tid, notif);
-            need_wait = false;
+            let _ = e::write_regs(ftid, &w[..rn]);
+            let _ = e::reply(0);
             continue;
         }
-        if ev != e::TF_EVENT_SYSCALL { continue; }
-        let nr = rd(e::reg::x86::RAX);
+        if fw[0] != e::FAULT_SYSCALL {
+            let _ = e::reply(0);
+            continue;
+        }
+        let nr = w[e::reg::x86::RAX];
         if nr == 0x10 {
             // first write done: protect RO, resume -> next store must fault
             if !e::vspace_protect(vs, DATA_VA, e::CAP_READ) { e::log(0x64FE); e::exit(1); }
             protected = true;
-            let _ = e::resume_and_wait(tid, notif);
-            need_wait = false;
+            let _ = e::write_regs(ftid, &w[..rn]);
+            let _ = e::reply(0);
             continue;
         }
         if nr == 0xE0 {
-            got_val = rd(e::reg::x86::RDI);
-            let _ = e::resume_task(tid);
+            got_val = w[e::reg::x86::RDI];
+            let _ = e::task_kill(ftid);
             break;
         }
-        let _ = e::resume_task(tid);
+        let _ = e::write_regs(ftid, &w[..rn]);
+        let _ = e::reply(0);
     }
     let _ = e::task_kill(tid);
     // #17 mechanism check: read-only clock page carries a high-resolution

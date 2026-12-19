@@ -59,6 +59,8 @@ mod r {
     pub const INIT_FLAGS: u64 = 0x80; // MPP=U(00), MPIE=1, MIE=0 -> mret to U-mode
 }
 
+const NWORDS: usize = 64;
+
 fn map_elf(vs: usize, img: &[u8]) -> Option<u64> {
     if img.len() < 64 || &img[0..4] != b"\x7fELF" || img[4] != 2 { return None; }
     let entry = e::rd_u64(img, 24);
@@ -101,9 +103,10 @@ fn map_elf(vs: usize, img: &[u8]) -> Option<u64> {
 
 fn main() -> ! {
     e::log(0x71F0);
-    let notif = match e::create_notification(e::CAP_RECV | e::CAP_GRANT) {
+    let ep = match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x71F2); e::exit(1) }
     };
+    let ep_id = match e::cap_objid(ep) { Some(x) => x, None => { e::log(0x71F2); e::exit(1) } };
     // 512-page (2 MiB) untyped, aligned to 2 MiB -> carve one 2 MiB Frame.
     let ut = match e::untyped_create(512) { Some(u) => u, None => { e::log(0x71F2); e::exit(1) } };
     let hf = match e::untyped_retype_frame_sized(ut, 0, e::FRAME_SIZE_2M) {
@@ -117,60 +120,52 @@ fn main() -> ! {
     // A 4 KiB frame mapped over the huge leaf MUST be refused (no implicit split).
     let probe = match e::frame_create() { Some(f) => f, None => { e::log(0x71F4); e::exit(1) } };
     if e::vspace_map_rights(vs, probe, HUGE_VA + 4096, e::CAP_READ) { e::log(0x71F6); e::exit(1); }
-    // Build task + trap frame.
-    let tf = match e::frame_create() { Some(f) => f, None => { e::log(0x71F4); e::exit(1) } };
-    let tf_va = match e::map_frame(tf) { Some(v) => v, None => { e::log(0x71F4); e::exit(1) } };
+    // Build task and seed its TCB register context.
     let tid = match e::create_task_in_vspace(vs, entry, STACK_VA, 0) { Some(t) => t, None => { e::log(0x71F4); e::exit(1) } };
-    if !e::set_trap_frame(tid, Some(tf)) || !e::set_handler(tid, notif) { e::log(0x71F4); e::exit(1); }
+    if !e::set_fault_endpoint(tid, Some(ep)) || !e::set_delegate(tid, true) { e::log(0x71F4); e::exit(1); }
     {
-        let dst = e::slice_at_mut(tf_va, 64 * 8);
         let mut w = [0u64; 64];
         w[r::PC] = entry; w[r::FLAGS] = r::INIT_FLAGS; w[r::SP] = STACK_VA;
-        for i in 0..64 { for k in 0..8 { dst[i * 8 + k] = (w[i] >> (k * 8)) as u8; } }
+        if e::write_regs(tid, &w[..NWORDS]).is_none() { e::log(0x71F4); e::exit(1); }
     }
     if !e::start_task(tid) { e::log(0x71F4); e::exit(1); }
-    const ST_SYSCALL: u8 = 6;
     let mut saw_e0 = false;
     let mut saw_e1 = false;
     let mut protected = false;
     for _iter in 0..200 {
-        let _ = e::notify_try(notif);
-        let st = e::task_state(tid);
-        if st != e::TASK_FAULTED && st != ST_SYSCALL {
-            let _ = e::wait_notify(notif);
-            continue;
-        }
-        let frame = e::slice_at(tf_va, 64 * 8);
-        let rd = |idx: usize| -> u64 {
-            let mut v = 0u64;
-            for k in 0..8 { v |= (frame[idx * 8 + k] as u64) << (k * 8); }
-            v
-        };
-        let ev = rd(e::TF_EVENT);
-        let nr = rd(r::NR);
-        if ev == e::TF_EVENT_FAULT {
+        let mut fw = [0u64; 8];
+        let n = e::recvv(ep_id, &mut fw);
+        if n == 0 || n == usize::MAX { e::log(0x71F4); e::exit(1); }
+        let ftid = e::msg_badge() as usize;
+        let mut w = [0u64; 64];
+        let rn = match e::read_regs(ftid, &mut w) { Some(n) if n > r::PC => n, _ => { e::log(0x71F4); e::exit(1) } };
+        if fw[0] == e::FAULT_VM || fw[0] == e::FAULT_USER {
             // Protect RO -> write fault. Restore RW on the huge leaf and resume.
             if !protected {
                 if !e::vspace_protect(vs, HUGE_VA, e::CAP_READ | e::CAP_WRITE) { e::log(0x71F7); e::exit(1); }
                 protected = true;
-                let _ = e::resume_task(tid);
+                let _ = e::write_regs(ftid, &w[..rn]);
+                let _ = e::reply(0);
                 continue;
             }
             e::log(0x71F8); e::exit(1);
         }
-        if ev == e::TF_EVENT_SYSCALL && nr == 0xE0 {
-            saw_e0 = rd(r::ARG) == 0x5a5;
+        let nr = w[r::NR];
+        if fw[0] == e::FAULT_SYSCALL && nr == 0xE0 {
+            saw_e0 = w[r::ARG] == 0x5a5;
             // Protect the whole 2 MiB leaf RO in one call; the next store faults.
             if !e::vspace_protect(vs, HUGE_VA, e::CAP_READ) { e::log(0x71F7); e::exit(1); }
-            let _ = e::resume_task(tid);
+            let _ = e::write_regs(ftid, &w[..rn]);
+            let _ = e::reply(0);
             continue;
         }
-        if ev == e::TF_EVENT_SYSCALL && nr == 0xE1 {
-            saw_e1 = rd(r::ARG) == 0x3c3;
-            let _ = e::task_kill(tid);
+        if fw[0] == e::FAULT_SYSCALL && nr == 0xE1 {
+            saw_e1 = w[r::ARG] == 0x3c3;
+            let _ = e::task_kill(ftid);
             break;
         }
-        let _ = e::resume_task(tid);
+        let _ = e::write_regs(ftid, &w[..rn]);
+        let _ = e::reply(0);
     }
     let ok = saw_e0 && saw_e1 && protected;
     e::log(0x71F1 | ((ok as u64) << 16) | ((saw_e0 as u64) << 17) | ((saw_e1 as u64) << 18));
