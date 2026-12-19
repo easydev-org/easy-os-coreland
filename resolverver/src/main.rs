@@ -26,13 +26,15 @@ fn main() -> ! {
     let req_slot = match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x71C1); e::exit(1) }
     };
-    let notif = match e::create_notification(0x0f) {
+    // seL4 fault endpoint for the fault-supervision loop (badge = faulting tid).
+    let notif = match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
         Some(s) => s, None => { e::log(0x71C2); e::exit(1) }
     };
+    let fault_ep_id = e::cap_objid(notif).unwrap_or(0);
 
     let mut srv = match e::spawn_suspended(SRV1) { Some(t) => t, None => { e::log(0x71C3); e::exit(1) } };
     let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
-    let _ = e::set_supervisor(srv, notif);
+    let _ = e::set_fault_endpoint(srv, Some(notif));
     let _ = e::start_task(srv);
     e::log(0x71C4 | ((srv as u64 & 0xffff) << 16)); // SRV1 spawned
 
@@ -43,21 +45,25 @@ fn main() -> ! {
     let mut restarts = 0u64;
     loop {
         if !e::task_alive(cli) { break; }
-        if srv != 0 && e::task_state(srv) == e::TASK_FAULTED {
-            let _ = e::notify_try(notif); // drain the latch (scan is authoritative)
-            let _ = e::task_kill(srv);
-            restarts += 1;
-            e::log(0x71C6 | ((restarts & 0xffff) << 16)); // RESTARTING n
-            // Respawn the HEALTHY instance.
-            match e::spawn_suspended(SRV2) {
-                Some(t) => {
-                    srv = t;
-                    let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
-                    let _ = e::set_supervisor(srv, notif);
-                    let _ = e::start_task(srv);
-                    e::log(0x71C7 | ((t as u64 & 0xffff) << 16)); // SRV2 spawned
+        // Drain fault endpoint events: the faulting tid is the message badge.
+        let mut fw = [0u64; 4];
+        if fault_ep_id != 0 && e::recvv_nb(fault_ep_id, &mut fw) > 0 {
+            let ftid = e::msg_badge() as usize;
+            if srv != 0 && ftid == srv {
+                let _ = e::task_kill(srv);
+                restarts += 1;
+                e::log(0x71C6 | ((restarts & 0xffff) << 16)); // RESTARTING n
+                // Respawn the HEALTHY instance.
+                match e::spawn_suspended(SRV2) {
+                    Some(t) => {
+                        srv = t;
+                        let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
+                        e::set_fault_endpoint(srv, Some(notif));
+                        let _ = e::start_task(srv);
+                        e::log(0x71C7 | ((t as u64 & 0xffff) << 16)); // SRV2 spawned
+                    }
+                    None => { e::log(0x71C8); }
                 }
-                None => { e::log(0x71C8); }
             }
         }
         e::sleep(1);

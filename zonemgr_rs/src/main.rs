@@ -617,7 +617,7 @@ fn reconcile(buf: &[u8]) -> usize {
         let path = &want_paths[d][..want_plens[d]];
         if let Some(img) = load_from_fs(path) {
             if let Some(t) = e::spawn_suspended(img) {
-                let _ = e::set_supervisor(t, unsafe { NOTIF });
+                let _ = e::set_fault_endpoint(t, Some(unsafe { NOTIF }));
                 if let Some(cs) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ctl") {
                     let _ = e::cap_copy_named(cs, t, e::CAP_SEND, b"zone-ctl");
                 }
@@ -659,7 +659,7 @@ fn dyn_spawn(path_id: u64) -> u64 {
     let path: &[u8] = match path_id { 1 => b"/bin/sleepy", _ => b"/bin/echocli2" };
     let img = match load_from_fs(path) { Some(i) => i, None => { return u64::MAX; } };
     let t = match e::spawn_suspended(img) { Some(t) => t, None => { return u64::MAX; } };
-    let _ = e::set_supervisor(t, unsafe { NOTIF });
+    let _ = e::set_fault_endpoint(t, Some(unsafe { NOTIF }));
     if let Some(cs) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ctl") {
         let _ = e::cap_copy_named(cs, t, e::CAP_SEND, b"zone-ctl");
     }
@@ -702,7 +702,7 @@ fn reconcile_dynamics() {
             let path: &[u8] = match pid { 1 => b"/bin/sleepy", _ => b"/bin/echocli2" };
             if let Some(img) = load_from_fs(path) {
                 if let Some(nt) = e::spawn_suspended(img) {
-                    let _ = e::set_supervisor(nt, unsafe { NOTIF });
+                    let _ = e::set_fault_endpoint(nt, Some(unsafe { NOTIF }));
                     if let Some(cs) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ctl") {
                         let _ = e::cap_copy_named(cs, nt, e::CAP_SEND, b"zone-ctl");
                     }
@@ -743,7 +743,7 @@ fn create_subzone() -> u64 {
         for k in 0..frag.len() { *f.add(k) = frag[k]; }
     }
     let t = match e::spawn_suspended(img) { Some(t) => t, None => { e::log(0x63E6); return u64::MAX; } };
-    let _ = e::set_supervisor(t, unsafe { NOTIF });
+    let _ = e::set_fault_endpoint(t, Some(unsafe { NOTIF }));
     let _ = e::cap_copy_named(rgn, t, e::CAP_READ | e::CAP_WRITE, b"zone-cfg");
     // Forward our fs-open cap so the subzone manager can load its services.
     if let Some(fs_slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"fs-open-send") {
@@ -817,7 +817,8 @@ fn main() -> ! {
         FS_OPEN = e::endpoint_named(b"fs-open-send").unwrap_or(0);
         NET_OPEN = e::endpoint_named(b"net-open-send").unwrap_or(0);
         NET_POLICY = e::endpoint_named(b"net-policy-send").unwrap_or(0);
-        NOTIF = e::create_notification(0x0f | e::CAP_GRANT).unwrap_or(0);
+        // seL4 fault endpoint: faults deliver with the faulting tid as badge.
+        NOTIF = e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT).unwrap_or(0);
     }
     // Read the zone-cfg region: [u64 name_len][zone name pad8][fragment]
     let rgn = match e::cap_slot_named(e::CAP_REGION, b"zone-cfg") {
@@ -960,6 +961,18 @@ fn main() -> ! {
             };
             let _ = e::reply(r);
             continue;
+        }
+        // Drain fault-endpoint notifications: kill the faulting task so the
+        // reconcile pass respawns it (badge = faulting tid).
+        let fid = unsafe { NOTIF };
+        if fid != 0 {
+            let fid_ep = e::cap_objid(fid).unwrap_or(0);
+            loop {
+                let mut fw = [0u64; 4];
+                if e::recvv_nb(fid_ep, &mut fw) == 0 { break; }
+                let ftid = e::msg_badge() as usize;
+                if ftid != 0 { let _ = e::task_kill(ftid); }
+            }
         }
         e::sleep(1);
     }

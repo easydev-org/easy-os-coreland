@@ -213,11 +213,15 @@ fn main() -> ! {
     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
     let buf = e::slice_at(base, mlen);
 
-    // Fault supervision: one notification for all services.
-    let notif = match e::create_notification(0x08) {
+    // Fault supervision (seL4 fault endpoint): one Endpoint for all services.
+    // A fault in a supervised task is delivered there as a one-shot IPC Call
+    // whose message badge is the faulting task's tid; init kills the faulted
+    // task and reconcile respawns it.
+    let notif = match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
         Some(s) => s,
         None => { e::log(0xEFB2); e::exit(1) }
     };
+    let fault_ep_id = e::cap_objid(notif).unwrap_or(0);
 
     // v3 zones section: each zone names its manager service and the VFS path of
     // its own manifest fragment. init copies the fragment into a private
@@ -296,7 +300,7 @@ fn main() -> ! {
                 let zl = core::cmp::min(svc.zone.len(), 32);
                 szones[idx][..zl].copy_from_slice(&svc.zone[..zl]);
                 szlens[idx] = zl;
-                let _ = e::set_supervisor(t, notif);
+                let _ = e::set_fault_endpoint(t, Some(notif));
                 grant(svc, t);
                 // Zone manager: copy its zone's manifest fragment from the VFS into
                 // a private SharedRegion cap named "zone-cfg" and grant it here.
@@ -441,33 +445,42 @@ fn main() -> ! {
     // via reconcile() (which re-applies the same explicit-interface grants as at
     // boot), instead of being left parked in ST_FAULTED forever.
     loop {
-        // --- 1) Reap + classify faulted services. A supervised service that faults
-        // is parked ST_FAULTED by the kernel; we kill it here and set rtid=0 so the
-        // reconcile pass below sees it as "desired but not running" and respawns it.
-        let _ = e::notify_try(notif); // consume the latch (scan is authoritative)
+        // --- 1) Reap + classify faulted services. A supervised service's fault is
+        // delivered on the fault endpoint as a one-shot Call carrying its tid as
+        // the message badge; we kill it here and set rtid=0 so the reconcile pass
+        // below sees it as "desired but not running" and respawns it.
         let now = e::clock_ticks();
-        let mut a = 0usize;
-        while a < nalive {
-            let t = rtid[a];
-            if t != 0 && e::task_state(t) == e::TASK_FAULTED {
-                // Storm check keyed by NAME (stable across reconcile reordering).
-                let n = &rname[a][..rlen[a]];
-                let (mut cnt, mut win) = restart_state(n);
-                if cnt == 0 || now.wrapping_sub(win) > RESTART_WINDOW {
-                    cnt = 0; win = now;
+        loop {
+            let mut fw = [0u64; 4];
+            if fault_ep_id == 0 || e::recvv_nb(fault_ep_id, &mut fw) == 0 { break; }
+            let ftid = e::msg_badge() as usize;
+            let mut a = 0usize;
+            let mut found = false;
+            while a < nalive {
+                let t = rtid[a];
+                if t != 0 && t == ftid {
+                    found = true;
+                    // Storm check keyed by NAME (stable across reconcile reordering).
+                    let n = &rname[a][..rlen[a]];
+                    let (mut cnt, mut win) = restart_state(n);
+                    if cnt == 0 || now.wrapping_sub(win) > RESTART_WINDOW {
+                        cnt = 0; win = now;
+                    }
+                    cnt += 1;
+                    set_restart_state(n, cnt, win);
+                    let _ = e::task_kill(t);
+                    rtid[a] = 0; // mark slot free; reconcile will respawn (or give up)
+                    if cnt > RESTART_MAX {
+                        mark_failed(n);
+                        e::log(0xEF30 | ((cnt as u64 & 0xffff) << 16)); // RESTART_GAVE_UP n
+                    } else {
+                        e::log(0xEF31 | ((cnt as u64 & 0xffff) << 16)); // RESTARTING n
+                    }
+                    break;
                 }
-                cnt += 1;
-                set_restart_state(n, cnt, win);
-                let _ = e::task_kill(t);
-                rtid[a] = 0; // mark slot free; reconcile will respawn (or give up)
-                if cnt > RESTART_MAX {
-                    mark_failed(n);
-                    e::log(0xEF30 | ((cnt as u64 & 0xffff) << 16)); // RESTART_GAVE_UP n
-                } else {
-                    e::log(0xEF31 | ((cnt as u64 & 0xffff) << 16)); // RESTARTING n
-                }
+                a += 1;
             }
-            a += 1;
+            if !found && ftid != 0 { let _ = e::task_kill(ftid); }
         }
 
         // --- 2) Control: drain the control endpoint non-blockingly. ---
@@ -722,7 +735,7 @@ fn do_create_zone(notif: usize) -> u64 {
     }
     let img = match load_from_fs(b"/bin/zonemgr") { Some(i) => i, None => return u64::MAX };
     let t = match e::spawn_suspended(img) { Some(t) => t, None => return u64::MAX };
-    let _ = e::set_supervisor(t, notif);
+    let _ = e::set_fault_endpoint(t, Some(notif));
     let _ = e::cap_copy_named(rgn, t, e::CAP_READ | e::CAP_WRITE, b"zone-cfg");
     if let Some(se) = e::cap_slot_named(e::CAP_ENDPOINT, manifest::endpoint::INIT_FS_REQ) {
         let _ = e::cap_copy_named(se, t, e::CAP_SEND | e::CAP_GRANT,
@@ -855,7 +868,7 @@ fn reconcile(
         let path = &dpath[d][..dplen[d]];
         if let Some(img) = load_from_fs(path) {
             if let Some(t) = e::spawn_suspended(img) {
-                let _ = e::set_supervisor(t, notif);
+                let _ = e::set_fault_endpoint(t, Some(notif));
                 // Grant exactly the explicit interfaces this service declared, THEN
                 // release it (no run-before-wired race). NOTE: named-session (v0.1
                 // provides/wants) rewiring on restart is a follow-up; A-class caps
