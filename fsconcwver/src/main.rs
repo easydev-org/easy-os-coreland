@@ -19,13 +19,13 @@ pub extern "C" fn _start() -> ! {
     let mut cb = 1i64;
     let a = e::spawn_suspended(WA);
     if let Some(a) = a {
-        if let Some(s) = e::cap_slot_named(0, manifest::endpoint::INIT_FS_REQ) { let _ = e::cap_mint_at(s, a, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0); }
+        if let Some(s) = e::cap_slot_named(0, manifest::endpoint::INIT_FS_REQ) { let _ = e::cap_copy_named(s, a, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
         let _ = e::start_task(a);
         ca = e::wait(a) as i64;
     }
     let b = e::spawn_suspended(WA);
     if let Some(b) = b {
-        if let Some(s) = e::cap_slot_named(0, manifest::endpoint::INIT_FS_REQ) { let _ = e::cap_mint_at(s, b, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0); }
+        if let Some(s) = e::cap_slot_named(0, manifest::endpoint::INIT_FS_REQ) { let _ = e::cap_copy_named(s, b, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
         let _ = e::start_task(b);
         cb = e::wait(b) as i64;
     }

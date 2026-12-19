@@ -36,13 +36,13 @@ pub extern "C" fn _start() -> ! {
     };
 
     let srv = match e::spawn_suspended(SRV) { Some(t) => t, None => { e::log(0x63C4); e::exit(1) } };
-    let _ = e::cap_mint_at(req_slot, srv, e::named_slot(manifest::endpoint::REQ), e::CAP_RECV | e::CAP_GRANT, 0);
+    let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
     let _ = e::cap_copy(notif, srv, e::CAP_GRANT);
     let _ = e::start_task(srv);
     let cla = match e::spawn_suspended(CLA) { Some(t) => t, None => { e::log(0x63C5); e::exit(1) } };
     let clb = match e::spawn_suspended(CLB) { Some(t) => t, None => { e::log(0x63C6); e::exit(1) } };
-    let _ = e::cap_mint_at(req_slot, cla, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0);
-    let _ = e::cap_mint_at(orph_slot, clb, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0);
+    let _ = e::cap_copy_named(req_slot, cla, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::cap_copy_named(orph_slot, clb, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
     let _ = e::start_task(cla);
     let _ = e::start_task(clb);
 

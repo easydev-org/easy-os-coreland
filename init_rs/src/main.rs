@@ -329,7 +329,7 @@ fn main() -> ! {
                                         wr64p((va + hdr) as *mut u8, 0, img.len() as u64);
                                         let fsrc = (va + hdr + 8) as *mut u8;
                                         for k in 0..img.len() { unsafe { *fsrc.add(k) = img[k]; } }
-                                        let _ = e::cap_mint_at(rgn, t, e::named_slot(b"zone-cfg"), e::CAP_READ | e::CAP_WRITE, 0);
+                                        let _ = e::cap_copy_named(rgn, t, e::CAP_READ | e::CAP_WRITE, b"zone-cfg");
                                         e::log(0xEF61 | ((zi as u64) << 16));
                                     }
                                 }
@@ -736,16 +736,17 @@ fn do_create_zone(notif: usize) -> u64 {
     let img = match load_from_fs(b"/bin/zonemgr") { Some(i) => i, None => return u64::MAX };
     let t = match e::spawn_suspended(img) { Some(t) => t, None => return u64::MAX };
     let _ = e::set_fault_endpoint(t, Some(notif));
-    let _ = e::cap_mint_at(rgn, t, e::named_slot(b"zone-cfg"), e::CAP_READ | e::CAP_WRITE, 0);
+    let _ = e::cap_copy_named(rgn, t, e::CAP_READ | e::CAP_WRITE, b"zone-cfg");
     if let Some(se) = e::cap_slot_named(e::CAP_ENDPOINT, manifest::endpoint::INIT_FS_REQ) {
-        let _ = e::cap_mint_at(se, t, e::named_slot(manifest::iface_name(manifest::iface::FS_OPEN_SEND).as_bytes()), e::CAP_SEND | e::CAP_GRANT, 0);
+        let _ = e::cap_copy_named(se, t, e::CAP_SEND | e::CAP_GRANT,
+            manifest::iface_name(manifest::iface::FS_OPEN_SEND).as_bytes());
     }
     // Per-zone network: give the dynamic zone manager SEND on the netstack
     // session OPEN endpoint (it forwards a badged copy) and on the ACL policy
     // endpoint (it registers its zone's allowed ports).
     unsafe {
-        if NET_OPEN >= 0 { let _ = e::cap_mint_at(NET_OPEN as usize, t, e::named_slot(b"net-open-send"), e::CAP_SEND | e::CAP_GRANT, 0); }
-        if NET_POLICY >= 0 { let _ = e::cap_mint_at(NET_POLICY as usize, t, e::named_slot(b"net-policy-send"), e::CAP_SEND | e::CAP_GRANT, 0); }
+        if NET_OPEN >= 0 { let _ = e::cap_copy_named(NET_OPEN as usize, t, e::CAP_SEND | e::CAP_GRANT, b"net-open-send"); }
+        if NET_POLICY >= 0 { let _ = e::cap_copy_named(NET_POLICY as usize, t, e::CAP_SEND | e::CAP_GRANT, b"net-policy-send"); }
     }
     let _ = e::start_task(t);
     let mut slot = None;
@@ -995,11 +996,11 @@ fn scratch_name(k: u32) -> &'static [u8] {
 fn wire_iface(ty: u16, arg: u32, target: usize) {
     use manifest::iface as I;
     match ty {
-        I::GPU_DEVICE => { let _ = e::cap_mint_at(unsafe { CAP[5] }, target, e::named_slot(manifest::iface_name(I::GPU_DEVICE).as_bytes()), e::CAP_READ | e::CAP_WRITE, 0); }
-        I::FRAMEBUFFER_RW => { let _ = e::cap_mint_at(unsafe { CAP[1] }, target, e::named_slot(manifest::iface_name(I::FRAMEBUFFER_RW).as_bytes()), e::CAP_READ | e::CAP_WRITE, 0); }
-        I::DISPLAY_NOTIF_RECV => { let _ = e::cap_mint_at(unsafe { CAP[3] }, target, e::named_slot(manifest::iface_name(I::DISPLAY_NOTIF_RECV).as_bytes()), e::CAP_RECV, 0); }
-        I::DISPLAY_NOTIF_SEND => { let _ = e::cap_mint_at(unsafe { CAP[3] }, target, e::named_slot(manifest::iface_name(I::DISPLAY_NOTIF_SEND).as_bytes()), e::CAP_SEND, 0); }
-        I::INPUT_DEVICE => { let _ = e::cap_mint_at(unsafe { CAP[6] }, target, e::named_slot(manifest::iface_name(I::INPUT_DEVICE).as_bytes()), e::CAP_READ | e::CAP_WRITE, 0); }
+        I::GPU_DEVICE => { let _ = e::cap_copy_named(unsafe { CAP[5] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::GPU_DEVICE).as_bytes()); }
+        I::FRAMEBUFFER_RW => { let _ = e::cap_copy_named(unsafe { CAP[1] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::FRAMEBUFFER_RW).as_bytes()); }
+        I::DISPLAY_NOTIF_RECV => { let _ = e::cap_copy_named(unsafe { CAP[3] }, target, e::CAP_RECV, manifest::iface_name(I::DISPLAY_NOTIF_RECV).as_bytes()); }
+        I::DISPLAY_NOTIF_SEND => { let _ = e::cap_copy_named(unsafe { CAP[3] }, target, e::CAP_SEND, manifest::iface_name(I::DISPLAY_NOTIF_SEND).as_bytes()); }
+        I::INPUT_DEVICE => { let _ = e::cap_copy_named(unsafe { CAP[6] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::INPUT_DEVICE).as_bytes()); }
         I::SCRATCH_PAGE_RW => {
             // N scratch pages, each name-tagged "scratch-page-rw.N" so a service
             // resolves them by name (0,1,..) instead of by table position.
@@ -1007,7 +1008,7 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
             for k in 0..n {
                 if let Some(q) = e::create_shared_page(e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT) {
                     let nm = scratch_name(k);
-                    let _ = e::cap_mint_at(q, target, e::named_slot(nm), e::CAP_READ | e::CAP_WRITE, 0);
+                    let _ = e::cap_copy_named(q, target, e::CAP_READ | e::CAP_WRITE, nm);
                 }
             }
         }
@@ -1019,45 +1020,45 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
                     f[8] = 1; // persistent
                     for k in 0..8 { f[16 + k] = 0; } // slot index (keyboard => 0)
                 }
-                let _ = e::cap_mint_at(cfg, target, e::named_slot(manifest::iface_name(I::INPUT_CFG_PAGE).as_bytes()), e::CAP_READ, 0);
+                let _ = e::cap_copy_named(cfg, target, e::CAP_READ, manifest::iface_name(I::INPUT_CFG_PAGE).as_bytes());
             }
         }
-        I::INPUT_RING_RW => { let _ = e::cap_mint_at(unsafe { CAP[2] }, target, e::named_slot(manifest::iface_name(I::INPUT_RING_RW).as_bytes()), e::CAP_READ | e::CAP_WRITE, 0); }
+        I::INPUT_RING_RW => { let _ = e::cap_copy_named(unsafe { CAP[2] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::INPUT_RING_RW).as_bytes()); }
         I::IRQ_NOTIF_RECV => {
             if let Some(irq) = e::create_notification(0x0f | e::CAP_GRANT) {
-                let _ = e::cap_mint_at(irq, target, e::named_slot(manifest::iface_name(I::IRQ_NOTIF_RECV).as_bytes()), e::CAP_RECV, 0);
+                let _ = e::cap_copy_named(irq, target, e::CAP_RECV, manifest::iface_name(I::IRQ_NOTIF_RECV).as_bytes());
             }
         }
-        I::INPUT_NOTIF_SEND => { let _ = e::cap_mint_at(unsafe { CAP[4] }, target, e::named_slot(manifest::iface_name(I::INPUT_NOTIF_SEND).as_bytes()), e::CAP_SEND, 0); }
-        I::INPUT_NOTIF_RECV => { let _ = e::cap_mint_at(unsafe { CAP[4] }, target, e::named_slot(manifest::iface_name(I::INPUT_NOTIF_RECV).as_bytes()), e::CAP_RECV, 0); }
-        I::CLIENT_EP_SEND => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_mint_at(ep as usize, target, e::named_slot(manifest::iface_name(I::CLIENT_EP_SEND).as_bytes()), e::CAP_SEND, 0); } }
-        I::CLIENT_EP_RECV => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_mint_at(ep as usize, target, e::named_slot(manifest::iface_name(I::CLIENT_EP_RECV).as_bytes()), e::CAP_RECV, 0); } }
-        I::NET_DEVICE => { let _ = e::cap_mint_at(unsafe { CAP[7] }, target, e::named_slot(manifest::iface_name(I::NET_DEVICE).as_bytes()), e::CAP_READ | e::CAP_WRITE, 0); }
-        I::NET_SESSION_OPEN_RECV => { unsafe { if NET_OPEN >= 0 { let _ = e::cap_mint_at(NET_OPEN as usize, target, e::named_slot(b"net-open-recv"), e::CAP_RECV, 0); } } }
+        I::INPUT_NOTIF_SEND => { let _ = e::cap_copy_named(unsafe { CAP[4] }, target, e::CAP_SEND, manifest::iface_name(I::INPUT_NOTIF_SEND).as_bytes()); }
+        I::INPUT_NOTIF_RECV => { let _ = e::cap_copy_named(unsafe { CAP[4] }, target, e::CAP_RECV, manifest::iface_name(I::INPUT_NOTIF_RECV).as_bytes()); }
+        I::CLIENT_EP_SEND => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy_named(ep as usize, target, e::CAP_SEND, manifest::iface_name(I::CLIENT_EP_SEND).as_bytes()); } }
+        I::CLIENT_EP_RECV => { let ep = unsafe { CLIENT_EP }; if ep >= 0 { let _ = e::cap_copy_named(ep as usize, target, e::CAP_RECV, manifest::iface_name(I::CLIENT_EP_RECV).as_bytes()); } }
+        I::NET_DEVICE => { let _ = e::cap_copy_named(unsafe { CAP[7] }, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::NET_DEVICE).as_bytes()); }
+        I::NET_SESSION_OPEN_RECV => { unsafe { if NET_OPEN >= 0 { let _ = e::cap_copy_named(NET_OPEN as usize, target, e::CAP_RECV, b"net-open-recv"); } } }
         I::NET_SESSION_OPEN_SEND => {
             // Zone manager: SEND on the netstack session OPEN endpoint (it
             // forwards a badged copy to its zone services).
             unsafe {
                 if NET_OPEN >= 0 {
-                    let _ = e::cap_mint_at(NET_OPEN as usize, target, e::named_slot(b"net-open-send"), e::CAP_SEND | e::CAP_GRANT, 0);
+                    let _ = e::cap_copy_named(NET_OPEN as usize, target, e::CAP_SEND | e::CAP_GRANT, b"net-open-send");
                 }
             }
         }
-        I::NET_POLICY_RECV => { unsafe { if NET_POLICY >= 0 { let _ = e::cap_mint_at(NET_POLICY as usize, target, e::named_slot(b"net-policy-recv"), e::CAP_RECV, 0); } } }
+        I::NET_POLICY_RECV => { unsafe { if NET_POLICY >= 0 { let _ = e::cap_copy_named(NET_POLICY as usize, target, e::CAP_RECV, b"net-policy-recv"); } } }
         I::NET_POLICY_SEND => {
             unsafe {
                 if NET_POLICY >= 0 {
-                    let _ = e::cap_mint_at(NET_POLICY as usize, target, e::named_slot(b"net-policy-send"), e::CAP_SEND | e::CAP_GRANT, 0);
+                    let _ = e::cap_copy_named(NET_POLICY as usize, target, e::CAP_SEND | e::CAP_GRANT, b"net-policy-send");
                 }
             }
         }
-        I::TCP_REQ_SEND => { unsafe { if NET_REQ >= 0 { let _ = e::cap_mint_at(NET_REQ as usize, target, e::named_slot(manifest::iface_name(I::TCP_REQ_SEND).as_bytes()), e::CAP_SEND, 0); } } }
-        I::TCP_REP_RECV => { unsafe { if NET_REP >= 0 { let _ = e::cap_mint_at(NET_REP as usize, target, e::named_slot(manifest::iface_name(I::TCP_REP_RECV).as_bytes()), e::CAP_RECV, 0); } } }
-        I::TCP_REQ_RECV => { unsafe { if NET_REQ >= 0 { let _ = e::cap_mint_at(NET_REQ as usize, target, e::named_slot(manifest::iface_name(I::TCP_REQ_RECV).as_bytes()), e::CAP_RECV, 0); } } }
-        I::TCP_REP_SEND => { unsafe { if NET_REP >= 0 { let _ = e::cap_mint_at(NET_REP as usize, target, e::named_slot(manifest::iface_name(I::TCP_REP_SEND).as_bytes()), e::CAP_SEND, 0); } } }
+        I::TCP_REQ_SEND => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy_named(NET_REQ as usize, target, e::CAP_SEND, manifest::iface_name(I::TCP_REQ_SEND).as_bytes()); } } }
+        I::TCP_REP_RECV => { unsafe { if NET_REP >= 0 { let _ = e::cap_copy_named(NET_REP as usize, target, e::CAP_RECV, manifest::iface_name(I::TCP_REP_RECV).as_bytes()); } } }
+        I::TCP_REQ_RECV => { unsafe { if NET_REQ >= 0 { let _ = e::cap_copy_named(NET_REQ as usize, target, e::CAP_RECV, manifest::iface_name(I::TCP_REQ_RECV).as_bytes()); } } }
+        I::TCP_REP_SEND => { unsafe { if NET_REP >= 0 { let _ = e::cap_copy_named(NET_REP as usize, target, e::CAP_SEND, manifest::iface_name(I::TCP_REP_SEND).as_bytes()); } } }
         I::FS_CTL_PAGE_RW => {
             let fs_slot = unsafe { FS_PAGE_SLOT };
-            if fs_slot >= 0 { let _ = e::cap_mint_at(fs_slot as usize, target, e::named_slot(manifest::iface_name(I::FS_CTL_PAGE_RW).as_bytes()), e::CAP_READ | e::CAP_WRITE, 0); }
+            if fs_slot >= 0 { let _ = e::cap_copy_named(fs_slot as usize, target, e::CAP_READ | e::CAP_WRITE, manifest::iface_name(I::FS_CTL_PAGE_RW).as_bytes()); }
         }
         I::BLK_DATA_RW => {
             // The shared block-DMA page, named "blk-data" (the name the block driver
@@ -1065,22 +1066,22 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
             // Prefer the boot-provided blk-data cap (FS_PAGE_SLOT); on base-linux init
             // mints blk-data itself (CAP[8]), so fall back to that slot.
             let blk_slot = unsafe { if FS_PAGE_SLOT >= 0 { FS_PAGE_SLOT as usize } else { CAP[8] } };
-            let _ = e::cap_mint_at(blk_slot, target, e::named_slot(b"blk-data"), e::CAP_READ | e::CAP_WRITE, 0);
+            let _ = e::cap_copy_named(blk_slot, target, e::CAP_READ | e::CAP_WRITE, b"blk-data");
         }
         I::FS_OPEN_SEND => {
             // Grant the client the fs server's OPEN endpoint (SEND|GRANT) so it can
             // open a per-client session and pass its own reply-endpoint cap.
             if let Some(se) = e::cap_slot_named(e::CAP_ENDPOINT, manifest::endpoint::INIT_FS_REQ) {
-                let _ = e::cap_mint_at(se as usize, target, e::named_slot(manifest::iface_name(I::FS_OPEN_SEND).as_bytes()), e::CAP_SEND | e::CAP_GRANT, 0);
+                let _ = e::cap_copy_named(se as usize, target, e::CAP_SEND | e::CAP_GRANT, manifest::iface_name(I::FS_OPEN_SEND).as_bytes());
             }
         }
         I::GUEST_RAM_REGION => {
             let g = unsafe { VMM_GUEST_REGION };
-            if g >= 0 { let _ = e::cap_mint_at(g as usize, target, e::named_slot(manifest::iface_name(I::GUEST_RAM_REGION).as_bytes()), e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, 0); }
+            if g >= 0 { let _ = e::cap_copy_named(g as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, manifest::iface_name(I::GUEST_RAM_REGION).as_bytes()); }
         }
         I::DISK_REGION => {
             let d = unsafe { VMM_DISK_REGION };
-            if d >= 0 { let _ = e::cap_mint_at(d as usize, target, e::named_slot(manifest::iface_name(I::DISK_REGION).as_bytes()), e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, 0); }
+            if d >= 0 { let _ = e::cap_copy_named(d as usize, target, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, manifest::iface_name(I::DISK_REGION).as_bytes()); }
         }
         I::ZONE_ADMIN => {
             // Zone-admin authority: the SEND cap to init's control endpoint
@@ -1090,7 +1091,7 @@ fn wire_iface(ty: u16, arg: u32, target: usize) {
             let ctl = unsafe { CTL_EP_ID };
             if ctl != 0 {
                 if let Some(slot) = e::cap_slot_named(e::CAP_ENDPOINT, manifest::endpoint::INIT_CTL) {
-                    let _ = e::cap_mint_at(slot, target, e::named_slot(manifest::endpoint::INIT_CTL), e::CAP_SEND, 0);
+                    let _ = e::cap_copy_named(slot, target, e::CAP_SEND, manifest::endpoint::INIT_CTL);
                 }
                 let _ = ctl;
             }
@@ -1140,7 +1141,7 @@ fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32];
                 Some(s) => s, None => continue,
             };
             // Provider serves: give it RECV|GRANT on the shared endpoint cap.
-            let _ = e::cap_mint_at(ep_slot, t, e::named_slot(nm), e::CAP_RECV | e::CAP_GRANT, 0);
+            let _ = e::cap_copy_named(ep_slot, t, e::CAP_RECV | e::CAP_GRANT, nm);
             let mut name = [0u8; 32];
             name[..nm.len()].copy_from_slice(nm);
             reg[nreg] = NamedSess { name, len: nm.len(), ep: ep_slot };
@@ -1168,7 +1169,7 @@ fn route_provides_wants(buf: &[u8], tids: &[usize; MAX_SVC], snames: &[[u8; 32];
                 }
             }
             match found {
-                Some(ep) => { let _ = e::cap_mint_at(ep, tid, e::named_slot(want_name), e::CAP_SEND, 0); }
+                Some(ep) => { let _ = e::cap_copy_named(ep, tid, e::CAP_SEND, want_name); }
                 None => { e::log(0xEF2F | ((k as u64 & 0xffff) << 16)); } // WANT_UNRESOLVED k
             }
         }
@@ -1246,7 +1247,7 @@ fn route_one_service(mbuf: &[u8], rname: &[[u8; 40]], rlen: &[usize],
                 }
             };
             let ep = unsafe { REG_EP[ri] };
-            let _ = e::cap_mint_at(ep, t, e::named_slot(nm), e::CAP_RECV | e::CAP_GRANT, 0);
+            let _ = e::cap_copy_named(ep, t, e::CAP_RECV | e::CAP_GRANT, nm);
         }
         // WANTS: grant SEND for each wanted name (same zone) or "zone::name" edge.
         for k in 0..svc.wants.len() {
@@ -1256,7 +1257,7 @@ fn route_one_service(mbuf: &[u8], rname: &[[u8; 40]], rlen: &[usize],
             let (tz, nm) = if is_edge { (&want[..i], &want[i + 2..]) } else { (svc_zone, want) };
             if let Some(ri) = reg_find(tz, nm) {
                 let ep = unsafe { REG_EP[ri] };
-                let _ = e::cap_mint_at(ep, t, e::named_slot(nm), e::CAP_SEND, 0);
+                let _ = e::cap_copy_named(ep, t, e::CAP_SEND, nm);
             } else {
                 e::log(0xEF2F | ((k as u64 & 0xffff) << 16));
             }

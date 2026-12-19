@@ -395,7 +395,7 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
                 }
             };
             let ep = unsafe { REG_EP[ri] };
-            let _ = e::cap_mint_at(ep, t, e::named_slot(nm), e::CAP_RECV | e::CAP_GRANT, 0);
+            let _ = e::cap_copy_named(ep, t, e::CAP_RECV | e::CAP_GRANT, nm);
         }
         // Privileged manager ops (reconcile/subzone) require the service to declare
         // the subzone-admin interface in the zone fragment; grant it the admin ep.
@@ -407,7 +407,7 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
         }
         if is_admin {
             if let Some(adm) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-admin-ctl") {
-                let _ = e::cap_mint_at(adm, t, e::named_slot(b"zone-admin-ctl"), e::CAP_SEND, 0);
+                let _ = e::cap_copy_named(adm, t, e::CAP_SEND, b"zone-admin-ctl");
             }
         }
         // Per-zone device/resource caps: a service that declares a device or
@@ -426,7 +426,7 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
                         let root = unsafe { &ZONE_ROOT[..ZONE_RLEN] };
                         let h = e::name_hash(root);
                         // SEND only (NO GRANT): a service must not re-mint with another zone's badge.
-                        let _ = e::cap_mint_at(fs_slot, t, e::named_slot(b"fs-open-send"), e::CAP_SEND, h);
+                        let _ = e::cap_copy_named_badged(fs_slot, t, e::CAP_SEND, b"fs-open-send", h);
                     } else {
                         e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16));
                     }
@@ -444,7 +444,7 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
                             e::sendv(pol, &[0x7501, label, port as u64]);
                         }
                         if let Some(slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"net-open-send") {
-                            let _ = e::cap_mint_at(slot, t, e::named_slot(b"net-open-send"), e::CAP_SEND, label);
+                            let _ = e::cap_copy_named_badged(slot, t, e::CAP_SEND, b"net-open-send", label);
                         } else {
                             e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16));
                         }
@@ -467,7 +467,7 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
                             e::sendv(pol, &[0x7510, label, port as u64]);
                         }
                         if let Some(slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"net-open-send") {
-                            let _ = e::cap_mint_at(slot, t, e::named_slot(b"net-open-send"), e::CAP_SEND, label);
+                            let _ = e::cap_copy_named_badged(slot, t, e::CAP_SEND, b"net-open-send", label);
                         } else {
                             e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16));
                         }
@@ -494,7 +494,7 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
                     fwd = e::cap_slot_named(e::CAP_REGION, nm);
                 }
                 match fwd {
-                    Some(slot) => { let _ = e::cap_mint_at(slot, t, e::named_slot(nm), e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, 0); }
+                    Some(slot) => { let _ = e::cap_copy_named(slot, t, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, nm); }
                     None => { e::log(0x63DA | ((it.ty as u64 & 0xffff) << 16)); }
                 }
             }
@@ -502,7 +502,7 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
         // Zone-scoped nameserver: every service in this zone gets SEND on the
         // zone's private NS endpoint (services in other zones never receive it).
         if let Some(ns) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ns") {
-            let _ = e::cap_mint_at(ns, t, e::named_slot(b"zone-ns"), e::CAP_SEND, 0);
+            let _ = e::cap_copy_named(ns, t, e::CAP_SEND, b"zone-ns");
         }
         for k in 0..svc.wants.len() {
             let want = match svc.wants.get(k) { Some(x) => x, None => continue };
@@ -511,12 +511,12 @@ fn route_one(buf: &[u8], tids: &[usize; MAX_SVC], n: usize, idx: usize) {
             if is_edge {
                 let name = &want[i + 2..];
                 if let Some(slot) = e::cap_slot_named(0, name) {
-                    let _ = e::cap_mint_at(slot, t, e::named_slot(name), e::CAP_SEND, 0);
+                    let _ = e::cap_copy_named(slot, t, e::CAP_SEND, name);
                 } else { e::log(0xEF2F | ((k as u64 & 0xffff) << 16)); }
                 continue;
             }
             match reg_find(want) {
-                Some(ri) => { let ep = unsafe { REG_EP[ri] }; let _ = e::cap_mint_at(ep, t, e::named_slot(want), e::CAP_SEND, 0); }
+                Some(ri) => { let ep = unsafe { REG_EP[ri] }; let _ = e::cap_copy_named(ep, t, e::CAP_SEND, want); }
                 None => { e::log(0xEF2F | ((k as u64 & 0xffff) << 16)); }
             }
         }
@@ -619,7 +619,7 @@ fn reconcile(buf: &[u8]) -> usize {
             if let Some(t) = e::spawn_suspended(img) {
                 let _ = e::set_fault_endpoint(t, Some(unsafe { NOTIF }));
                 if let Some(cs) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ctl") {
-                    let _ = e::cap_mint_at(cs, t, e::named_slot(b"zone-ctl"), e::CAP_SEND, 0);
+                    let _ = e::cap_copy_named(cs, t, e::CAP_SEND, b"zone-ctl");
                 }
                 // Per-zone SC quota: give the service a bounded CPU budget.
                 apply_sc_quota(t, nd);
@@ -661,7 +661,7 @@ fn dyn_spawn(path_id: u64) -> u64 {
     let t = match e::spawn_suspended(img) { Some(t) => t, None => { return u64::MAX; } };
     let _ = e::set_fault_endpoint(t, Some(unsafe { NOTIF }));
     if let Some(cs) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ctl") {
-        let _ = e::cap_mint_at(cs, t, e::named_slot(b"zone-ctl"), e::CAP_SEND, 0);
+        let _ = e::cap_copy_named(cs, t, e::CAP_SEND, b"zone-ctl");
     }
     // Same startup channel + SC bound as declared services.
     apply_sc_quota(t, 1);
@@ -704,7 +704,7 @@ fn reconcile_dynamics() {
                 if let Some(nt) = e::spawn_suspended(img) {
                     let _ = e::set_fault_endpoint(nt, Some(unsafe { NOTIF }));
                     if let Some(cs) = e::cap_slot_named(e::CAP_ENDPOINT, b"zone-ctl") {
-                        let _ = e::cap_mint_at(cs, nt, e::named_slot(b"zone-ctl"), e::CAP_SEND, 0);
+                        let _ = e::cap_copy_named(cs, nt, e::CAP_SEND, b"zone-ctl");
                     }
                     apply_sc_quota(nt, 1);
                     spawn_env(nt, b"dyn", 0, false);
@@ -744,16 +744,16 @@ fn create_subzone() -> u64 {
     }
     let t = match e::spawn_suspended(img) { Some(t) => t, None => { e::log(0x63E6); return u64::MAX; } };
     let _ = e::set_fault_endpoint(t, Some(unsafe { NOTIF }));
-    let _ = e::cap_mint_at(rgn, t, e::named_slot(b"zone-cfg"), e::CAP_READ | e::CAP_WRITE, 0);
+    let _ = e::cap_copy_named(rgn, t, e::CAP_READ | e::CAP_WRITE, b"zone-cfg");
     // Forward our fs-open cap so the subzone manager can load its services.
     if let Some(fs_slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"fs-open-send") {
-        let _ = e::cap_mint_at(fs_slot, t, e::named_slot(b"fs-open-send"), e::CAP_SEND | e::CAP_GRANT, 0);
+        let _ = e::cap_copy_named(fs_slot, t, e::CAP_SEND | e::CAP_GRANT, b"fs-open-send");
     }
     if let Some(net_slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"net-open-send") {
-        let _ = e::cap_mint_at(net_slot, t, e::named_slot(b"net-open-send"), e::CAP_SEND | e::CAP_GRANT, 0);
+        let _ = e::cap_copy_named(net_slot, t, e::CAP_SEND | e::CAP_GRANT, b"net-open-send");
     }
     if let Some(pol_slot) = e::cap_slot_named(e::CAP_ENDPOINT, b"net-policy-send") {
-        let _ = e::cap_mint_at(pol_slot, t, e::named_slot(b"net-policy-send"), e::CAP_SEND, 0);
+        let _ = e::cap_copy_named(pol_slot, t, e::CAP_SEND, b"net-policy-send");
     }
     let _ = e::start_task(t);
     let n = unsafe { SUB_N };
@@ -855,7 +855,7 @@ fn main() -> ! {
         Some(x) => x,
         None => match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
             Some(slot) => {
-                let _ = e::cap_mint_at(slot, e::self_tid() as usize, e::named_slot(b"zone-ctl"), e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT, 0);
+                let _ = e::cap_copy_named(slot, e::self_tid() as usize, e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT, b"zone-ctl");
                 e::cap_objid(slot).unwrap_or(0)
             }
             None => 0,
@@ -865,7 +865,7 @@ fn main() -> ! {
         Some(x) => x,
         None => match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
             Some(slot) => {
-                let _ = e::cap_mint_at(slot, e::self_tid() as usize, e::named_slot(b"zone-ns"), e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT, 0);
+                let _ = e::cap_copy_named(slot, e::self_tid() as usize, e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT, b"zone-ns");
                 e::cap_objid(slot).unwrap_or(0)
             }
             None => 0,
@@ -875,7 +875,7 @@ fn main() -> ! {
         Some(x) => x,
         None => match e::create_endpoint(e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT) {
             Some(slot) => {
-                let _ = e::cap_mint_at(slot, e::self_tid() as usize, e::named_slot(b"zone-admin-ctl"), e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT, 0);
+                let _ = e::cap_copy_named(slot, e::self_tid() as usize, e::CAP_SEND | e::CAP_RECV | e::CAP_GRANT, b"zone-admin-ctl");
                 e::cap_objid(slot).unwrap_or(0)
             }
             None => 0,

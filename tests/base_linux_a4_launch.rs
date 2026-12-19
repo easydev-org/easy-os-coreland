@@ -29,7 +29,7 @@ fn main() -> ! {
 
     // The real calcserver resolves its endpoint as manifest::endpoint::REQ == b"req".
     let ep = match e::create_endpoint(0x0f) { Some(s) => s, None => { e::log(FAIL | (1 << 16)); e::exit(1) } };
-    let _ = e::cap_mint_at(ep, 0, e::named_slot(b"req"), e::CAP_RECV | e::CAP_SEND, 0);
+    let _ = e::cap_copy_named(ep, 0, e::CAP_RECV | e::CAP_SEND, b"req");
     let client_fd = match linux::endpoint_peer_fd(ep) { Some(f) => f, None => { e::log(FAIL | (2 << 16)); e::exit(1) } };
     e::console_write(b"[A4: checkpoint] endpoint ready\n");
 
