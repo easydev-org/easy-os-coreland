@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?branch=main#4627145f9125093dba739b97955963fbe7aa412b"
+source = "git+https://github.com/easydev-org/easy-os-easyrt.git?branch=main#050a2c37b664378160e1bbf06b1dfede3ae99769"
 
 [[package]]
 name = "forkver"
