@@ -33,13 +33,13 @@ fn main() -> ! {
     let fault_ep_id = e::cap_objid(notif).unwrap_or(0);
 
     let mut srv = match e::spawn_suspended(SRV1) { Some(t) => t, None => { e::log(0x71C3); e::exit(1) } };
-    let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::cap_mint_at(req_slot, srv, e::named_slot(manifest::endpoint::REQ), e::CAP_RECV | e::CAP_GRANT, 0);
     let _ = e::set_fault_endpoint(srv, Some(notif));
     let _ = e::start_task(srv);
     e::log(0x71C4 | ((srv as u64 & 0xffff) << 16)); // SRV1 spawned
 
     let cli = match e::spawn_suspended(CLI) { Some(t) => t, None => { e::log(0x71C5); e::exit(1) } };
-    let _ = e::cap_copy_named(req_slot, cli, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::cap_mint_at(req_slot, cli, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0);
     let _ = e::start_task(cli);
 
     let mut restarts = 0u64;
@@ -57,7 +57,7 @@ fn main() -> ! {
                 match e::spawn_suspended(SRV2) {
                     Some(t) => {
                         srv = t;
-                        let _ = e::cap_copy_named(req_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
+                        let _ = e::cap_mint_at(req_slot, srv, e::named_slot(manifest::endpoint::REQ), e::CAP_RECV | e::CAP_GRANT, 0);
                         e::set_fault_endpoint(srv, Some(notif));
                         let _ = e::start_task(srv);
                         e::log(0x71C7 | ((t as u64 & 0xffff) << 16)); // SRV2 spawned

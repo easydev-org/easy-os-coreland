@@ -26,7 +26,7 @@ fn main() -> ! {
         Some(s) => s, None => { e::log(0x71C1); e::exit(1) }
     };
     let srv = match e::spawn_suspended(SRV) { Some(t) => t, None => { e::log(0x71C3); e::exit(1) } };
-    let _ = e::cap_copy_named(open_slot, srv, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::cap_mint_at(open_slot, srv, e::named_slot(manifest::endpoint::REQ), e::CAP_RECV | e::CAP_GRANT, 0);
     let _ = e::start_task(srv);
 
     // 20 crash-cycles: each client opens, RPCs, then dies without CLOSE. Run them
@@ -36,7 +36,7 @@ fn main() -> ! {
     let mut i = 0usize;
     while i < N {
         let c = match e::spawn_suspended(CLI) { Some(t) => t, None => { e::log(0x71C4); e::exit(1) } };
-        let _ = e::cap_copy_named(open_slot, c, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
+        let _ = e::cap_mint_at(open_slot, c, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0);
         let _ = e::start_task(c);
         let code = e::wait(c) as i64;
         if code != 0 { failed += 1; }

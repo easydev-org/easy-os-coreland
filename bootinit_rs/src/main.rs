@@ -102,7 +102,7 @@ const EP_CTL: usize     = 4; //                         init ctl
 /// it with `e::endpoint_named(name)` — independent of grant order.
 fn grant_ep_named(t: usize, nth: usize, name: &[u8], rights: u8) {
     if let Some(slot) = e::find_cap_nth(e::CAP_ENDPOINT, nth) {
-        let _ = e::cap_copy_named(slot, t, rights, name);
+        let _ = e::cap_mint_at(slot, t, e::named_slot(name), rights, 0);
     }
 }
 
@@ -193,15 +193,15 @@ pub extern "C" fn _start() -> ! {
             let d = e::untyped_create(DMA_PAGES)
                 .and_then(|u| e::region_create_from_untyped(u, 0, DMA_PAGES));
             if let (Some(q), Some(d)) = (q, d) {
-                if let Some(dev) = e::platform_device(bsl) { let _ = e::cap_copy_named(dev, t, e::CAP_READ | e::CAP_WRITE, b"blk-device"); }
-                let _ = e::cap_copy_named(q, t, e::CAP_READ | e::CAP_WRITE, b"blk-queue");
-                let _ = e::cap_copy_named(d, t, e::CAP_READ | e::CAP_WRITE, b"blk-data");
+                if let Some(dev) = e::platform_device(bsl) { let _ = e::cap_mint_at(dev, t, e::named_slot(b"blk-device"), e::CAP_READ | e::CAP_WRITE, 0); }
+                let _ = e::cap_mint_at(q, t, e::named_slot(b"blk-queue"), e::CAP_READ | e::CAP_WRITE, 0);
+                let _ = e::cap_mint_at(d, t, e::named_slot(b"blk-data"), e::CAP_READ | e::CAP_WRITE, 0);
                 grant_ep_named(t, EP_BLK_REQ, manifest::endpoint::BLK_REQ, e::CAP_RECV);
                 grant_ep_named(t, EP_BLK_REP, manifest::endpoint::BLK_REP, e::CAP_SEND);
                 let _ = e::start_task(t);
                 if let Some(fs_img) = load(b"bin/sqfs").or_else(|| load(b"/bin/sqfs")) {
                     if let Some(ft) = e::spawn_suspended(fs_img) {
-                        let _ = e::cap_copy_named(d, ft, e::CAP_READ | e::CAP_WRITE, b"blk-data");
+                        let _ = e::cap_mint_at(d, ft, e::named_slot(b"blk-data"), e::CAP_READ | e::CAP_WRITE, 0);
                         grant_ep_named(ft, EP_FS_OPEN, manifest::endpoint::FS_REQ, e::CAP_RECV);
                         grant_ep_named(ft, EP_BLK_REQ, manifest::endpoint::FS_BLK_REQ, e::CAP_SEND);
                         grant_ep_named(ft, EP_BLK_REP, manifest::endpoint::FS_BLK_REP, e::CAP_RECV);
@@ -236,11 +236,11 @@ pub extern "C" fn _start() -> ! {
                     // SAFETY: access into a kernel-provided shared page the caller owns/maps.
                     unsafe { core::ptr::copy_nonoverlapping(manifest.as_ptr(), mva as *mut u8, mlen); }
                     if let Some(it) = e::spawn_suspended(init_img) {
-                        let _ = e::cap_copy_named(mr, it, e::CAP_READ | e::CAP_WRITE, b"manifest-region");
+                        let _ = e::cap_mint_at(mr, it, e::named_slot(b"manifest-region"), e::CAP_READ | e::CAP_WRITE, 0);
                         // init is the SOLE owner of the fs channel and may forward
                         // the data page + endpoints to a serialized self-test client,
                         // so it needs GRANT on them (seL4 delegation rule).
-                        if let Some(dp) = fs_dpage { let _ = e::cap_copy_named(dp, it, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, b"blk-data"); }
+                        if let Some(dp) = fs_dpage { let _ = e::cap_mint_at(dp, it, e::named_slot(b"blk-data"), e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, 0); }
                         grant_ep_named(it, EP_FS_OPEN, manifest::endpoint::INIT_FS_REQ, e::CAP_SEND | e::CAP_GRANT);
                         grant_ep_named(it, EP_CTL, manifest::endpoint::INIT_CTL, e::CAP_RECV | e::CAP_SEND | e::CAP_GRANT); // init listens here; SEND+GRANT lets init forward a SEND cap to zone-admin services
                         let _ = e::start_task(it);
@@ -299,16 +299,16 @@ pub extern "C" fn _start() -> ! {
                 }
             }
             // Give init the control page as its SP#1 (so it can stage on SWITCH).
-            let _ = e::cap_copy_named(ctl, it, e::CAP_READ | e::CAP_WRITE, b"manifest-ctl");
+            let _ = e::cap_mint_at(ctl, it, e::named_slot(b"manifest-ctl"), e::CAP_READ | e::CAP_WRITE, 0);
             // Spawn the switchctl CLI: it needs ep95 SEND, the control page
             // (manifest-ctl), a READ-ONLY view of init's live manifest region
             // (live-manifest, for diffing), and the fs OPEN endpoint + control
             // page so it can read a target manifest from the VFS.
             if let Some(cli) = load(b"bin/switchctl").or_else(|| load(b"/bin/switchctl")) {
                 if let Some(ct) = e::spawn_suspended(cli) {
-                    let _ = e::cap_copy_named(ctl, ct, e::CAP_READ | e::CAP_WRITE, b"manifest-ctl");
+                    let _ = e::cap_mint_at(ctl, ct, e::named_slot(b"manifest-ctl"), e::CAP_READ | e::CAP_WRITE, 0);
                     if let Some(lr) = live_region {
-                        let _ = e::cap_copy_named(lr, ct, e::CAP_READ, b"live-manifest");
+                        let _ = e::cap_mint_at(lr, ct, e::named_slot(b"live-manifest"), e::CAP_READ, 0);
                     }
                     grant_ep_named(ct, EP_CTL, manifest::endpoint::CTL, e::CAP_SEND);
                     grant_ep_named(ct, EP_FS_OPEN, b"fs-open-send", e::CAP_SEND);

@@ -31,7 +31,7 @@ fn main() -> ! {
     if let Some(va) = e::region_map(mreg) {
         e::slice_at_mut(va, MANIFEST.len()).copy_from_slice(MANIFEST);
     }
-    let _ = e::cap_copy_named(mreg, 0, e::CAP_READ | e::CAP_WRITE, b"manifest-region");
+    let _ = e::cap_mint_at(mreg, 0, e::named_slot(b"manifest-region"), e::CAP_READ | e::CAP_WRITE, 0);
 
     // 2) init's fs-open + ctl endpoints (init hard-requires fs-open).
     let fs_open = match e::create_endpoint(0x0f) { Some(s) => s, None => { e::log(0xA0_00F2); e::exit(1) } };

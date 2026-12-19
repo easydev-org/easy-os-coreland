@@ -43,12 +43,12 @@ pub extern "C" fn _start() -> ! {
     let b = e::spawn_suspended(WB);
     if let Some(a) = a {
         // req SEND, rep RECV, ctl SharedPage.
-        if let Some(es) = open_slot { let _ = e::cap_copy_named(es, a, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
+        if let Some(es) = open_slot { let _ = e::cap_mint_at(es, a, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0); }
         let _ = e::start_task(a);
         ca = e::wait(a) as i64;
     }
     if let Some(b) = b {
-        if let Some(es) = open_slot { let _ = e::cap_copy_named(es, b, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ); }
+        if let Some(es) = open_slot { let _ = e::cap_mint_at(es, b, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0); }
         let _ = e::start_task(b);
         cb = e::wait(b) as i64;
     }

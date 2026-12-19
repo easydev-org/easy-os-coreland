@@ -29,14 +29,14 @@ fn main() -> ! {
 
     let srv = match e::spawn_suspended(SRV) { Some(t) => t, None => { e::log(0x63E3); e::exit(1) } };
     // Server: EP#0 request (RECV), EP#1 reply (SEND) — in this order.
-    let _ = e::cap_copy_named(req, srv, e::CAP_RECV, manifest::endpoint::REQ);
-    let _ = e::cap_copy_named(rep, srv, e::CAP_SEND, manifest::endpoint::REP);
+    let _ = e::cap_mint_at(req, srv, e::named_slot(manifest::endpoint::REQ), e::CAP_RECV, 0);
+    let _ = e::cap_mint_at(rep, srv, e::named_slot(manifest::endpoint::REP), e::CAP_SEND, 0);
     let _ = e::start_task(srv);
 
     let cli = match e::spawn_suspended(CLI) { Some(t) => t, None => { e::log(0x63E4); e::exit(1) } };
     // Client: EP#0 request (SEND), EP#1 reply (RECV) — same order.
-    let _ = e::cap_copy_named(req, cli, e::CAP_SEND, manifest::endpoint::REQ);
-    let _ = e::cap_copy_named(rep, cli, e::CAP_RECV, manifest::endpoint::REP);
+    let _ = e::cap_mint_at(req, cli, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND, 0);
+    let _ = e::cap_mint_at(rep, cli, e::named_slot(manifest::endpoint::REP), e::CAP_RECV, 0);
     let _ = e::start_task(cli);
 
     // Wait for the client to finish; its exit code is 0 iff every assertion held.

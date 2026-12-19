@@ -18,13 +18,13 @@ fn main() -> ! {
     // Spawn each child SUSPENDED, grant it the ns endpoint BY NAME (req), then
     // start it — the race-free resource-manager pattern (works on both worlds).
     let ns = match e::spawn_suspended(NS) { Some(t) => t, None => { e::log(0x6352); e::exit(1) } };
-    let _ = e::cap_copy_named(ns_slot, ns, e::CAP_RECV | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::cap_mint_at(ns_slot, ns, e::named_slot(manifest::endpoint::REQ), e::CAP_RECV | e::CAP_GRANT, 0);
     let _ = e::start_task(ns);
     let prov = match e::spawn_suspended(PROV) { Some(t) => t, None => { e::log(0x6353); e::exit(1) } };
-    let _ = e::cap_copy_named(ns_slot, prov, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::cap_mint_at(ns_slot, prov, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0);
     let _ = e::start_task(prov);
     let res = match e::spawn_suspended(RES) { Some(t) => t, None => { e::log(0x6354); e::exit(1) } };
-    let _ = e::cap_copy_named(ns_slot, res, e::CAP_SEND | e::CAP_GRANT, manifest::endpoint::REQ);
+    let _ = e::cap_mint_at(ns_slot, res, e::named_slot(manifest::endpoint::REQ), e::CAP_SEND | e::CAP_GRANT, 0);
     let _ = e::start_task(res);
 
     let cp = e::wait(prov) as i64;
