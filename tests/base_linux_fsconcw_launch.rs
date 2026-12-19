@@ -28,24 +28,24 @@ fn main() -> ! {
     let fs_open = match e::create_endpoint(0x0f) { Some(s) => s, None => { e::log(FAIL | (2 << 16)); e::exit(1) } };
 
     let bpid = match linux::spawn_suspended(HOSTBLK) { Some(p) => p, None => { e::log(FAIL | (3 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(bpid, dpage, e::name_hash(b"blk-data"), 0);
-    let _ = linux::grant_hash(bpid, blk_req, e::name_hash(b"blk-req"), 0);
-    let _ = linux::grant_hash(bpid, blk_rep, e::name_hash(b"blk-rep"), 0);
+    let _ = e::cap_copy_named(dpage, bpid as usize, 0, b"blk-data");
+    let _ = e::cap_copy_named(blk_req, bpid as usize, 0, b"blk-req");
+    let _ = e::cap_copy_named(blk_rep, bpid as usize, 0, b"blk-rep");
     let _ = linux::release_child(bpid);
 
     let fpid = match linux::spawn_suspended(MINIXFS) { Some(p) => p, None => { e::log(FAIL | (4 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(fpid, dpage, e::name_hash(b"blk-data"), 0);
-    let _ = linux::grant_hash(fpid, fs_open, e::name_hash(b"fs-open"), e::CAP_RECV | e::CAP_GRANT);
-    let _ = linux::grant_hash(fpid, blk_req, e::name_hash(b"blk-req"), 0);
-    let _ = linux::grant_hash(fpid, blk_rep, e::name_hash(b"blk-rep"), 0);
+    let _ = e::cap_copy_named(dpage, fpid as usize, 0, b"blk-data");
+    let _ = e::cap_copy_named(fs_open, fpid as usize, e::CAP_RECV | e::CAP_GRANT, b"fs-open");
+    let _ = e::cap_copy_named(blk_req, fpid as usize, 0, b"blk-req");
+    let _ = e::cap_copy_named(blk_rep, fpid as usize, 0, b"blk-rep");
     let _ = linux::release_child(fpid);
     e::sleep(5000);
 
     // Spawn BOTH clients suspended, grant fs-open, then release both so they race.
     let ca = match linux::spawn_suspended(CLIENTA) { Some(p) => p, None => { e::log(FAIL | (5 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(ca, fs_open, e::name_hash(b"fs-open"), e::CAP_SEND | e::CAP_GRANT);
+    let _ = e::cap_copy_named(fs_open, ca as usize, e::CAP_SEND | e::CAP_GRANT, b"fs-open");
     let cb = match linux::spawn_suspended(CLIENTB) { Some(p) => p, None => { e::log(FAIL | (5 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(cb, fs_open, e::name_hash(b"fs-open"), e::CAP_SEND | e::CAP_GRANT);
+    let _ = e::cap_copy_named(fs_open, cb as usize, e::CAP_SEND | e::CAP_GRANT, b"fs-open");
     let _ = linux::release_child(ca);
     let _ = linux::release_child(cb);
 

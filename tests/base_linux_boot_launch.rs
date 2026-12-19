@@ -31,7 +31,7 @@ fn main() -> ! {
     if let Some(va) = e::region_map(mreg) {
         e::slice_at_mut(va, MANIFEST.len()).copy_from_slice(MANIFEST);
     }
-    let _ = e::cap_copy_named(mreg, 0, e::CAP_READ | e::CAP_WRITE, b"manifest-region");
+    let _ = e::cap_copy_named(mreg, 0 as usize, e::CAP_READ | e::CAP_WRITE, b"manifest-region");
 
     // 2) init's fs-open + ctl endpoints (init hard-requires fs-open).
     let fs_open = match e::create_endpoint(0x0f) { Some(s) => s, None => { e::log(0xA0_00F2); e::exit(1) } };
@@ -41,9 +41,9 @@ fn main() -> ! {
     let init_tid = match linux::spawn_suspended(INIT_IMG) {
         Some(t) => t, None => { e::log(0xA0_00F3); e::exit(1) }
     };
-    let _ = linux::grant_hash(init_tid, mreg, e::name_hash(b"manifest-region"), 0);
-    let _ = linux::grant_hash(init_tid, fs_open, e::name_hash(b"fs-open"), 0);
-    let _ = linux::grant_hash(init_tid, ctl, e::name_hash(b"init-ctl"), 0);
+    let _ = e::cap_copy_named(mreg, init_tid as usize, 0, b"manifest-region");
+    let _ = e::cap_copy_named(fs_open, init_tid as usize, 0, b"fs-open");
+    let _ = e::cap_copy_named(ctl, init_tid as usize, 0, b"init-ctl");
     if !linux::release_child(init_tid) { e::log(0xA0_00F4); e::exit(1) }
 
     // 4) init is the RESIDENT supervisor; it spawns + routes the services itself.

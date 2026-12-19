@@ -31,15 +31,15 @@ fn main() -> ! {
 
     // Server: grant RECV on req + the notification, run it.
     let srv = match linux::spawn_suspended(SRV) { Some(p) => p, None => { e::log(LIVE_BAD | (3 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(srv, req, e::name_hash(b"req"), e::CAP_RECV | e::CAP_GRANT);
-    let _ = linux::grant_hash(srv, notif, e::name_hash(b"notif"), e::CAP_GRANT);
+    let _ = e::cap_copy_named(req, srv as usize, e::CAP_RECV | e::CAP_GRANT, b"req");
+    let _ = e::cap_copy_named(notif, srv as usize, e::CAP_GRANT, b"notif");
     let _ = linux::release_child(srv);
     // Caller A: grant SEND on req, run it (will block in call()).
     let cla = match linux::spawn_suspended(CLA) { Some(p) => p, None => { e::log(LIVE_BAD | (4 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(cla, req, e::name_hash(b"req"), e::CAP_SEND | e::CAP_GRANT);
+    let _ = e::cap_copy_named(req, cla as usize, e::CAP_SEND | e::CAP_GRANT, b"req");
     // Caller B: grant SEND on orphan (nobody serves) -> times out.
     let clb = match linux::spawn_suspended(CLB) { Some(p) => p, None => { e::log(LIVE_BAD | (5 << 16)); e::exit(1) } };
-    let _ = linux::grant_hash(clb, orph, e::name_hash(b"req"), e::CAP_SEND | e::CAP_GRANT);
+    let _ = e::cap_copy_named(orph, clb as usize, e::CAP_SEND | e::CAP_GRANT, b"req");
     let _ = linux::release_child(cla);
     let _ = linux::release_child(clb);
 
