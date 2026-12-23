@@ -1,0 +1,140 @@
+//! Host unit tests for displayd's buffer/damage mechanism.
+#![cfg(test)]
+
+use super::*;
+use core::prelude::v1::*;
+use std::vec;
+use std::vec::Vec;
+
+fn disp() -> Display { Display::new(640, 480, 32) }
+
+#[test]
+fn geometry_stride_arena() {
+    let d = disp();
+    assert_eq!(d.stride(), 640 * 4);
+    assert_eq!(d.buffer_bytes(), 640 * 4 * 480);
+    assert_eq!(d.arena_bytes(), d.buffer_bytes() * MAX_BUFFERS as u32);
+    assert_eq!(d.buffer_offset(0), Some(0));
+    assert_eq!(d.buffer_offset(2), Some(2 * d.buffer_bytes()));
+    assert_eq!(d.buffer_offset(3), None);
+    assert_eq!(d.info_word(), 640 | (480 << 16) | (32 << 32));
+}
+
+#[test]
+fn acquire_release_ownership() {
+    let mut d = disp();
+    let b0 = d.acquire(7).unwrap();
+    let b1 = d.acquire(8).unwrap();
+    let b2 = d.acquire(9).unwrap();
+    assert_eq!(d.acquire(10).unwrap_err(), easy_svc::errno::ENOSPC);
+    assert_eq!((b0, b1, b2), (0, 1, 2));
+    // only the owner may release/present
+    assert_eq!(d.release(b0, 99).unwrap_err(), easy_svc::errno::EACCES);
+    assert_eq!(d.present(b0, 99).unwrap_err(), easy_svc::errno::EACCES);
+    d.release(b1, 8).unwrap();
+    let b1b = d.acquire(42).unwrap();
+    assert_eq!(b1b, 1);
+    assert_eq!(d.release(5, 0).unwrap_err(), easy_svc::errno::EINVAL);
+}
+
+#[test]
+fn present_and_flush_hook() {
+    static mut COUNT: u32 = 0;
+    fn hook() -> bool { unsafe { COUNT += 1; true } }
+    let mut d = disp();
+    d.flush_hook = Some(hook);
+    let b = d.acquire(1).unwrap();
+    assert_eq!(d.present(b, 1).unwrap(), ());
+    assert_eq!(d.presented(), Some(b));
+    assert_eq!(d.flush_count(), 1);
+    assert_eq!(unsafe { COUNT }, 1);
+    // presenting the same buffer again still flushes
+    d.present(b, 1).unwrap();
+    assert_eq!(d.flush_count(), 2);
+    // presenting another buffer switches the presented one, releasing the old
+    // presented buffer is allowed afterwards
+    let b2 = d.acquire(2).unwrap();
+    d.present(b2, 2).unwrap();
+    assert_eq!(d.presented(), Some(b2));
+    d.release(b, 1).unwrap();
+    d.release(b2, 2).unwrap();
+    assert_eq!(d.presented(), None);
+}
+
+#[test]
+fn damage_accumulates_clamps_and_drains() {
+    let mut d = Display::new(100, 50, 32);
+    let b = d.acquire(1).unwrap();
+    d.damage(b, 1, Rect { x: 10, y: 5, w: 20, h: 10 }).unwrap();
+    // partial out of screen is clamped
+    d.damage(b, 1, Rect { x: 90, y: 40, w: 50, h: 50 }).unwrap();
+    // duplicate is coalesced
+    d.damage(b, 1, Rect { x: 10, y: 5, w: 20, h: 10 }).unwrap();
+    // fully out of screen is invalid
+    assert_eq!(d.damage(b, 1, Rect { x: 100, y: 0, w: 1, h: 1 }).unwrap_err(), easy_svc::errno::EINVAL);
+    assert_eq!(d.damage(b, 1, Rect { x: 0, y: 0, w: 0, h: 1 }).unwrap_err(), easy_svc::errno::EINVAL);
+    let mut out = [0u8; 64];
+    let n = d.take_damage(b, 1, &mut out).unwrap();
+    assert_eq!(n, 2);
+    let r0 = Rect {
+        x: u16::from_le_bytes(out[0..2].try_into().unwrap()),
+        y: u16::from_le_bytes(out[2..4].try_into().unwrap()),
+        w: u16::from_le_bytes(out[4..6].try_into().unwrap()),
+        h: u16::from_le_bytes(out[6..8].try_into().unwrap()),
+    };
+    let r1 = Rect {
+        x: u16::from_le_bytes(out[8..10].try_into().unwrap()),
+        y: u16::from_le_bytes(out[10..12].try_into().unwrap()),
+        w: u16::from_le_bytes(out[12..14].try_into().unwrap()),
+        h: u16::from_le_bytes(out[14..16].try_into().unwrap()),
+    };
+    assert_eq!(r0, Rect { x: 10, y: 5, w: 20, h: 10 });
+    assert_eq!(r1, Rect { x: 90, y: 40, w: 10, h: 10 });
+    // drained -> empty
+    assert_eq!(d.take_damage(b, 1, &mut out).unwrap(), 0);
+}
+
+#[test]
+fn damage_overflow_merges_to_bounding_box() {
+    let mut d = Display::new(1000, 1000, 32);
+    let b = d.acquire(1).unwrap();
+    for k in 0..MAX_DAMAGE {
+        d.damage(b, 1, Rect { x: (k * 10) as u16, y: 0, w: 5, h: 5 }).unwrap();
+    }
+    // one more -> merged bounding rect covering x 0..5+... and new rect
+    d.damage(b, 1, Rect { x: 500, y: 400, w: 20, h: 20 }).unwrap();
+    let mut out = [0u8; 16];
+    let n = d.take_damage(b, 1, &mut out).unwrap();
+    assert_eq!(n, 1);
+    let r = Rect {
+        x: u16::from_le_bytes(out[0..2].try_into().unwrap()),
+        y: u16::from_le_bytes(out[2..4].try_into().unwrap()),
+        w: u16::from_le_bytes(out[4..6].try_into().unwrap()),
+        h: u16::from_le_bytes(out[6..8].try_into().unwrap()),
+    };
+    assert_eq!(r, Rect { x: 0, y: 0, w: 520, h: 420 });
+}
+
+#[test]
+fn dispatch_protocol() {
+    let mut d = Display::new(64, 48, 32);
+    assert_eq!(dispatch(&mut d, OP_INFO, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 64 | (48 << 16) | (32 << 32));
+    let id = dispatch(&mut d, OP_ACQUIRE, 0, 0, 1, core::ptr::null_mut(), 0).unwrap();
+    assert_eq!(id, 0);
+    assert_eq!(dispatch(&mut d, OP_STRIDE, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 64 * 4);
+    assert_eq!(dispatch(&mut d, OP_ARENA, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 64 * 4 * 48 * MAX_BUFFERS as u64);
+    // present + presented
+    dispatch(&mut d, OP_PRESENT, 0, 0, 1, core::ptr::null_mut(), 0).unwrap();
+    assert_eq!(dispatch(&mut d, OP_PRESENTED, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 0);
+    // damage rect packed into word0
+    let w = 3u64 | (4u64 << 16) | (10u64 << 32) | (6u64 << 48);
+    dispatch(&mut d, OP_DAMAGE, 0, w, 1, core::ptr::null_mut(), 0).unwrap();
+    let mut out = [0u8; 16];
+    let n = dispatch(&mut d, OP_DAMAGE_TAKE, 0, 0, 1, out.as_mut_ptr(), out.len()).unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(u16::from_le_bytes(out[0..2].try_into().unwrap()), 3);
+    // release then presented -> ENOENT
+    dispatch(&mut d, OP_RELEASE, 0, 0, 1, core::ptr::null_mut(), 0).unwrap();
+    assert_eq!(dispatch(&mut d, OP_PRESENTED, 0, 0, 1, core::ptr::null_mut(), 0).unwrap_err(), easy_svc::errno::ENOENT);
+    assert_eq!(dispatch(&mut d, 999, 0, 0, 1, core::ptr::null_mut(), 0).unwrap_err(), easy_svc::errno::ENOSYS);
+}

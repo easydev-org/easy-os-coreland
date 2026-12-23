@@ -28,6 +28,7 @@ protocols (Wayland, IDL codegen, manifests) stay in `easy-os-userland`.
 | `console` | server | serialised console output (`DebugPutChar`) |
 | `timer` | server | monotonic time / sleep service (read-only clock page) |
 | `nameserver` | server | name → endpoint capability registry |
+| `displayd` | server | framebuffer buffer manager (mechanism only): arena of scanout buffers, acquire/release/present with ownership, damage rectangles, flush hook to `virtio-gpu`; no compositing/window policy |
 
 ## Dependencies
 

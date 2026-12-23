@@ -62,6 +62,8 @@ pub mod proto {
     pub const IF_TIMER: u16 = 6;
     pub const IF_NAME: u16 = 7;
     pub const IF_DISPLAY: u16 = 8;
+    /// Display buffer manager (displayd) interface.
+    pub const IF_DISPLAY_MGR: u16 = 14;
     pub const IF_INPUT: u16 = 9;
     pub const IF_RNG: u16 = 10;
     pub const IF_NOTIFY: u16 = 11;

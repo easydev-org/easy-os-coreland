@@ -17,6 +17,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "displayd"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
 name = "easy-abi"
 version = "0.1.0"
 source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=sel4-align#203987b53262883d5a9033c2a7a81876c8b2f8ec"

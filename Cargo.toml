@@ -23,6 +23,7 @@ members = [
     "console",
     "timer",
     "nameserver",
+    "displayd",
 ]
 
 [profile.release]

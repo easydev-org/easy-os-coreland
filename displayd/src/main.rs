@@ -1,0 +1,95 @@
+//! displayd — ring-3 display buffer manager server (mechanism only).
+//!
+//! Clients (unixulator `/dev/fb0`, andrulator, darwulator, compositors) talk
+//! to displayd over the session protocol; displayd owns the framebuffer arena
+//! (a Frame it maps write/read at `ARENA_VA`) and the buffer/damage state.
+//! On present it calls the `virtio-gpu` flush endpoint (cap[4], optional).
+//!
+//! Startup caps: cap[0] = request endpoint, cap[1] = Reply object,
+//!   cap[2] = framebuffer arena Frame (mapped RW at ARENA_VA; clients receive
+//!            the same Frame capability by Page_Map/copy and see identical
+//!            offsets), cap[3] = width | height<<16 | bpp<<32,
+//!   cap[4] = optional virtio-gpu request endpoint (present -> OP_FLUSH 0x22),
+//!   cap[5] = virtio-gpu Reply object (for the optional flush call).
+
+#![no_std]
+#![no_main]
+#![allow(unsafe_code)]
+
+use easyrt as e;
+use easy_svc::{session, startup, Request, Server};
+
+const ARENA_VA: u64 = 0x7000_3000_0000;
+/// virtio-gpu server flush opcode (see virtio-gpu).
+const GPU_OP_FLUSH: u32 = 0x22;
+
+/// Flush proxy: lets Display's flush hook reach the virtio-gpu endpoint.
+static mut GPU_EP: u64 = 0;
+static mut GPU_REP: u64 = 0;
+fn gpu_flush() -> bool {
+    unsafe {
+        if GPU_EP == 0 { return true; }
+        // virtio-gpu OP_FLUSH = 0x22, reply = one word envelope (0 = ok).
+        let info = e::mi_new(GPU_OP_FLUSH as u64, 0, 0, 1);
+        let words = [0u64];
+        e::call(GPU_EP, info, &words, &[]);
+        let mut r = [0u64; 4];
+        let (ri, _) = e::ipc_get_msg(&mut r);
+        let _ = ri;
+        (r[0] & (1 << 63)) == 0
+    }
+}
+
+struct DisplaySrv {
+    d: displayd::Display,
+    /// Scratch frame for OP_DAMAGE_TAKE (the caller data buffer).
+    data: [u8; 128],
+}
+
+impl Server for DisplaySrv {
+    fn handle(&mut self, req: Request) -> session::Action {
+        let owner = req.badge;
+        let len = req.word(2) as usize;
+        let va = req.cap(0) as *mut u8;
+        let out = if va.is_null() || len == 0 || len > self.data.len() {
+            self.data.as_mut_ptr()
+        } else {
+            va
+        };
+        let out_len = if va.is_null() || len == 0 || len > self.data.len() { self.data.len() } else { len };
+        let r = displayd::dispatch(&mut self.d, req.op, req.arg, req.word(0), owner, out, out_len);
+        session::Action::Reply(session::reply_result(r))
+    }
+}
+
+fn main() -> ! {
+    unsafe {
+        let ep = startup::cap_slot(0).unwrap_or(0);
+        let rep = startup::cap_slot(1).unwrap_or(0);
+        let arena_cap = startup::cap_slot(2).unwrap_or(0);
+        let geo = startup::cap_slot(3).unwrap_or(0);
+        let gpu_ep = startup::cap_slot(4).unwrap_or(0);
+        let _gpu_rep = startup::cap_slot(5).unwrap_or(0);
+        if ep == 0 || rep == 0 || arena_cap == 0 {
+            e::console_write(b"[displayd] missing caps\n");
+            e::exit(1);
+        }
+        let _ = e::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
+        let w = (geo & 0xffff) as u32;
+        let h = ((geo >> 16) & 0xffff) as u32;
+        let bpp = ((geo >> 32) & 0xff) as u32;
+        let mut d = displayd::Display::new(if w == 0 { 64 } else { w }, if h == 0 { 48 } else { h }, if bpp == 0 { 32 } else { bpp });
+        GPU_EP = gpu_ep;
+        GPU_REP = _gpu_rep;
+        if gpu_ep != 0 { d.flush_hook = Some(gpu_flush); }
+        session::serve(ep, rep, DisplaySrv { d, data: [0; 128] })
+    }
+}
+
+e::easy_entry!(main);
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    e::console_write(b"[displayd] panic\n");
+    e::exit(127)
+}

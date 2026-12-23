@@ -29,7 +29,7 @@ if command -v mksquashfs >/dev/null 2>&1; then
   fi
 fi
 cargo test -p easy-svc -p console -p timer -p nameserver -p fs-image \
-  -p fs-minix -p fs-sqfs -p vfsd --lib --target x86_64-unknown-linux-gnu
+  -p fs-minix -p fs-sqfs -p vfsd -p displayd --lib --target x86_64-unknown-linux-gnu
 for t in x86_64-unknown-none aarch64-unknown-none riscv64gc-unknown-none-elf; do
   cargo build --workspace --target "$t" >/dev/null
   echo "build ok: $t"
