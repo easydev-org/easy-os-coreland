@@ -1,0 +1,13 @@
+[package]
+name = "easy-manifests"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "easy-manifests"
+path = "src/main.rs"
+
+[dependencies]
+easy-svc = { path = "../easy-svc" }
+
+[workspace]

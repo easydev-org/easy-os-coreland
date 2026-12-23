@@ -1,5 +1,7 @@
 [workspace]
 resolver = "2"
+# Host build-time tool (uses std); excluded from the bare-metal workspace.
+exclude = ["easy-manifests"]
 members = [
     "easy-svc",
     "easy-virtio",

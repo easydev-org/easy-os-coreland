@@ -29,13 +29,8 @@ pub const STARTUP_MAGIC: u64 = u64::from_le_bytes(*b"EASYSVC1");
 pub const BLOB_OFF: usize = 1024;
 pub const MAX_ARGS: usize = 64;
 pub const MAX_CAPS: usize = 16;
-/// Manifest cap entry flag: the low 32 bits select the n-th device untyped
-/// from BootInfo (`isDevice=1`) instead of a slot in init's CNode.
-pub const CAP_DEV_UNTYPED: u64 = 1 << 63;
-/// Manifest cap entry flag: the low bits hold `size_bits` of a Frame the
-/// parent (init) allocates from RAM untyped and grants to the child (e.g. a
-/// 2 MiB DMA arena for a virtio driver, or a framebuffer arena).
-pub const CAP_ALLOC_FRAME: u64 = 1 << 62;
+// Cap entry encoding flags live in `crate::service` (single source of truth).
+pub use crate::service::{CAP_DEV_UNTYPED, CAP_ALLOC_FRAME};
 
 #[inline]
 unsafe fn r64(base: *const u8, off: usize) -> u64 {

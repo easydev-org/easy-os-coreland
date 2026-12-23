@@ -14,6 +14,8 @@
 #![no_main]
 #![allow(unsafe_code)]
 
+mod service;
+
 use easyrt as e;
 use easy_svc::{session, Request, Server};
 

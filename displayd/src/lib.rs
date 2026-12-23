@@ -20,6 +20,8 @@
 #![no_std]
 #![allow(unsafe_code)]
 
+pub mod service;
+
 #[cfg(test)]
 extern crate std;
 

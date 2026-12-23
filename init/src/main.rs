@@ -26,6 +26,7 @@
 
 use easyrt as e;
 use easy_svc::{caps, loader, manifest, startup};
+use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND};
 
 /// VA where the boot payload (manifest/archive) Frame caps are mapped.
 const PAYLOAD_VA: u64 = loader::PAYLOAD_VA;
@@ -94,6 +95,13 @@ fn rd32(va: usize, off: usize) -> u32 {
     unsafe { core::ptr::read_volatile((va + off) as *const u32) }
 }
 
+/// One provided-interface endpoint created by init for a service.
+#[derive(Clone, Copy)]
+struct IfaceEp {
+    kind: u16,
+    ep_slot: u64,
+}
+
 struct Svc<'a> {
     name: &'a [u8],
     flags: u32,
@@ -110,7 +118,7 @@ fn parse(va: usize) -> Option<usize> {
     Some(rd64(va, 8) as usize)
 }
 
-fn service(va: usize, i: usize) -> Svc<'static> {
+fn service(va: usize, i: usize) -> (Svc<'static>, u32) {
     // entry record: name[32] | flags u32 | entry u64? use word layout:
     // name_off u32 | name_len u32 | flags u32 | argc u32 | entry u64 |
     // img_off u32 | img_len u32 | argv_off u32 | cap_off u32 | cap_n u32
@@ -125,6 +133,7 @@ fn service(va: usize, i: usize) -> Svc<'static> {
     let argv_off = rd32(va, base + 32) as usize;
     let cap_off = rd32(va, base + 36) as usize;
     let cap_n = rd32(va, base + 40) as usize;
+    let provides = rd32(va, base + 44);
     let _ = argc;
     let p = va as *const u8;
     let s = unsafe {
@@ -137,10 +146,10 @@ fn service(va: usize, i: usize) -> Svc<'static> {
         }
     };
     let _ = s.argv;
-    s
+    (s, provides)
 }
 
-fn spawn(va: usize, svc: &Svc) -> Option<u64> {
+fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides: u32, init_eps: &mut [IfaceEp; 32], init_ep_n: &mut usize) -> Option<u64> {
     unsafe {
         // New VSpace root (per-arch object type).
         #[cfg(target_arch = "x86_64")]
@@ -191,15 +200,37 @@ fn spawn(va: usize, svc: &Svc) -> Option<u64> {
         // slots 16.. . Manifest cap entries are init slots, except entries with
         // CAP_DEV_UNTYPED set: the low bits select the n-th device untyped from
         // BootInfo (seL4 device untyped for a virtio-mmio window).
+        // For each provided interface, create the service's request endpoint
+        // in init's CNode and publish it, so services started later (or the
+        // same service's own endpoint) can reference it by interface kind.
+        let mut own_ep: u64 = 0;
+        for k in 0..16u32 {
+            if provides & (1 << k) == 0 { continue; }
+            if let Ok(ep) = caps::create_endpoint() {
+                if *init_ep_n < 32 {
+                    init_eps[*init_ep_n] = IfaceEp { kind: k as u16, ep_slot: ep };
+                    *init_ep_n += 1;
+                }
+                if own_ep == 0 { own_ep = ep; }
+            }
+        }
         for (i, &cap) in svc.caps.iter().enumerate() {
-            let src = if cap & startup::CAP_DEV_UNTYPED != 0 {
+            let src = if cap & CAP_OWN_EP != 0 {
+                if own_ep == 0 { own_ep = caps::create_endpoint().ok()?; }
+                own_ep
+            } else if cap & CAP_OWN_REPLY != 0 {
+                caps::create_reply().ok()?
+            } else if cap & CAP_IF_KIND != 0 {
+                let kind = (cap & 0xffff) as u16;
+                let mut found = 0u64;
+                for j in 0..nifaces { if ifaces[j].kind == kind { found = ifaces[j].ep_slot; } }
+                if found == 0 { continue; }
+                found
+            } else if cap & startup::CAP_DEV_UNTYPED != 0 {
                 match device_untyped_slot(cap & 0xffff_ffff) { Some(s) => s, None => continue }
             } else if cap & startup::CAP_ALLOC_FRAME != 0 {
-                // Allocate a Frame of 2^size_bits from the RAM untyped into a
-                // free init slot, then mint it into the child's CNode.
                 let bits = cap & 0xff;
-                let slot = match alloc_init_frame(bits) { Some(s) => s, None => continue };
-                slot
+                match alloc_init_frame(bits) { Some(s) => s, None => continue }
             } else { cap };
             let _ = e::cnode_copy(16 + i as u64, e::ROOT_DEPTH as u64,
                                   e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
@@ -261,10 +292,20 @@ fn main() -> ! {
         e::console_write(b"[init] manifest parsed, services=");
         e::debug_put_char(b'0' + (n % 10) as u8);
         e::console_write(b"\n");
+        let mut ifaces: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
+        let mut nifaces = 0usize;
         for i in 0..n {
-            let svc = service(va as usize, i);
-            if spawn(va as usize, &svc).is_none() {
+            let (svc, provides) = service(va as usize, i);
+            let snap = ifaces;
+            let nsnap = nifaces;
+            let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
+            let mut new_n = 0usize;
+            if spawn(va as usize, &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
                 e::console_write(b"[init] spawn failed\n");
+            } else {
+                for k in 0..new_n {
+                    if nifaces < 32 { ifaces[nifaces] = new_eps[k]; nifaces += 1; }
+                }
             }
         }
         // Supervise: yield forever (fault supervision handled by init's

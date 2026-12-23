@@ -9,6 +9,8 @@
 #![no_std]
 #![allow(unsafe_code)]
 
+pub mod service;
+
 use easyrt as e;
 use easy_svc::{session, startup, Request, Server};
 

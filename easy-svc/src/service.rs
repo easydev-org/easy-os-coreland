@@ -1,0 +1,153 @@
+//! Declarative service description.
+//!
+//! Every server crate carries a `SERVICE: ServiceDecl` describing what it is,
+//! which interfaces it **provides** and which capabilities it **requires**
+//! (device untyped, DMA/framebuffer arena frame, another server's interface,
+//! its own request endpoint / Reply object). This is the single source of
+//! truth for building the boot manifest (`easy-manifests`) and for init to
+//! wire capabilities — servers never ask for raw slot numbers.
+//!
+//! Runtime encoding in the manifest cap word (`u64`):
+//!   * `CAP_OWN_EP`             — init creates the service's request endpoint
+//!                                and installs it at this startup slot.
+//!   * `CAP_OWN_REPLY`          — init creates a Reply object for the server.
+//!   * `CAP_IF_KIND | kind`     — init installs the endpoint of the server that
+//!                                *provides* interface `kind` (IF_* constant).
+//!   * `CAP_DEV_UNTYPED | n`    — the n-th seL4 device untyped from BootInfo.
+//!   * `CAP_ALLOC_FRAME | bits` — init allocates a Frame of 2^bits from RAM.
+//!   * otherwise                — a raw slot in init's CNode (tests).
+
+pub const CAP_OWN_EP: u64 = 1 << 60;
+pub const CAP_OWN_REPLY: u64 = 1 << 59;
+pub const CAP_IF_KIND: u64 = 1 << 61;
+pub const CAP_DEV_UNTYPED: u64 = 1 << 63;
+pub const CAP_ALLOC_FRAME: u64 = 1 << 62;
+
+/// A capability requirement declared by a server.
+#[derive(Clone, Copy)]
+pub enum CapDecl {
+    /// The service's own request endpoint (created by init).
+    OwnEndpoint,
+    /// The service's own Reply object (created by init).
+    OwnReply,
+    /// Endpoint of the server providing this interface kind (`IF_*`).
+    Interface(u16),
+    /// The n-th device untyped discovered by the platform (MMIO window).
+    DeviceUntyped(u32),
+    /// A Frame of `1 << size_bits` bytes allocated by init (2 MiB DMA arena,
+    /// framebuffer arena, ...).
+    AllocFrame(u8),
+}
+
+impl CapDecl {
+    pub const fn encode(self) -> u64 {
+        match self {
+            CapDecl::OwnEndpoint => CAP_OWN_EP,
+            CapDecl::OwnReply => CAP_OWN_REPLY,
+            CapDecl::Interface(k) => CAP_IF_KIND | k as u64,
+            CapDecl::DeviceUntyped(n) => CAP_DEV_UNTYPED | n as u64,
+            CapDecl::AllocFrame(bits) => CAP_ALLOC_FRAME | bits as u64,
+        }
+    }
+    pub const fn decode(w: u64) -> CapDecl {
+        if w & CAP_OWN_EP != 0 { CapDecl::OwnEndpoint }
+        else if w & CAP_OWN_REPLY != 0 { CapDecl::OwnReply }
+        else if w & CAP_IF_KIND != 0 { CapDecl::Interface((w & 0xffff) as u16) }
+        else if w & CAP_DEV_UNTYPED != 0 { CapDecl::DeviceUntyped((w & 0xffff_ffff) as u32) }
+        else if w & CAP_ALLOC_FRAME != 0 { CapDecl::AllocFrame((w & 0xff) as u8) }
+        else { CapDecl::Interface((w & 0xffff) as u16) }
+    }
+}
+
+/// An interface implemented by a server.
+#[derive(Clone, Copy)]
+pub struct InterfaceDecl {
+    pub kind: u16,
+    pub name: &'static [u8],
+}
+
+/// The declarative manifest of one server.
+#[derive(Clone, Copy)]
+pub struct ServiceDecl {
+    pub name: &'static [u8],
+    pub flags: u32,
+    /// Default argv (space-separated); manifest env as `K=V` lines.
+    pub argv: &'static [u8],
+    pub env: &'static [u8],
+    pub provides: &'static [InterfaceDecl],
+    pub requires: &'static [CapDecl],
+}
+
+impl ServiceDecl {
+    pub const fn new(name: &'static [u8], provides: &'static [InterfaceDecl],
+                     requires: &'static [CapDecl]) -> ServiceDecl {
+        ServiceDecl { name, flags: 0, argv: b"", env: b"", provides, requires }
+    }
+    pub const fn with_argv(mut self, argv: &'static [u8]) -> Self { self.argv = argv; self }
+    pub const fn with_env(mut self, env: &'static [u8]) -> Self { self.env = env; self }
+    pub const fn with_flags(mut self, flags: u32) -> Self { self.flags = flags; self }
+    pub const fn provides_interface(&self, kind: u16) -> bool {
+        let mut i = 0;
+        while i < self.provides.len() {
+            if self.provides[i].kind == kind { return true; }
+            i += 1;
+        }
+        false
+    }
+    /// Encode required caps into manifest cap words (startup slot order: the
+    /// i-th requirement is installed at startup cap slot i -> CNode slot 16+i).
+    pub fn cap_words(&self, out: &mut [u64]) -> usize {
+        let n = self.requires.len().min(out.len());
+        for i in 0..n { out[i] = self.requires[i].encode(); }
+        n
+    }
+}
+
+/// A manifest entry built from a `ServiceDecl`: the encoded cap words are
+/// produced by `cap_words`, and `entry` is the ELF entry point (filled by the
+/// manifest builder from the image's ELF header).
+#[derive(Clone, Copy)]
+pub struct ServiceEntry {
+    pub decl: &'static ServiceDecl,
+    pub entry: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROV: &[InterfaceDecl] = &[InterfaceDecl { kind: 5, name: b"x" }];
+    const REQS: &[CapDecl] = &[
+        CapDecl::OwnEndpoint,
+        CapDecl::OwnReply,
+        CapDecl::Interface(5),
+        CapDecl::DeviceUntyped(2),
+        CapDecl::AllocFrame(21),
+    ];
+    #[test]
+    fn cap_decl_roundtrip() {
+        let d = ServiceDecl::new(b"svc", PROV, REQS);
+        assert_eq!(d.name, b"svc");
+        assert!(d.provides_interface(5));
+        assert!(!d.provides_interface(6));
+        let mut words = [0u64; 8];
+        let n = d.cap_words(&mut words);
+        assert_eq!(n, 5);
+        assert!(matches!(CapDecl::decode(words[0]), CapDecl::OwnEndpoint));
+        assert!(matches!(CapDecl::decode(words[1]), CapDecl::OwnReply));
+        // discriminated checks for the payload variants
+        assert!(matches!(CapDecl::decode(words[2]), CapDecl::Interface(5)));
+        assert!(matches!(CapDecl::decode(words[3]), CapDecl::DeviceUntyped(2)));
+        assert!(matches!(CapDecl::decode(words[4]), CapDecl::AllocFrame(21)));
+        assert_eq!(words[0], CAP_OWN_EP);
+        assert_eq!(words[1], CAP_OWN_REPLY);
+        assert_eq!(words[2], CAP_IF_KIND | 5);
+        assert_eq!(words[3], CAP_DEV_UNTYPED | 2);
+        assert_eq!(words[4], CAP_ALLOC_FRAME | 21);
+        // helper constructor
+        let d2 = d.with_flags(1).with_argv(b"a b").with_env(b"K=V");
+        assert_eq!(d2.flags, 1);
+        assert_eq!(d2.argv, b"a b");
+        assert_eq!(d2.env, b"K=V");
+    }
+}

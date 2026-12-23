@@ -15,6 +15,8 @@
 #![no_std]
 #![allow(unsafe_code)]
 
+pub mod service;
+
 pub mod caps;
 pub mod ipc;
 pub mod session;
@@ -84,6 +86,8 @@ pub mod proto {
 pub mod manifest {
     pub const MAGIC: u64 = u64::from_le_bytes(*b"EASYSVM1");
     pub const FLAG_PERSIST: u32 = 1 << 0;
+    // Re-export the declarative service-declaration cap flags (single source).
+    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_ALLOC_FRAME};
     pub const HEADER_WORDS: usize = 2;
     pub const ENTRY_WORDS: usize = 6; // 48 bytes per record
     /// Record layout (48 bytes, little-endian):
@@ -96,6 +100,21 @@ pub mod manifest {
     /// `caps` are the manifest cap words (init slots, CAP_DEV_UNTYPED(n),
     /// CAP_ALLOC_FRAME(bits)). `argv_list` strings are NUL-free.
     pub fn build(out: &mut [u8], services: &[(&[u8], u32, u64, &[u8], &[u64])]) -> Option<usize> {
+        // Avoid alloc: duplicate loop for the 5-tuple form by delegating with a
+        // fixed-size stack array (MAX_SERVICES = 64).
+        let mut v: [(&[u8], u32, u64, &[u8], &[u64], u32); 64] =
+            [(&[], 0, 0, &[], &[], 0); 64];
+        if services.len() > 64 { return None; }
+        for i in 0..services.len() {
+            let s = services[i];
+            v[i] = (s.0, s.1, s.2, s.3, s.4, 0);
+        }
+        build_full(out, &v[..services.len()])
+    }
+    /// Same as `build` with an extra per-service `provides` interface bitmask
+    /// (bit k = service provides IF_* kind k) stored in reserved[0], so init can
+    /// wire `CapDecl::Interface(k)` requirements from the manifest declarations.
+    pub fn build_full(out: &mut [u8], services: &[(&[u8], u32, u64, &[u8], &[u64], u32)]) -> Option<usize> {
         let n = services.len();
         if out.len() < 16 + n * RECORD_BYTES { return None; }
         out[0..8].copy_from_slice(b"EASYSVM1");
@@ -104,7 +123,7 @@ pub mod manifest {
         let mut pos = 16 + n * RECORD_BYTES;
         let mut recs: [(u32, u32, u32, u32, u64, u32, u32, u32, u32, u32); 0] = [];
         let _ = &mut recs;
-        for (i, (name, flags, entry, argv, caps)) in services.iter().enumerate() {
+        for (i, (name, flags, entry, argv, caps, provides)) in services.iter().enumerate() {
             let base = 16 + i * RECORD_BYTES;
             let name_off = pos as u32;
             if pos + name.len() > out.len() { return None; }
@@ -134,7 +153,7 @@ pub mod manifest {
             out[base + 16..base + 24].copy_from_slice(&entry.to_le_bytes());
             put32(out, base + 24, img_off as u32); put32(out, base + 28, 0);
             put32(out, base + 32, argv_off as u32); put32(out, base + 36, cap_off as u32);
-            put32(out, base + 40, caps.len() as u32); put32(out, base + 44, 0);
+            put32(out, base + 40, caps.len() as u32); put32(out, base + 44, *provides);
         }
         Some(pos)
     }
