@@ -101,6 +101,16 @@ impl ServiceDecl {
         for i in 0..n { out[i] = self.requires[i].encode(); }
         n
     }
+    /// Const-compatible version for the compile-time embedded meta blob.
+    pub const fn cap_words_const(&self, out: &mut [u64]) -> usize {
+        let n = if self.requires.len() < out.len() { self.requires.len() } else { out.len() };
+        let mut i = 0;
+        while i < n {
+            out[i] = self.requires[i].encode();
+            i += 1;
+        }
+        n
+    }
 }
 
 /// A manifest entry built from a `ServiceDecl`: the encoded cap words are
@@ -150,4 +160,16 @@ mod tests {
         assert_eq!(d2.argv, b"a b");
         assert_eq!(d2.env, b"K=V");
     }
+}
+
+/// Emit the server's declarative manifest record into the ELF `.easy_svc_meta`
+/// section (compile-time constant; discovered automatically by the manifest
+/// tool). Usage in `service.rs`: `easy_svc::embed_service!(SERVICE);`
+#[macro_export]
+macro_rules! embed_service {
+    ($decl:expr) => {
+        #[link_section = ".easy_svc_meta"]
+        #[used]
+        static EASY_SVC_META: [u8; $crate::meta::META_MAX] = $crate::meta::build_meta(&$decl).0;
+    };
 }

@@ -16,6 +16,7 @@
 #![allow(unsafe_code)]
 
 pub mod service;
+pub mod meta;
 
 pub mod caps;
 pub mod ipc;

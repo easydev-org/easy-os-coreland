@@ -36,5 +36,12 @@ for t in x86_64-unknown-none aarch64-unknown-none riscv64gc-unknown-none-elf; do
 done
 # Host manifest tool: verify it builds and emits a declared manifest.
 cargo build --manifest-path easy-manifests/Cargo.toml --target x86_64-unknown-linux-gnu >/dev/null 2>&1
-./target/x86_64-unknown-linux-gnu/debug/easy-manifests "$FIX/services.bin" 2>&1 | sed 's/^/[easy-manifests] /'
+# Auto-discovery: pass ELF binaries built for the current target (if any).
+ELFDIR="$FIX/elfs"; rm -rf "$ELFDIR"; mkdir -p "$ELFDIR"
+for b in console timer nameserver displayd; do
+  if cargo build --release -p "$b" --target x86_64-unknown-none >/dev/null 2>&1; then
+    cp "target/x86_64-unknown-none/release/$b" "$ELFDIR/$b"
+  fi
+done
+./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests "$FIX/services.bin" "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /' 
 echo "SERVERS_TESTS_PASS"

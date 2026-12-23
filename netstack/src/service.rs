@@ -8,3 +8,5 @@ pub const REQUIRES: &[CapDecl] = &[
     CapDecl::Interface(IF_NET_REQ), // virtio-net
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"netstack", PROVIDES, REQUIRES);
+
+easy_svc::embed_service!(SERVICE);

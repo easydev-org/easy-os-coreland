@@ -10,3 +10,5 @@ pub const REQUIRES: &[CapDecl] = &[
 
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"virtio-gpu", PROVIDES, REQUIRES);
+
+easy_svc::embed_service!(SERVICE);

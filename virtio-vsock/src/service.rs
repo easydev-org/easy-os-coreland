@@ -9,3 +9,5 @@ pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnReply,
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"virtio-vsock", PROVIDES, REQUIRES);
+
+easy_svc::embed_service!(SERVICE);

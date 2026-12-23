@@ -13,3 +13,5 @@ pub const REQUIRES: &[CapDecl] = &[
 
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"displayd", PROVIDES, REQUIRES);
+
+easy_svc::embed_service!(SERVICE);

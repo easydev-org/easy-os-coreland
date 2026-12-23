@@ -9,3 +9,5 @@ pub const REQUIRES: &[CapDecl] = &[
 
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"fs-image", PROVIDES, REQUIRES);
+
+easy_svc::embed_service!(SERVICE);
