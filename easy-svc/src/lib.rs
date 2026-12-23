@@ -91,3 +91,47 @@ pub mod loader {
     pub const STACK_SIZE: u64 = 0x20_0000;
     pub const STARTUP_BASE: u64 = IMAGE_BASE + IMAGE_SIZE + STACK_SIZE;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_envelope_roundtrip() {
+        let ok = Reply::ok(1234);
+        assert!(!ok.is_err());
+        assert_eq!(ok.value(), 1234);
+        let err = Reply::err(errno::ENOENT);
+        assert!(err.is_err());
+        assert_eq!(err.errno(), errno::ENOENT);
+    }
+
+    #[test]
+    fn stat_word_roundtrip() {
+        let w = fs::stat_word(1, 4096);
+        assert_eq!(fs::decode_stat(w), (1, 4096));
+        let w = fs::stat_word(0, 77);
+        assert_eq!(fs::decode_stat(w), (0, 77));
+    }
+
+    #[test]
+    fn startup_page_build_and_parse() {
+        // Build into a stack page; parsing reads STARTUP_VA, so only test build
+        // layout and header fields directly.
+        let mut page = [0u8; 4096];
+        let slots = [16u64, 17, 18];
+        assert!(startup::build(&mut page, &[b"svc", b"--x"], &[b"A=1"], &slots));
+        assert_eq!(u64::from_le_bytes(page[0..8].try_into().unwrap()), startup::STARTUP_MAGIC);
+        assert_eq!(u64::from_le_bytes(page[8..16].try_into().unwrap()), 2);
+        assert_eq!(u64::from_le_bytes(page[16..24].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(page[24..32].try_into().unwrap()), 3);
+        // argv[0] entry -> offset into blob, len 3.
+        let off = u32::from_le_bytes(page[32..36].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(page[36..40].try_into().unwrap()) as usize;
+        assert_eq!(&page[off..off + len], b"svc");
+        // cap slots follow 3 * (argv+env) entries of 8 bytes.
+        let cap_off = 32 + 3 * 8;
+        assert_eq!(u64::from_le_bytes(page[cap_off..cap_off + 8].try_into().unwrap()), 16);
+        assert_eq!(u64::from_le_bytes(page[cap_off + 16..cap_off + 24].try_into().unwrap()), 18);
+    }
+}
