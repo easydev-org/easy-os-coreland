@@ -34,6 +34,9 @@ const PAYLOAD_VA: u64 = loader::PAYLOAD_VA;
 /// Embedded manifest frame VA (the kernel maps root-task frames at fixed VAs
 /// only for the bootinfo page; a manifest frame is handed to init as a
 /// startup cap and mapped by the very first bytes of this task).
+/// Radix (slot-count bits) of every child service's root CNode; its CPtr depth
+/// is 12 (no guard) as required by seL4 CNode_* / Untyped_Retype lookups.
+const CHILD_CNODE_DEPTH: u64 = 12;
 const STARTUP_CAP0: u64 = caps::STARTUP_CAP_BASE;
 const STARTUP_CAP1: u64 = caps::STARTUP_CAP_BASE + 1;
 
@@ -117,6 +120,7 @@ struct Svc<'a> {
     sc_period: u64,
     priority: u8,
     restart: u8,
+    image_hash: u64,
 }
 
 /// Parse the manifest header. Returns (service_count, generation, is_v2).
@@ -181,6 +185,7 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
                 sc_period: rd64(va, base + 72),
                 priority: rd32(va, base + 80) as u8,
                 restart: rd32(va, base + 84) as u8,
+                image_hash: rd64(va, base + 88),
             }
         } else {
             Svc {
@@ -192,11 +197,116 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
                 env: &[],
                 env_len: 0,
                 caps: core::slice::from_raw_parts(p.add(cap_off) as *const u64, cap_n),
-                sc_budget: 0, sc_period: 0, priority: 0, restart: 1,
+                sc_budget: 0, sc_period: 0, priority: 0, restart: 1, image_hash: 0,
             }
         }
     };
     (s, provides)
+}
+
+/// Boot disk image carried in the boot payload (manifest header flags/offset).
+fn payload_disk() -> Option<(u32, usize)> {
+    let va = unsafe { MANIFEST_VA } as usize;
+    if va == 0 { return None; }
+    let flags = rd32(va, 24);
+    if flags & manifest::PFLAG_DISK == 0 { return None; }
+    let off = rd32(va, 28);
+    let (_, _, size) = unsafe { e::boot_payload()? };
+    if off == 0 || (off as u64) + 4096 > size { return None; }
+    Some((off, size.saturating_sub(off as u64) as usize))
+}
+
+/// Copy a boot-disk chunk [off, off+len) into `dst` (a Frame mapped in init's
+/// VSpace). Returns bytes copied (word-aligned by the caller).
+unsafe fn copy_disk_into(dst: *mut u8, off: usize, len: usize) -> bool {
+    let (disk_off, _sz) = match payload_disk() { Some(v) => v, None => return false };
+    let va = MANIFEST_VA as usize;
+    let src = (va + disk_off as usize + off) as *const u8;
+    // src was mapped read-only by the kernel frame cap; copy word-wise.
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let w = core::ptr::read_volatile(src.add(i) as *const u64);
+        core::ptr::write_volatile(dst.add(i) as *mut u64, w);
+        i += 8;
+    }
+    while i < len { core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i))); i += 1; }
+    true
+}
+
+const STORE_BUF_VA: u64 = 0x7500_0000_0000;
+/// Per-service BootInfo page VA (read-only in the child VSpace).
+const CHILD_BOOTINFO_VA: u64 = 0x87_0000_0000;
+/// VA in init where the manifest read from the store service is mapped.
+const STORE_MANIFEST_VA: u64 = 0x7500_2000_0000;
+
+/// Map a frame cap into init's VSpace at a scratch VA, run `f` with the VA,
+/// then unmap the copy (the original cap stays for the child).
+unsafe fn with_frame_map(cap: u64, va: u64, write: bool, f: impl FnOnce(u64)) -> bool {
+    let copy = caps::alloc_slot();
+    let rights = if write { e::CAP_READ | e::CAP_WRITE } else { e::CAP_READ };
+    if e::cnode_copy(copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, cap, e::ROOT_DEPTH as u64,
+                     rights, e::SELF_CNODE).is_err() { return false; }
+    let map_rights = if write { e::CAP_READ_WRITE } else { e::CAP_READ };
+    if e::frame_map(copy, e::SELF_VSPACE, va, map_rights, 0).is_err() {
+        let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
+        return false;
+    }
+    f(va);
+    let _ = e::frame_unmap(copy);
+    let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
+    true
+}
+
+/// Copy the boot disk into a freshly allocated Frame of `size_bits` and return
+/// the frame cap slot (granted to the store service as BootDisk).
+unsafe fn make_boot_disk_frame(size_bits: u64) -> Option<u64> {
+    let (_, sz) = payload_disk()?;
+    let frame = alloc_init_frame(size_bits)?;
+    let total = (1usize << size_bits).min(sz.max(4096));
+    let ok = with_frame_map(frame, STORE_BUF_VA, true, |va| {
+        copy_disk_into(va as *mut u8, 0, total);
+    });
+    if !ok { return None; }
+    Some(frame)
+}
+
+/// Copy an ELF64 image's PT_LOAD segments into a frame mapped at
+/// `loader::IMAGE_BASE` (vaddr - IMAGE_BASE). Returns false on a malformed ELF.
+fn load_elf_segments(img: *const u8, len: usize, dst: *mut u8) -> bool {
+    unsafe {
+        if len < 64 || core::slice::from_raw_parts(img, 4) != b"\x7fELF" { return false; }
+        let g16 = |o: usize| u16::from_le_bytes([core::ptr::read_volatile(img.add(o)), core::ptr::read_volatile(img.add(o + 1))]) as usize;
+        let g32 = |o: usize| u32::from_le_bytes([core::ptr::read_volatile(img.add(o)), core::ptr::read_volatile(img.add(o + 1)), core::ptr::read_volatile(img.add(o + 2)), core::ptr::read_volatile(img.add(o + 3))]) as usize;
+        let g64 = |o: usize| -> u64 {
+            let mut b = [0u8; 8];
+            for i in 0..8 { b[i] = core::ptr::read_volatile(img.add(o + i)); }
+            u64::from_le_bytes(b)
+        };
+        let phoff = g64(0x20) as usize;
+        let phentsize = g16(0x36);
+        let phnum = g16(0x38);
+        if phoff == 0 || phentsize < 56 { return false; }
+        let mut loaded = 0usize;
+        for i in 0..phnum {
+            let ph = phoff + i * phentsize;
+            if ph + 56 > len { return false; }
+            if g32(ph) != 1 { continue; } // PT_LOAD
+            let off = g64(ph + 8) as usize;
+            let vaddr = g64(ph + 16);
+            let filesz = g64(ph + 32) as usize;
+            let memsz = g64(ph + 40) as usize;
+            if memsz < filesz || off + filesz > len { return false; }
+            let rel = match vaddr.checked_sub(loader::IMAGE_BASE) {
+                Some(r) if (r as usize) + memsz <= loader::IMAGE_SIZE as usize => r as usize,
+                _ => return false,
+            };
+            if filesz > 0 {
+                core::ptr::copy_nonoverlapping(img.add(off), dst.add(rel), filesz);
+            }
+            loaded += 1;
+        }
+        loaded > 0
+    }
 }
 
 fn fail_at(tag: u8) -> Option<u64> {
@@ -254,15 +364,32 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         let src = (va as *const u8).add(svc.img_off);
         let src_len = svc.img_len;
         // The image is part of the same manifest blob mapped at PAYLOAD_VA.
+        // Load PT_LOAD segments at their virtual addresses (file offsets do not
+        // generally equal vaddr - IMAGE_BASE); zero the frame first.
         let dst = scratch as *mut u8;
-        core::ptr::copy_nonoverlapping(src, dst, src_len);
+        core::ptr::write_bytes(dst, 0, loader::IMAGE_SIZE as usize);
+        if !load_elf_segments(src, src_len, dst as *mut u8) {
+            return fail_at(b'k');
+        }
         // Unmap the scratch copy so the next service can reuse the VA.
         let _ = e::frame_unmap(img_copy);
 
         // TCB + SC.
         let tcb = match caps::create(e::OT_TCB, 0) { Ok(v) => v, Err(_) => return fail_at(b'8') };
+        // seL4 fixed root-CNode slots for every spawned thread:
+        //   1 = InitThreadTCB, 2 = InitThreadCNode, 3 = InitThreadVSpace,
+        //   10 = InitThreadIPCBuffer. Without these a service cannot reference
+        // its own VSpace/CSpace (e.g. Page_Map with SELF_VSPACE).
+        let _ = e::cnode_copy(1, CHILD_CNODE_DEPTH, e::SELF_CNODE, tcb, e::ROOT_DEPTH as u64,
+                              e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+        let _ = e::cnode_copy(2, CHILD_CNODE_DEPTH, e::SELF_CNODE, cnode, e::ROOT_DEPTH as u64,
+                              e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+        let _ = e::cnode_copy(3, CHILD_CNODE_DEPTH, e::SELF_CNODE, vspace, e::ROOT_DEPTH as u64,
+                              e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
         let sc = match caps::create(e::OT_SCHED_CONTEXT, 7) { Ok(v) => v, Err(_) => return fail_at(b'9') };
         let ipb = match caps::create_frame() { Ok(v) => v, Err(_) => return fail_at(b'A') };
+        let _ = e::cnode_copy(10, CHILD_CNODE_DEPTH, e::SELF_CNODE, ipb, e::ROOT_DEPTH as u64,
+                              e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
         let ipb_va = 0x80_3000_0000u64;
         if e::frame_map(ipb, vspace, ipb_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'B'); }
 
@@ -301,8 +428,13 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
             } else if cap & startup::CAP_ALLOC_FRAME != 0 {
                 let bits = cap & 0xff;
                 match alloc_init_frame(bits) { Some(s) => s, None => continue }
+            } else if cap & startup::CAP_BOOT_DISK != 0 {
+                let bits = cap & 0xff;
+                match make_boot_disk_frame(bits) { Some(s) => s, None => alloc_init_frame(bits)? }
             } else { cap };
-            let _ = e::cnode_copy(16 + i as u64, e::ROOT_DEPTH as u64,
+            // The child CNode has radix 12 and no guard: seL4 depth = 12.
+            // The child CNode has radix 12 and no guard: seL4 depth = 12.
+            let _ = e::cnode_copy(16 + i as u64, CHILD_CNODE_DEPTH,
                                   e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
                                   e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
         }
@@ -354,8 +486,28 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
             }
         }
 
-        // Configure TCB: CSpace, VSpace, IPC buffer, scheduling params.
-        if e::tcb_configure(tcb, cnode, 0, vspace, 0, ipb_va, ipb).is_err() { return fail_at(b'F'); }
+        // seL4 child BootInfo page (read-only): at minimum BI_IPC_BUFFER so
+        // the service runtime (easyrt) binds its IPC buffer. The page is
+        // mapped at CHILD_BOOTINFO_VA and its VA is passed in rdi.
+        let bi_frame = match caps::create_frame() { Ok(v) => v, Err(_) => return fail_at(b'J') };
+        let bi_copy = caps::alloc_slot();
+        if e::cnode_copy(bi_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, bi_frame, e::ROOT_DEPTH as u64,
+                         e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'K'); }
+        if e::frame_map(bi_copy, e::SELF_VSPACE, STORE_BUF_VA + 0x1000, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'L'); }
+        {
+            let page = core::slice::from_raw_parts_mut((STORE_BUF_VA + 0x1000) as *mut u8, 4096);
+            for b in page.iter_mut() { *b = 0; }
+            let w4 = ipb_va.to_le_bytes();
+            page[e::BI_IPC_BUFFER * 8..e::BI_IPC_BUFFER * 8 + 8].copy_from_slice(&w4);
+        }
+        let _ = e::frame_unmap(bi_copy);
+        let _ = e::cnode_delete(bi_copy, e::ROOT_DEPTH as u64);
+        if e::frame_map(bi_frame, vspace, CHILD_BOOTINFO_VA, e::CAP_READ, 0).is_err() { return fail_at(b'M'); }
+
+        // Configure TCB: CSpace, VSpace, IPC buffer, scheduling params. The
+        // CSpace data encodes the root CNode guard: guard_size = 64 - radix
+        // (12) = 52, guard = 0, so full 64-bit CPtrs resolve directly to slots.
+        if e::tcb_configure(tcb, cnode, (64 - CHILD_CNODE_DEPTH) as u64, vspace, 0, ipb_va, ipb).is_err() { return fail_at(b'F'); }
         // Declared scheduler resources (0 = init defaults 100/100/prio 100).
         let budget = if svc.sc_budget == 0 { 100 } else { svc.sc_budget };
         let period = if svc.sc_period == 0 { 100 } else { svc.sc_period };
@@ -365,7 +517,10 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         }
         if e::tcb_set_sched_params(tcb, e::SELF_TCB, prio, prio, sc, 0).is_err() { return fail_at(b'G'); }
         let sp_top = loader::STACK_BASE + loader::STACK_SIZE - 16;
-        if e::tcb_write_registers(tcb, false, 3, &[svc.entry, sp_top, 0x202]).is_err() { return fail_at(b'H'); }
+        // Register frame order (x86 ctx_set): 0=FaultIP(entry), 1=RSP, 2=FLAGS,
+        // ... 8=RDI (bootinfo pointer). Write 9 registers so rdi is set.
+        if e::tcb_write_registers(tcb, false, 9,
+            &[svc.entry, sp_top, 0x202, 0, 0, 0, 0, 0, CHILD_BOOTINFO_VA]).is_err() { return fail_at(b'H'); }
         if e::tcb_resume(tcb).is_err() { return fail_at(b'I'); }
         Some(tcb)
     }
@@ -410,6 +565,11 @@ fn main() -> ! {
         e::console_write(if v2 { b" (v2)\n" } else { b" (v1)\n" });
         let mut ifaces: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
         let mut nifaces = 0usize;
+        // A boot disk payload (manifest header PFLAG_DISK) is turned into a
+        // Frame for the `store` service, which owns the three-region disk
+        // (boot A/B generations, content-addressed store, data).
+        let disk_manifest = manifest::payload_flags(&core::slice::from_raw_parts(va as *const u8, 32));
+        let mut store_spawned = false;
         for i in 0..n {
             let (svc, provides) = service(va as usize, i, v2);
             let snap = ifaces;
@@ -420,8 +580,85 @@ fn main() -> ! {
                 e::console_write(b"[init] spawn failed\n");
             } else {
                 e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
+                if svc.name == b"store" { store_spawned = true; }
                 for k in 0..new_n {
                     if nifaces < 32 { ifaces[nifaces] = new_eps[k]; nifaces += 1; }
+                }
+            }
+        }
+        // ---- generation boot: read the active manifest from the store ----
+        if store_spawned && (disk_manifest & manifest::PFLAG_DISK) != 0 {
+            let mut store_ep = 0u64;
+            for k in 0..nifaces { if ifaces[k].kind == easy_svc::proto::IF_STORE { store_ep = ifaces[k].ep_slot; } }
+            if store_ep != 0 {
+                let client = easy_svc::store::client::StoreClient::new(store_ep);
+                // Optional A/B switch: activate the staged (other) slot.
+                if (disk_manifest & manifest::PFLAG_SWITCH) != 0 {
+                    match client.current() {
+                      Err(_) => {}
+                      Ok((cur_gen, cur_slot, _, ok)) => {
+                        let other = cur_slot ^ 1;
+                        if ok {
+                          if let Ok(next_gen) = client.slot_generation(other) {
+                            match client.switch(next_gen, other) {
+                                Ok(()) => {
+                                    e::console_write(b"[init] generation switch: ");
+                                    put_num(cur_gen); e::console_write(b" -> "); put_num(next_gen);
+                                    e::console_write(b" (slot "); put_num(other as u64); e::console_write(b")\n");
+                                }
+                                Err(_) => e::console_write(b"[init] generation switch failed\n"),
+                            }
+                          }
+                        }
+                      }
+                    }
+                }
+                // Read the active generation's manifest into a 2 MiB frame.
+                #[cfg(target_arch = "x86_64")]
+                let disk_bits = 21u64;
+                #[cfg(target_arch = "aarch64")]
+                let disk_bits = 21u64;
+                #[cfg(target_arch = "riscv64")]
+                let disk_bits = 21u64;
+                if let Some(mframe) = alloc_init_frame(disk_bits) {
+                    let mc = caps::alloc_slot();
+                    let ok = e::cnode_copy(mc, e::ROOT_DEPTH as u64, e::SELF_CNODE, mframe, e::ROOT_DEPTH as u64,
+                                           e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
+                        && e::frame_map(mc, e::SELF_VSPACE, STORE_MANIFEST_VA, e::CAP_READ_WRITE, 0).is_ok();
+                    if ok {
+                        let buf = core::slice::from_raw_parts_mut(STORE_MANIFEST_VA as *mut u8, 2 << 20);
+                        match client.read_current(buf) {
+                            Ok((gen, len)) => {
+                                e::console_write(b"[init] active generation "); put_num(gen);
+                                e::console_write(b" manifest "); put_num(len as u64);
+                                e::console_write(b" bytes from store\n");
+                                if let Some((sn, sgen, sv2)) = parse(STORE_MANIFEST_VA as usize) {
+                                    e::console_write(b"[init] store manifest parsed, generation=");
+                                    put_num(sgen); e::console_write(b" services="); put_num(sn as u64);
+                                    e::console_write(if sv2 { b" (v2)\n" } else { b" (v1)\n" });
+                                    for i in 0..sn {
+                                        let (svc, provides) = service(STORE_MANIFEST_VA as usize, i, sv2);
+                                        if svc.name == b"store" { continue; }
+                                        let snap = ifaces;
+                                        let nsnap = nifaces;
+                                        let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
+                                        let mut new_n = 0usize;
+                                        if spawn(STORE_MANIFEST_VA as usize, &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
+                                            e::console_write(b"[init] gen spawn failed\n");
+                                        } else {
+                                            e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
+                                            for k in 0..new_n {
+                                                if nifaces < 32 { ifaces[nifaces] = new_eps[k]; nifaces += 1; }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    e::console_write(b"[init] bad store manifest; keeping boot manifest\n");
+                                }
+                            }
+                            Err(_) => { e::console_write(b"[init] store manifest read failed\n"); }
+                        }
+                    }
                 }
             }
         }

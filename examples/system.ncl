@@ -2,6 +2,7 @@
 # (no JSON intermediate). Each repository's `service.ncl` is imported and
 # parameterized through its `options`; `apply` merges the override over the
 # defaults and derives env/argv/resources.
+let store = import "../store/service.ncl" in
 let console = import "../console/service.ncl" in
 let timer = import "../timer/service.ncl" in
 let virtio-gpu = import "../virtio-gpu/service.ncl" in
@@ -9,6 +10,7 @@ let displayd = import "../displayd/service.ncl" in
 {
   generation = 1,
   services = [
+    store.apply {},
     console.apply {},
     timer.apply {},
     virtio-gpu.apply {},

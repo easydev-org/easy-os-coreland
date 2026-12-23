@@ -83,6 +83,7 @@ name = "init"
 version = "0.1.0"
 dependencies = [
  "easy-svc",
+ "easy-virtio",
  "easyrt",
 ]
 
@@ -105,6 +106,14 @@ dependencies = [
 
 [[package]]
 name = "netstack"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
+name = "store"
 version = "0.1.0"
 dependencies = [
  "easy-svc",

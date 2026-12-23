@@ -14,6 +14,7 @@ protocols (Wayland, IDL codegen, manifests) stay in `easy-os-userland`.
 |---|---|---|
 | `easy-svc` | lib | shared service framework: capability slots/object creation, IPC helpers, `Session`/`Server` loop + reply envelope, startup page, `FsSession` protocol, manifest format |
 | `easy-virtio` | lib | easyos `HalTable` glue for the external **`virtio-core`** crate (`easy-vm-virtio`) — no virtio logic is duplicated here |
+| `store` | server | persistent content-addressed store + boot generation server (`IF_STORE`): three-region disk layout, chunked put/get/list/gc, atomic A/B generation switch/rollback |
 | `init` | root task | parses the service manifest, creates child VSpaces/CNodes/TCBs/SCs, maps images + startup pages, grants caps, supervises |
 | `vfsd` | server | shared VFS daemon: FsSession dispatcher (shared `FsSession` protocol) + writable copy-on-write overlay (whiteouts, merge readdir, rename) over a lower fs server |
 | `fs-image` | server | read-only fs server for CUBEIMG1 image files (symlink resolution, session roots, EROFS writes) |

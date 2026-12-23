@@ -24,6 +24,7 @@ pub mod session;
 pub mod startup;
 pub mod fs;
 pub mod fsd;
+pub mod store;
 
 pub use easyrt as rt;
 pub use session::{Action, Reply, Request, Server};
@@ -73,6 +74,8 @@ pub mod proto {
     /// Boot interface kinds placed by init in the root task's startup page.
     pub const IF_INIT_CTL: u16 = 12;
     pub const IF_ZONE_ADMIN: u16 = 13;
+    /// Persistent content-addressed store + boot generation manager.
+    pub const IF_STORE: u16 = 15;
 }
 
 /// Service manifest (archive of ELF images + launch descriptors) consumed by
@@ -89,7 +92,7 @@ pub mod manifest {
     pub const MAGIC_V1: u64 = u64::from_le_bytes(*b"EASYSVM1");
     pub const FLAG_PERSIST: u32 = 1 << 0;
     // Re-export the declarative service-declaration cap flags (single source).
-    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_ALLOC_FRAME};
+    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_ALLOC_FRAME, CAP_BOOT_DISK};
     pub const HEADER_WORDS: usize = 2;
     /// Version-2 record: 104 bytes. Layout (little-endian):
     ///   u32 name_off, u32 name_len, u32 flags, u32 argc,
@@ -100,6 +103,26 @@ pub mod manifest {
     ///   u64 image_hash
     pub const RECORD_BYTES: usize = 104;
     pub const RECORD_BYTES_V1: usize = 48;
+    // Header word 3 (bytes 24..32): u32 payload flags, u32 boot-disk offset.
+    /// Payload carries a boot disk image for the `store` service.
+    pub const PFLAG_DISK: u32 = 1 << 0;
+    /// On boot, activate the staged next generation (A/B switch demo).
+    pub const PFLAG_SWITCH: u32 = 1 << 1;
+
+    /// Set the payload flags / embedded boot-disk offset in a v2 manifest.
+    pub fn set_payload_disk(out: &mut [u8], flags: u32, disk_off: u32) {
+        if out.len() < HEADER_BYTES { return; }
+        out[24..28].copy_from_slice(&flags.to_le_bytes());
+        out[28..32].copy_from_slice(&disk_off.to_le_bytes());
+    }
+    pub fn payload_flags(out: &[u8]) -> u32 {
+        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM2" { return 0; }
+        u32::from_le_bytes([out[24], out[25], out[26], out[27]])
+    }
+    pub fn payload_disk_off(out: &[u8]) -> u32 {
+        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM2" { return 0; }
+        u32::from_le_bytes([out[28], out[29], out[30], out[31]])
+    }
 
     /// Per-service build input for `build_v2`.
     #[derive(Clone, Copy)]
@@ -436,3 +459,6 @@ mod tests {
         assert_eq!(u64::from_le_bytes(page[cap_off + 16..cap_off + 24].try_into().unwrap()), 18);
     }
 }
+
+#[cfg(test)]
+mod store_tests;

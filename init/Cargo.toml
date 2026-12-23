@@ -10,3 +10,4 @@ path = "src/main.rs"
 [dependencies]
 easyrt = { workspace = true }
 easy-svc = { path = "../easy-svc" }
+easy-virtio = { path = "../easy-virtio" }

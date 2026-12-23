@@ -22,6 +22,10 @@ pub const CAP_OWN_REPLY: u64 = 1 << 59;
 pub const CAP_IF_KIND: u64 = 1 << 61;
 pub const CAP_DEV_UNTYPED: u64 = 1 << 63;
 pub const CAP_ALLOC_FRAME: u64 = 1 << 62;
+/// A RAM Frame allocated by init and pre-populated with the boot disk image
+/// carried in the boot payload (initial contents of the persistent store's
+/// device region). Low byte = size bits.
+pub const CAP_BOOT_DISK: u64 = 1 << 58;
 
 /// A capability requirement declared by a server.
 #[derive(Clone, Copy)]
@@ -37,6 +41,9 @@ pub enum CapDecl {
     /// A Frame of `1 << size_bits` bytes allocated by init (2 MiB DMA arena,
     /// framebuffer arena, ...).
     AllocFrame(u8),
+    /// A Frame of `1 << size_bits` bytes allocated by init and filled with
+    /// the boot disk image from the payload (`--disk`), when one is present.
+    BootDisk(u8),
 }
 
 impl CapDecl {
@@ -47,6 +54,7 @@ impl CapDecl {
             CapDecl::Interface(k) => CAP_IF_KIND | k as u64,
             CapDecl::DeviceUntyped(n) => CAP_DEV_UNTYPED | n as u64,
             CapDecl::AllocFrame(bits) => CAP_ALLOC_FRAME | bits as u64,
+            CapDecl::BootDisk(bits) => CAP_BOOT_DISK | bits as u64,
         }
     }
     pub const fn decode(w: u64) -> CapDecl {
@@ -55,6 +63,7 @@ impl CapDecl {
         else if w & CAP_IF_KIND != 0 { CapDecl::Interface((w & 0xffff) as u16) }
         else if w & CAP_DEV_UNTYPED != 0 { CapDecl::DeviceUntyped((w & 0xffff_ffff) as u32) }
         else if w & CAP_ALLOC_FRAME != 0 { CapDecl::AllocFrame((w & 0xff) as u8) }
+        else if w & CAP_BOOT_DISK != 0 { CapDecl::BootDisk((w & 0xff) as u8) }
         else { CapDecl::Interface((w & 0xffff) as u16) }
     }
 }

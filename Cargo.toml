@@ -26,6 +26,7 @@ members = [
     "timer",
     "nameserver",
     "displayd",
+    "store",
 ]
 
 [profile.release]

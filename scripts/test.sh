@@ -29,7 +29,7 @@ if command -v mksquashfs >/dev/null 2>&1; then
   fi
 fi
 cargo test -p easy-svc -p console -p timer -p nameserver -p fs-image \
-  -p fs-minix -p fs-sqfs -p vfsd -p displayd --lib --target x86_64-unknown-linux-gnu
+  -p fs-minix -p fs-sqfs -p vfsd -p displayd -p store --lib --target x86_64-unknown-linux-gnu
 for t in x86_64-unknown-none aarch64-unknown-none riscv64gc-unknown-none-elf; do
   cargo build --workspace --target "$t" >/dev/null
   echo "build ok: $t"
@@ -38,7 +38,7 @@ done
 cargo build --manifest-path easy-manifests/Cargo.toml --target x86_64-unknown-linux-gnu >/dev/null 2>&1
 # Auto-discovery: pass ELF binaries built for the current target (if any).
 ELFDIR="$FIX/elfs"; rm -rf "$ELFDIR"; mkdir -p "$ELFDIR"
-for b in console timer nameserver displayd virtio-gpu; do
+for b in store console timer nameserver displayd virtio-gpu; do
   if cargo build --release -p "$b" --target x86_64-unknown-none >/dev/null 2>&1; then
     cp "target/x86_64-unknown-none/release/$b" "$ELFDIR/$b"
   fi
@@ -52,4 +52,14 @@ done
   --nickel examples/system.ncl "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
 strings "$FIX/nickel-sys.bin" > "$FIX/nickel-sys.strings"
 grep -q 'DISPLAY_GEO=128:96:32' "$FIX/nickel-sys.strings"
+# Persistent store disk: three-region disk image with generation 1 active and
+# generation 2 staged in the inactive A/B slot, embedded in the boot payload.
+if [ -x "$ELFDIR/store" ]; then
+  ./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests \
+    "$FIX/gen1.bin" --nickel examples/system.ncl \
+    --disk "$FIX/disk.img" --payload "$FIX/payload.bin" --switch \
+    --next-nickel examples/system-gen2.ncl "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
+  test -s "$FIX/disk.img"
+  test -s "$FIX/payload.bin"
+fi
 echo "SERVERS_TESTS_PASS"

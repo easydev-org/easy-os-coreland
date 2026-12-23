@@ -103,6 +103,8 @@ fn require_word(d: &RequireDecl) -> Result<u64, String> {
         "device_untyped" => Ok(CAP_DEV_UNTYPED | d.index.unwrap_or(0) as u64),
         "alloc_frame" => d.bits.map(|b| CAP_ALLOC_FRAME | b as u64)
             .ok_or_else(|| "require 'alloc_frame' needs bits".to_string()),
+        "boot_disk" => d.bits.map(|b| CAP_BOOT_DISK | b as u64)
+            .ok_or_else(|| "require 'boot_disk' needs bits".to_string()),
         "raw" => d.word.ok_or_else(|| "require 'raw' needs word".to_string()),
         other => Err(format!("unknown require kind '{}'", other)),
     }
@@ -273,6 +275,13 @@ fn nul_join(items: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+struct OwnedSpec {
+    name: Vec<u8>, version: Vec<u8>, deps: Vec<u8>, argv: Vec<u8>, env: Vec<u8>,
+    flags: u32, entry: u64, caps: Vec<u64>, provides: u32,
+    sc_budget: u64, sc_period: u64, priority: u8, restart: u8,
+    hash: u64, image: Vec<u8>,
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
@@ -281,6 +290,11 @@ fn main() {
     }
     let out_path = args[0].clone();
     let mut nickel_path: Option<String> = None;
+    let mut next_nickel: Option<String> = None;
+    let mut disk_path: Option<String> = None;
+    let mut payload_path: Option<String> = None;
+    let mut want_switch = false;
+    let mut disk_blocks: u32 = 3072;
     let mut extra_ncl: Vec<String> = Vec::new();
     let mut check_only = false;
     let mut rest: Vec<String> = Vec::new();
@@ -289,6 +303,20 @@ fn main() {
         if args[i] == "--nickel" && i + 1 < args.len() {
             nickel_path = Some(args[i + 1].clone());
             i += 2;
+        } else if args[i] == "--next-nickel" && i + 1 < args.len() {
+            next_nickel = Some(args[i + 1].clone());
+            i += 2;
+        } else if args[i] == "--disk" && i + 1 < args.len() {
+            disk_path = Some(args[i + 1].clone());
+            i += 2;
+        } else if args[i] == "--disk-blocks" && i + 1 < args.len() {
+            disk_blocks = args[i + 1].parse().unwrap_or(3072);
+            i += 2;
+        } else if args[i] == "--payload" && i + 1 < args.len() {
+            payload_path = Some(args[i + 1].clone());
+            i += 2;
+        } else if args[i] == "--switch" {
+            want_switch = true; i += 1;
         } else if args[i] == "--service" && i + 1 < args.len() {
             extra_ncl.push(args[i + 1].clone());
             i += 2;
@@ -368,12 +396,6 @@ fn main() {
     }
     // 3) Merge Nickel overrides into discovered servers; drop disabled;
     //    services present only in the config are appended (no ELF).
-    struct OwnedSpec {
-        name: Vec<u8>, version: Vec<u8>, deps: Vec<u8>, argv: Vec<u8>, env: Vec<u8>,
-        flags: u32, entry: u64, caps: Vec<u64>, provides: u32,
-        sc_budget: u64, sc_period: u64, priority: u8, restart: u8,
-        hash: u64, image: Vec<u8>,
-    }
     let mut owned: Vec<OwnedSpec> = Vec::new();
     let use_cfg = !cfg.services.is_empty();
     if use_cfg {
@@ -575,5 +597,162 @@ fn main() {
             specs[i].image_hash, specs[i].provides, specs[i].caps.len(),
             owned[i].deps.split(|&c| c == 0).filter(|x| !x.is_empty())
                 .map(|x| String::from_utf8_lossy(x).to_string()).collect::<Vec<_>>().join(","));
+    }
+    // 5) Optional: emit a bootable three-region disk image (`--disk OUT.img`):
+    //    boot region with the active manifest in its A/B slot + `current`
+    //    pointer, content store holding every ELF keyed by image_hash, and a
+    //    writable data region. With `--next-nickel CFG2.ncl`, the next
+    //    generation's manifest is staged into the inactive slot (not current).
+    if disk_path.is_none() {
+        if let Some(pp) = &payload_path {
+            let mut payload = buf[..end].to_vec();
+            let flags = if want_switch { easy_svc::manifest::PFLAG_SWITCH } else { 0 };
+            easy_svc::manifest::set_payload_disk(&mut payload, flags, 0);
+            std::fs::write(pp, &payload).unwrap();
+        }
+    }
+    if let Some(dp) = &disk_path {
+        let total_blocks = disk_blocks.max(512 + 512 + 64);
+        let layout = easy_svc::store::Layout::compute(total_blocks, 512, 512)
+            .expect("disk layout (need >= 1088 blocks)");
+        let mut disk = vec![0u8; total_blocks as usize * easy_svc::store::BLOCK];
+        {
+            let mut dev = MemDisk { data: &mut disk };
+            layout.write(&mut dev);
+            let cs = easy_svc::store::ContentStore::new(&layout);
+            cs.format(&mut dev);
+            // Store every ELF in the content-addressed region.
+            for o in &owned {
+                if o.image.is_empty() { continue; }
+                if let Err(e) = cs.put(&mut dev, o.hash, &o.image) {
+                    eprintln!("easy-manifests: store put failed for {}: errno {}", String::from_utf8_lossy(&o.name), e);
+                    std::process::exit(1);
+                }
+            }
+            let boot = easy_svc::store::Boot::new(&layout);
+            // Active generation goes in slot 1 (slot 0 is free for the next).
+            if !boot.stage(&mut dev, 1, cfg.generation, &buf[..end]) {
+                eprintln!("easy-manifests: boot slot stage failed (manifest too large for a slot?)");
+                std::process::exit(1);
+            }
+            if !boot.commit(&mut dev, cfg.generation, 1) {
+                eprintln!("easy-manifests: boot current commit failed");
+                std::process::exit(1);
+            }
+            if let Some(np) = &next_nickel {
+                let ncfg: SystemCfg = match nickel_lang_core::deserialize::from_path(np) {
+                    Ok(c) => c,
+                    Err(e) => { eprintln!("easy-manifests: next nickel config error: {:?}", e); std::process::exit(1); }
+                };
+                // Build the next generation manifest from the discovered ELFs
+                // and the next config, reusing `owned` when the service list
+                // matches by name, otherwise re-evaluating.
+                let nbuf = build_generation(&ncfg, &owned);
+                if !boot.stage(&mut dev, 0, ncfg.generation, &nbuf) {
+                    eprintln!("easy-manifests: next generation stage failed");
+                    std::process::exit(1);
+                }
+                eprintln!("easy-manifests: staged next generation {} in slot 0 ({} bytes)",
+                    ncfg.generation, nbuf.len());
+            }
+        }
+        std::fs::write(dp, &disk).unwrap();
+        eprintln!("easy-manifests: disk image {} ({} blocks, boot/store/data = {}/{}/{})",
+            dp, layout.total_blocks, layout.boot_blocks, layout.store_blocks, layout.data_blocks);
+        if let Some(pp) = &payload_path {
+            // Combined boot payload: manifest bytes, then 8-byte aligned disk.
+            let mut flags = easy_svc::manifest::PFLAG_DISK;
+            if want_switch { flags |= easy_svc::manifest::PFLAG_SWITCH; }
+            let disk_off = ((end + 7) & !7) as u32;
+            let mut payload = vec![0u8; disk_off as usize + disk.len()];
+            payload[..end].copy_from_slice(&buf[..end]);
+            payload[disk_off as usize..].copy_from_slice(&disk);
+            easy_svc::manifest::set_payload_disk(&mut payload[..end], flags, disk_off);
+            std::fs::write(pp, &payload).unwrap();
+            eprintln!("easy-manifests: payload {} ({} bytes: manifest {} + disk @0x{:x} flags=0x{:x})",
+                pp, payload.len(), end, disk_off, flags);
+        }
+    }
+}
+
+fn build_generation(cfg: &SystemCfg, owned: &[OwnedSpec]) -> Vec<u8> {
+    struct GenSpec {
+        name: Vec<u8>, version: Vec<u8>, deps: Vec<u8>, argv: Vec<u8>, env: Vec<u8>,
+        flags: u32, entry: u64, caps: Vec<u64>, provides: u32,
+        sc_budget: u64, sc_period: u64, priority: u8, restart: u8,
+        hash: u64, image: Vec<u8>,
+    }
+    let mut specs: Vec<GenSpec> = Vec::new();
+    for ov in &cfg.services {
+        if ov.enabled == Some(false) { continue; }
+        let base = match owned.iter().find(|o| o.name == ov.name.as_bytes()) {
+            Some(o) => o,
+            None => continue,
+        };
+        let version = ov.version.clone().map(|v| v.into_bytes()).unwrap_or_else(|| base.version.clone());
+        let deps = match &ov.deps {
+            Some(d) => nul_join(&d.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()),
+            None => base.deps.clone(),
+        };
+        let argv = match &ov.argv {
+            Some(a) => nul_join(&a.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()),
+            None => base.argv.clone(),
+        };
+        let env = match &ov.env {
+            Some(e) => nul_join(&e.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()),
+            None => base.env.clone(),
+        };
+        let (provides, caps) = match (ov.provides.as_deref(), ov.requires.as_deref()) {
+            (Some(p), Some(r)) => {
+                let mask = provides_mask_of(p);
+                let words = match requires_words(r) { Ok(w) => w, Err(e) => { eprintln!("easy-manifests: next: {}: {}", ov.name, e); std::process::exit(1); } };
+                (mask, words)
+            }
+            (Some(p), None) => (provides_mask_of(p), base.caps.clone()),
+            (None, Some(r)) => (base.provides, match requires_words(r) { Ok(w) => w, Err(e) => { eprintln!("easy-manifests: next: {}: {}", ov.name, e); std::process::exit(1); } }),
+            (None, None) => (base.provides, base.caps.clone()),
+        };
+        let flags = base.flags | flags_from(ov);
+        let sc_budget = ov.sc_budget.unwrap_or(base.sc_budget);
+        let sc_period = ov.sc_period.unwrap_or(base.sc_period);
+        let priority = ov.priority.unwrap_or(base.priority);
+        let restart = ov.restart.as_deref().map(restart_code).unwrap_or(base.restart);
+        specs.push(GenSpec {
+            name: base.name.clone(), version, deps, argv, env, flags,
+            entry: base.entry, caps, provides, sc_budget, sc_period,
+            priority, restart, hash: base.hash, image: base.image.clone(),
+        });
+    }
+    let wire: Vec<easy_svc::manifest::ServiceSpec> = specs.iter().map(|g| easy_svc::manifest::ServiceSpec {
+        name: &g.name, version: &g.version, deps: &g.deps, flags: g.flags, entry: g.entry,
+        argv: &g.argv, env: &g.env, caps: &g.caps, provides: g.provides,
+        sc_budget: g.sc_budget, sc_period: g.sc_period, priority: g.priority,
+        restart: g.restart, image_hash: g.hash,
+    }).collect();
+    let mut buf = vec![0u8; 4 << 20];
+    let mut end = easy_svc::manifest::build_v2(&mut buf, &wire, cfg.generation).expect("next manifest build");
+    for i in 0..specs.len() {
+        if specs[i].image.is_empty() { continue; }
+        end = easy_svc::manifest::place_image(&mut buf, end, i, &specs[i].image).expect("next place_image");
+    }
+    buf.truncate(end);
+    buf
+}
+
+/// In-memory block device over a byte slice (for `--disk` emission).
+struct MemDisk<'a> { data: &'a mut [u8] }
+impl<'a> easy_svc::store::BlockDev for MemDisk<'a> {
+    fn blocks(&self) -> usize { self.data.len() / easy_svc::store::BLOCK }
+    fn read(&mut self, blk: usize, out: &mut [u8; easy_svc::store::BLOCK]) -> bool {
+        let o = blk * easy_svc::store::BLOCK;
+        if o + easy_svc::store::BLOCK > self.data.len() { return false; }
+        out.copy_from_slice(&self.data[o..o + easy_svc::store::BLOCK]);
+        true
+    }
+    fn write(&mut self, blk: usize, data: &[u8; easy_svc::store::BLOCK]) -> bool {
+        let o = blk * easy_svc::store::BLOCK;
+        if o + easy_svc::store::BLOCK > self.data.len() { return false; }
+        self.data[o..o + easy_svc::store::BLOCK].copy_from_slice(data);
+        true
     }
 }
