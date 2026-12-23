@@ -228,8 +228,7 @@ fn spawn(va: usize, svc: &Svc) -> Option<u64> {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn _start(_bootinfo: u64) -> ! {
+fn main() -> ! {
     unsafe {
         // Manifest: the kernel grants the boot payload (manifest/archive) as
         // one Frame cap per page via BootInfo (BI_BOOT_PAYLOAD_SLOT/PAGES/SIZE).
@@ -259,6 +258,9 @@ pub extern "C" fn _start(_bootinfo: u64) -> ! {
         }
         MANIFEST_VA = va;
         let n = match parse(va as usize) { Some(n) => n, None => { e::console_write(b"[init] bad manifest\n"); e::exit(1); } };
+        e::console_write(b"[init] manifest parsed, services=");
+        e::debug_put_char(b'0' + (n % 10) as u8);
+        e::console_write(b"\n");
         for i in 0..n {
             let svc = service(va as usize, i);
             if spawn(va as usize, &svc).is_none() {
@@ -271,6 +273,8 @@ pub extern "C" fn _start(_bootinfo: u64) -> ! {
     }
 }
 
+
+e::easy_entry!(main);
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
