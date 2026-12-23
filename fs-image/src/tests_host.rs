@@ -1,0 +1,207 @@
+//! Host unit tests for the CUBEIMG1 parser/backend + the shared FsSession
+//! dispatcher (no easyrt dependency; compiled as a normal std test).
+#![cfg(test)]
+
+use super::*;
+use std::vec::Vec;
+use std::vec;
+use std::string::String;
+use easy_svc::fs::{self, Lower, KIND_DIR, KIND_FILE, KIND_SYMLINK, SESS_HDR};
+use easy_svc::fsd::FsSession;
+use easy_svc::session::Request;
+use easy_svc::ipc;
+
+/// Build a CUBEIMG1 image in `out` matching tools/cubepack.py:
+/// entries are (path, kind, data), paths absolute, root "/" included.
+fn pack(entries: &[(&str, u8, &[u8])], out: &mut [u8]) -> usize {
+    let n = entries.len();
+    let table_off = 32usize;
+    let path_off = (table_off + n * 24 + 7) & !7;
+    let mut paths = Vec::new();
+    let mut poffs = Vec::new();
+    for (p, _, _) in entries {
+        poffs.push(((path_off + paths.len()) as u32, p.len() as u32));
+        paths.extend_from_slice(p.as_bytes());
+    }
+    let data_off = (path_off + paths.len() + 7) & !7;
+    let mut doffs = Vec::new();
+    let mut blob: Vec<u8> = Vec::new();
+    for (_, _, d) in entries {
+        doffs.push((data_off + blob.len()) as u32);
+        blob.extend_from_slice(d);
+    }
+    let total = data_off + blob.len();
+    assert!(total <= out.len());
+    out[0..8].copy_from_slice(b"CUBEIMG1");
+    out[8..12].copy_from_slice(&(n as u32).to_le_bytes());
+    out[12..16].copy_from_slice(&(table_off as u32).to_le_bytes());
+    out[16..20].copy_from_slice(&(data_off as u32).to_le_bytes());
+    for (i, (p, k, d)) in entries.iter().enumerate() {
+        let o = table_off + i * 24;
+        let _ = p;
+        out[o..o + 4].copy_from_slice(&poffs[i].0.to_le_bytes());
+        out[o + 4..o + 8].copy_from_slice(&poffs[i].1.to_le_bytes());
+        out[o + 8] = *k;
+        out[o + 12..o + 16].copy_from_slice(&0o100644u32.to_le_bytes());
+        out[o + 16..o + 20].copy_from_slice(&(d.len() as u32).to_le_bytes());
+        out[o + 20..o + 24].copy_from_slice(&doffs[i].to_le_bytes());
+    }
+    out[path_off..path_off + paths.len()].copy_from_slice(&paths);
+    for (i, (_, _, d)) in entries.iter().enumerate() {
+        let off = doffs[i] as usize;
+        out[off..off + d.len()].copy_from_slice(d);
+    }
+    total
+}
+
+fn test_image() -> Vec<u8> {
+    let mut img = vec![0u8; 8192];
+    let n = pack(&[
+        ("/", KIND_DIR, b""),
+        ("/etc", KIND_DIR, b""),
+        ("/etc/hosts", KIND_FILE, b"127.0.0.1 localhost\n"),
+        ("/etc/link", KIND_SYMLINK, b"hosts"),
+        ("/bin", KIND_DIR, b""),
+        ("/bin/sh", KIND_FILE, b"\x7fELFsh"),
+    ], &mut img);
+    img.truncate(n);
+    img
+}
+
+fn frame_for(path: &str, data_len: usize) -> Vec<u8> {
+    let mut f = vec![0u8; SESS_HDR + data_len.max(64)];
+    f[..path.len()].copy_from_slice(path.as_bytes());
+    f
+}
+
+fn req(op: u32, arg: u32, word0: u64) -> Request {
+    let mut w = [0u64; ipc::MSG_WORDS];
+    w[0] = word0;
+    Request { op, arg, words: w, nwords: 1, caps: [0; 3], ncaps: 0, badge: 1 }
+}
+
+#[test]
+fn parses_and_rejects_garbage() {
+    let img = test_image();
+    assert_eq!(ImageFs::new(&img).unwrap().entry_count(), 6);
+    assert!(ImageFs::new(b"not an image").is_none());
+    let mut bad = img.clone();
+    bad[0] = b'X';
+    assert!(ImageFs::new(&bad).is_none());
+    // truncated image: entry table out of bounds
+    assert!(ImageFs::new(&img[..40]).is_none());
+}
+
+#[test]
+fn stat_size_read_file() {
+    let img = test_image();
+    let mut fs = ImageFs::new(&img).unwrap();
+    assert_eq!(fs.stat(b"/etc/hosts").unwrap(), (KIND_FILE, 20));
+    assert_eq!(fs.stat(b"/etc").unwrap(), (KIND_DIR, 0));
+    assert_eq!(fs.stat(b"/etc/link").unwrap(), (KIND_FILE, 20)); // symlink follows
+    assert_eq!(fs.stat(b"/nope").unwrap_err(), easy_svc::errno::ENOENT);
+    let mut buf = [0u8; 64];
+    assert_eq!(fs.read_at(b"/etc/hosts", 0, &mut buf).unwrap(), 20);
+    assert_eq!(&buf[..20], b"127.0.0.1 localhost\n");
+    // offset read
+    let mut b2 = [0u8; 9];
+    assert_eq!(fs.read_at(b"/etc/hosts", 10, &mut b2).unwrap(), 9);
+    assert_eq!(&b2[..9], b"localhost");
+    // read past EOF
+    assert_eq!(fs.read_at(b"/etc/hosts", 100, &mut buf).unwrap(), 0);
+    // directory read is EISDIR
+    assert_eq!(fs.read_at(b"/etc", 0, &mut buf).unwrap_err(), easy_svc::errno::EISDIR);
+}
+
+#[test]
+fn readlink_and_relative_symlink_resolution() {
+    let img = test_image();
+    let mut fs = ImageFs::new(&img).unwrap();
+    let mut buf = [0u8; 32];
+    let n = fs.readlink(b"/etc/link", &mut buf).unwrap();
+    assert_eq!(&buf[..n], b"hosts");
+    // relative symlink resolves under /etc
+    let mut b = [0u8; 9];
+    assert_eq!(fs.read_at(b"/etc/link", 0, &mut b).unwrap(), 9);
+    assert_eq!(&b[..9], b"127.0.0.1");
+    // non-symlink readlink -> EINVAL
+    assert_eq!(fs.readlink(b"/etc/hosts", &mut buf).unwrap_err(), easy_svc::errno::EINVAL);
+}
+
+#[test]
+fn readdir_entries() {
+    let img = test_image();
+    let mut fs = ImageFs::new(&img).unwrap();
+    let mut buf = [0u8; 256];
+    let n = fs.readdir(b"/etc", &mut buf).unwrap();
+    let mut got = Vec::new();
+    let mut o = 0;
+    while o < n {
+        let k = buf[o];
+        let l = buf[o + 1] as usize;
+        got.push((k, String::from_utf8(buf[o + 2..o + 2 + l].to_vec()).unwrap()));
+        o += 2 + l;
+    }
+    assert!(got.contains(&(KIND_FILE, "hosts".into())));
+    assert!(got.contains(&(KIND_SYMLINK, "link".into())));
+    let n = fs.readdir(b"/", &mut buf).unwrap();
+    let mut names = Vec::new();
+    let mut o = 0;
+    while o < n {
+        let l = buf[o + 1] as usize;
+        names.push(String::from_utf8(buf[o + 2..o + 2 + l].to_vec()).unwrap());
+        o += 2 + l;
+    }
+    names.sort();
+    assert_eq!(names, vec!["bin", "etc"]);
+    assert_eq!(fs.readdir(b"/etc/hosts", &mut buf).unwrap_err(), easy_svc::errno::ENOTDIR);
+}
+
+#[test]
+fn fs_session_protocol_ops() {
+    let img = test_image();
+    let mut fs = ImageFs::new(&img).unwrap();
+    let mut sess = FsSession::new();
+    // STAT
+    let mut f = frame_for("/etc/hosts", 64);
+    let r = unsafe { sess.handle(&mut fs, &req(fs::OP_STAT, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert!(!r.is_err());
+    assert_eq!(fs::decode_stat(r.value()), (KIND_FILE, 20));
+    // SIZE
+    let r = unsafe { sess.handle(&mut fs, &req(fs::OP_SIZE, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 20);
+    // READ_AT offset 10 len 8
+    let mut rq = req(fs::OP_READ_AT, 10, 10);
+    rq.words[0] = 10; rq.nwords = 1;
+    let r = unsafe { sess.handle(&mut fs, &rq, f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 10);
+    assert_eq!(&f[SESS_HDR..SESS_HDR + 10], b"localhost\n");
+    // READDIR
+    let mut f = frame_for("/etc", 256);
+    let r = unsafe { sess.handle(&mut fs, &req(fs::OP_READDIR, 256, 0), f.as_mut_ptr(), f.len()) };
+    assert!(r.value() > 0);
+    // READLINK
+    let mut f = frame_for("/etc/link", 64);
+    let r = unsafe { sess.handle(&mut fs, &req(fs::OP_READLINK, 64, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(&f[SESS_HDR..SESS_HDR + r.value() as usize], b"hosts");
+    // SET_ROOT to /etc, then "/hosts" resolves; "/etc/hosts" is relative too
+    let mut f = frame_for("/etc", 64);
+    let r = unsafe { sess.handle(&mut fs, &req(fs::OP_SET_ROOT, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 1);
+    let mut f = frame_for("/hosts", 64);
+    let r = unsafe { sess.handle(&mut fs, &req(fs::OP_SIZE, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 20);
+    // .. is clamped at the session root: "/../hosts" stays /etc/hosts
+    let mut f = frame_for("/../hosts", 64);
+    let r = unsafe { sess.handle(&mut fs, &req(fs::OP_SIZE, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 20);
+    let mut f = frame_for("/../etc/hosts", 64);
+    let r = unsafe { sess.handle(&mut fs, &req(fs::OP_SIZE, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.errno(), easy_svc::errno::ENOENT);
+    // writes are EROFS
+    let mut f = frame_for("/etc/hosts", 64);
+    let r = unsafe { sess.handle(&mut fs, &req(fs::OP_WRITE, 4, 0), f.as_mut_ptr(), f.len()) };
+    assert!(r.is_err());
+    assert_eq!(r.errno(), easy_svc::errno::EROFS);
+}
+

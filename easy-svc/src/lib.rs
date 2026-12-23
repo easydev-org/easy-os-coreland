@@ -20,6 +20,7 @@ pub mod ipc;
 pub mod session;
 pub mod startup;
 pub mod fs;
+pub mod fsd;
 
 pub use easyrt as rt;
 pub use session::{Action, Reply, Request, Server};
@@ -37,6 +38,12 @@ pub mod errno {
     pub const ENOSPC: u32 = 28;
     pub const EROFS: u32 = 30;
     pub const ENOSYS: u32 = 38;
+    pub const ENAMETOOLONG: u32 = 36;
+    pub const ELOOP: u32 = 40;
+    pub const EEXIST: u32 = 17;
+    pub const ENOTEMPTY: u32 = 39;
+    pub const EXDEV: u32 = 18;
+    pub const EFBIG: u32 = 27;
 }
 
 /// Well-known constants and reply envelope shared by all servers and clients.

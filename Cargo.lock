@@ -104,6 +104,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "virtio-balloon"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easy-virtio",
+ "easyrt",
+ "virtio-core",
+]
+
+[[package]]
 name = "virtio-blk"
 version = "0.1.0"
 dependencies = [
@@ -149,7 +159,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "virtio-p9"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easy-virtio",
+ "easyrt",
+ "virtio-core",
+]
+
+[[package]]
 name = "virtio-rng"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easy-virtio",
+ "easyrt",
+ "virtio-core",
+]
+
+[[package]]
+name = "virtio-scsi"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easy-virtio",
+ "easyrt",
+ "virtio-core",
+]
+
+[[package]]
+name = "virtio-serial"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easy-virtio",
+ "easyrt",
+ "virtio-core",
+]
+
+[[package]]
+name = "virtio-snd"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easy-virtio",
+ "easyrt",
+ "virtio-core",
+]
+
+[[package]]
+name = "virtio-vsock"
 version = "0.1.0"
 dependencies = [
  "easy-svc",

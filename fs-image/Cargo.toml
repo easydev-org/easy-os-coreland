@@ -3,9 +3,13 @@ name = "fs-image"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "fs-image"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 easyrt = { workspace = true }
