@@ -110,6 +110,7 @@ pub mod manifest {
         pub flags: u32,
         pub entry: u64,
         pub argv: &'a [u8],
+        pub env: &'a [u8],
         pub caps: &'a [u64],
         pub provides: u32,
         pub sc_budget: u64,
@@ -129,6 +130,7 @@ pub mod manifest {
         pub ver_off: u32, pub ver_len: u32, pub deps_off: u32, pub deps_len: u32,
         pub sc_budget: u64, pub sc_period: u64, pub priority: u8, pub restart: u8,
         pub image_hash: u64,
+        pub env_off: u32, pub env_len: u32,
     }
 
     /// Encode the manifest header: magic, service count, and a top-level
@@ -165,6 +167,10 @@ pub mod manifest {
             if pos + s.argv.len() > out.len() { return None; }
             out[pos..pos + s.argv.len()].copy_from_slice(s.argv);
             pos += s.argv.len();
+            let env_off = pos as u32;
+            if pos + s.env.len() > out.len() { return None; }
+            out[pos..pos + s.env.len()].copy_from_slice(s.env);
+            pos += s.env.len();
             let cap_off = (pos + 7) & !7;
             if cap_off + s.caps.len() * 8 > out.len() { return None; }
             for b2 in &mut out[pos..cap_off] { *b2 = 0; }
@@ -188,7 +194,7 @@ pub mod manifest {
             out[b + 72..b + 80].copy_from_slice(&s.sc_period.to_le_bytes());
             put32(out, b + 80, s.priority as u32); put32(out, b + 84, s.restart as u32);
             out[b + 88..b + 96].copy_from_slice(&s.image_hash.to_le_bytes());
-            // remaining 8 bytes reserved
+            put32(out, b + 96, env_off); put32(out, b + 100, s.env.len() as u32);
         }
         Some(pos)
     }
@@ -226,6 +232,7 @@ pub mod manifest {
             sc_budget: g64(b + 64), sc_period: g64(b + 72),
             priority: g32(b + 80) as u8, restart: g32(b + 84) as u8,
             image_hash: g64(b + 88),
+            env_off: g32(b + 96), env_len: g32(b + 100),
         })
     }
 
@@ -373,13 +380,13 @@ mod tests {
         let specs = [
             manifest::ServiceSpec {
                 name: b"virtio-gpu", version: b"0.1.0", deps: b"", flags: 0,
-                entry: 0x80_0000_1000, argv: b"", caps: &caps, provides: 0x100,
+                entry: 0x80_0000_1000, argv: b"", env: b"A=1\0", caps: &caps, provides: 0x100,
                 sc_budget: 100, sc_period: 100, priority: 200, restart: service::RESTART_ALWAYS,
                 image_hash: 0xdead_beef_cafe_1234,
             },
             manifest::ServiceSpec {
                 name: b"displayd", version: b"0.2.0", deps: b"virtio-gpu", flags: manifest::FLAG_PERSIST,
-                entry: 0x80_0000_2000, argv: b"--x\0", caps: &caps[..1], provides: 0x4100,
+                entry: 0x80_0000_2000, argv: b"--x\0", env: b"B=2\0", caps: &caps[..1], provides: 0x4100,
                 sc_budget: 50, sc_period: 100, priority: 150, restart: service::RESTART_ON_FAULT,
                 image_hash: 0x1111,
             },
@@ -396,6 +403,7 @@ mod tests {
         assert_eq!(r0.priority, 200);
         assert_eq!(r0.restart, service::RESTART_ALWAYS);
         assert_eq!(r0.image_hash, 0xdead_beef_cafe_1234);
+        assert_eq!(&buf[r0.env_off as usize..r0.env_off as usize + r0.env_len as usize], b"A=1\0");
         assert_eq!(&buf[r0.img_off as usize..r0.img_off as usize + r0.img_len as usize], b"\x7fELFgpu");
         let r1 = manifest::decode_v2(&buf, 1).unwrap();
         assert_eq!(&buf[r1.deps_off as usize..r1.deps_off as usize + r1.deps_len as usize], b"virtio-gpu");

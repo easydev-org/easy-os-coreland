@@ -170,17 +170,22 @@ fn nul_join(items: &[Vec<u8>]) -> Vec<u8> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
-        eprintln!("usage: easy-manifests OUT.bin [--nickel CFG.ncl] ELF_OR_DIR...");
+        eprintln!("usage: easy-manifests OUT.bin [--nickel CFG.ncl] [--check] ELF_OR_DIR...");
         std::process::exit(2);
     }
     let out_path = args[0].clone();
     let mut nickel_path: Option<String> = None;
+    let mut check_only = false;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
         if args[i] == "--nickel" && i + 1 < args.len() {
             nickel_path = Some(args[i + 1].clone());
             i += 2;
+        } else if args[i] == "--check" {
+            check_only = true; i += 1;
+        } else if args[i] == "--out" && i + 1 < args.len() {
+            i += 2; // alias handled by positional OUT anyway
         } else { rest.push(args[i].clone()); i += 1; }
     }
     // 1) Evaluate the Nickel system config directly into Rust structs.
@@ -227,7 +232,7 @@ fn main() {
     // 3) Merge Nickel overrides into discovered servers; drop disabled;
     //    services present only in the config are appended (no ELF).
     struct OwnedSpec {
-        name: Vec<u8>, version: Vec<u8>, deps: Vec<u8>, argv: Vec<u8>,
+        name: Vec<u8>, version: Vec<u8>, deps: Vec<u8>, argv: Vec<u8>, env: Vec<u8>,
         flags: u32, entry: u64, caps: Vec<u64>, provides: u32,
         sc_budget: u64, sc_period: u64, priority: u8, restart: u8,
         hash: u64, image: Vec<u8>,
@@ -242,13 +247,13 @@ fn main() {
             let mut o = match base {
                 Some(f) => OwnedSpec {
                     name: f.name.clone(), version: f.version.clone(), deps: f.deps.clone(),
-                    argv: f.argv.clone(), flags: 0, entry: f.entry, caps: f.reqs.clone(),
+                    argv: f.argv.clone(), env: f.env.clone(), flags: 0, entry: f.entry, caps: f.reqs.clone(),
                     provides: f.provides, sc_budget: f.sc_budget, sc_period: f.sc_period,
                     priority: f.priority, restart: f.restart, hash: f.hash, image: f.image.clone(),
                 },
                 None => OwnedSpec {
                     name: name.to_vec(), version: b"0.1.0".to_vec(), deps: Vec::new(),
-                    argv: Vec::new(), flags: 0, entry: 0, caps: Vec::new(), provides: 0,
+                    argv: Vec::new(), env: Vec::new(), flags: 0, entry: 0, caps: Vec::new(), provides: 0,
                     sc_budget: 0, sc_period: 0, priority: 0,
                     restart: easy_svc::service::RESTART_ON_FAULT, hash: 0, image: Vec::new(),
                 },
@@ -264,7 +269,7 @@ fn main() {
             }
             if let Some(e) = &ov.env {
                 let v: Vec<Vec<u8>> = e.iter().map(|s| s.as_bytes().to_vec()).collect();
-                o.argv.extend_from_slice(&nul_join(&v));
+                o.env = nul_join(&v);
             }
             o.flags |= flags_from(ov);
             if let Some(b) = ov.sc_budget { o.sc_budget = b; }
@@ -278,7 +283,7 @@ fn main() {
         for f in &found {
             owned.push(OwnedSpec {
                 name: f.name.clone(), version: f.version.clone(), deps: f.deps.clone(),
-                argv: f.argv.clone(), flags: 0, entry: f.entry, caps: f.reqs.clone(),
+                argv: f.argv.clone(), env: f.env.clone(), flags: 0, entry: f.entry, caps: f.reqs.clone(),
                 provides: f.provides, sc_budget: f.sc_budget, sc_period: f.sc_period,
                 priority: f.priority, restart: f.restart, hash: f.hash, image: f.image.clone(),
             });
@@ -287,10 +292,53 @@ fn main() {
     let specs: Vec<easy_svc::manifest::ServiceSpec> = owned.iter().map(|o| {
         easy_svc::manifest::ServiceSpec {
             name: &o.name, version: &o.version, deps: &o.deps, flags: o.flags, entry: o.entry,
-            argv: &o.argv, caps: &o.caps, provides: o.provides, sc_budget: o.sc_budget,
+            argv: &o.argv, env: &o.env, caps: &o.caps, provides: o.provides, sc_budget: o.sc_budget,
             sc_period: o.sc_period, priority: o.priority, restart: o.restart, image_hash: o.hash,
         }
     }).collect();
+    // 3b) Dependency + capability validation (before encoding).
+    {
+        let mut err = false;
+        let names: Vec<String> = owned.iter().map(|o| String::from_utf8_lossy(&o.name).to_string()).collect();
+        let mut provided: [bool; 32] = [false; 32];
+        for o in &owned {
+            for k in 0..32usize { if o.provides & (1 << k) != 0 { provided[k] = true; } }
+        }
+        for (i, o) in owned.iter().enumerate() {
+            // deps must exist in the manifest (dependency order is enforced)
+            for d in o.deps.split(|&c| c == 0).filter(|x| !x.is_empty()) {
+                let dn = String::from_utf8_lossy(d).to_string();
+                match names.iter().position(|n| *n == dn) {
+                    None => { eprintln!("easy-manifests: {} depends on unknown service '{}'", names[i], dn); err = true; }
+                    Some(j) if j >= i => {
+                        if names[j] == names[i] { eprintln!("easy-manifests: service '{}' depends on itself", names[i]); }
+                        else { eprintln!("easy-manifests: '{}' must be listed before its dependent '{}'", dn, names[i]); }
+                        err = true;
+                    }
+                    _ => {}
+                }
+            }
+            // interface requirements must have a provider in the manifest
+            for &c in &o.caps {
+                if c & easy_svc::service::CAP_IF_KIND != 0 {
+                    let kind = (c & 0xffff) as usize;
+                    if kind < 32 && !provided[kind] {
+                        eprintln!("easy-manifests: '{}' requires interface {} but no service provides it",
+                            names[i], kind);
+                        err = true;
+                    }
+                }
+            }
+            if o.image.is_empty() && o.entry == 0 {
+                eprintln!("easy-manifests: warning: '{}' has no ELF image (declaration only)", names[i]);
+            }
+        }
+        if err { std::process::exit(1); }
+    }
+    if check_only {
+        eprintln!("easy-manifests: check OK ({} services, generation {})", specs.len(), cfg.generation);
+        return;
+    }
     // 4) Encode EASYSVM2 + place images.
     let n = specs.len();
     let mut buf = vec![0u8; 64 << 20];

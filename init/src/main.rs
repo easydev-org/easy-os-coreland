@@ -61,9 +61,9 @@ fn device_untyped_slot(n: u64) -> Option<u64> {
 fn alloc_init_frame(size_bits: u64) -> Option<u64> {
     unsafe {
         #[cfg(target_arch = "x86_64")]
-        let ty = match size_bits { 21 => e::OT_X64_HUGE_PAGE, 30 => e::OT_X64_HUGE_PAGE, _ => e::OT_X86_4K };
+        let ty = match size_bits { 21 => e::OT_X86_LARGE_PAGE, 30 => e::OT_X64_HUGE_PAGE, _ => e::OT_X86_4K };
         #[cfg(target_arch = "aarch64")]
-        let ty = match size_bits { 21 | 30 => e::OT_ARM_HUGE_PAGE, _ => e::OT_ARM_SMALL_PAGE };
+        let ty = match size_bits { 21 => e::OT_ARM_LARGE_PAGE, 30 => e::OT_ARM_HUGE_PAGE, _ => e::OT_ARM_SMALL_PAGE };
         #[cfg(target_arch = "riscv64")]
         let ty = match size_bits { 21 | 30 => e::OT_RISCV_MEGA_PAGE, _ => e::OT_RISCV_4K_PAGE };
         let ut = ram_untyped_slot()?;
@@ -109,24 +109,45 @@ struct Svc<'a> {
     img_off: usize,
     img_len: usize,
     argv: &'a [u8],
+    argv_len: usize,
+    env: &'a [u8],
+    env_len: usize,
     caps: &'a [u64],
+    sc_budget: u64,
+    sc_period: u64,
+    priority: u8,
+    restart: u8,
 }
 
-fn parse(va: usize) -> Option<usize> {
+/// Parse the manifest header. Returns (service_count, generation, is_v2).
+fn parse(va: usize) -> Option<(usize, u64, bool)> {
     let magic = rd64(va, 0);
-    if magic != manifest::MAGIC { return None; }
-    Some(rd64(va, 8) as usize)
+    if magic == manifest::MAGIC {
+        Some((rd64(va, 8) as usize, rd64(va, 16), true))
+    } else if magic == manifest::MAGIC_V1 {
+        Some((rd64(va, 8) as usize, 0, false))
+    } else {
+        None
+    }
 }
 
-fn service(va: usize, i: usize) -> (Svc<'static>, u32) {
-    // entry record: name[32] | flags u32 | entry u64? use word layout:
-    // name_off u32 | name_len u32 | flags u32 | argc u32 | entry u64 |
-    // img_off u32 | img_len u32 | argv_off u32 | cap_off u32 | cap_n u32
-    let base = 16 + i * 48;
+/// Write a decimal number to the console.
+fn put_num(mut v: u64) {
+    let mut buf = [0u8; 20];
+    let mut n = 0usize;
+    if v == 0 { buf[0] = b'0'; n = 1; }
+    while v > 0 { buf[n] = b'0' + (v % 10) as u8; n += 1; v /= 10; }
+    while n > 0 { n -= 1; e::console_put(buf[n]); }
+}
+
+fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
+    let (base, rb) = if v2 { (manifest::HEADER_BYTES + i * manifest::RECORD_BYTES, manifest::RECORD_BYTES) }
+                     else { (16 + i * manifest::RECORD_BYTES_V1, manifest::RECORD_BYTES_V1) };
+    let _ = rb;
     let name_off = rd32(va, base) as usize;
     let name_len = rd32(va, base + 4) as usize;
     let flags = rd32(va, base + 8);
-    let argc = rd32(va, base + 12) as usize;
+    let _argc = rd32(va, base + 12) as usize;
     let entry = rd64(va, base + 16);
     let img_off = rd32(va, base + 24) as usize;
     let img_len = rd32(va, base + 28) as usize;
@@ -134,19 +155,55 @@ fn service(va: usize, i: usize) -> (Svc<'static>, u32) {
     let cap_off = rd32(va, base + 36) as usize;
     let cap_n = rd32(va, base + 40) as usize;
     let provides = rd32(va, base + 44);
-    let _ = argc;
     let p = va as *const u8;
     let s = unsafe {
-        Svc {
-            name: core::slice::from_raw_parts(p.add(name_off), name_len),
-            flags, entry,
-            img_off, img_len,
-            argv: core::slice::from_raw_parts(p.add(argv_off), 64),
-            caps: core::slice::from_raw_parts(p.add(cap_off) as *const u64, cap_n),
+        if v2 {
+            let ver_off = rd32(va, base + 48) as usize;
+            let ver_len = rd32(va, base + 52) as usize;
+            let deps_off = rd32(va, base + 56) as usize;
+            let deps_len = rd32(va, base + 60) as usize;
+            let _ver = core::slice::from_raw_parts(p.add(ver_off), ver_len);
+            let _deps = core::slice::from_raw_parts(p.add(deps_off), deps_len);
+            let env_off = rd32(va, base + 96) as usize;
+            let env_len = rd32(va, base + 100) as usize;
+            // argv and env are laid out consecutively in build_v2 (argv then env)
+            let argv_len = if env_off > argv_off { env_off - argv_off } else { 0 };
+            Svc {
+                name: core::slice::from_raw_parts(p.add(name_off), name_len),
+                flags, entry,
+                img_off, img_len,
+                argv: core::slice::from_raw_parts(p.add(argv_off), argv_len),
+                argv_len,
+                env: core::slice::from_raw_parts(p.add(env_off), env_len),
+                env_len,
+                caps: core::slice::from_raw_parts(p.add(cap_off) as *const u64, cap_n),
+                sc_budget: rd64(va, base + 64),
+                sc_period: rd64(va, base + 72),
+                priority: rd32(va, base + 80) as u8,
+                restart: rd32(va, base + 84) as u8,
+            }
+        } else {
+            Svc {
+                name: core::slice::from_raw_parts(p.add(name_off), name_len),
+                flags, entry,
+                img_off, img_len,
+                argv: core::slice::from_raw_parts(p.add(argv_off), 64),
+                argv_len: 64,
+                env: &[],
+                env_len: 0,
+                caps: core::slice::from_raw_parts(p.add(cap_off) as *const u64, cap_n),
+                sc_budget: 0, sc_period: 0, priority: 0, restart: 1,
+            }
         }
     };
-    let _ = s.argv;
     (s, provides)
+}
+
+fn fail_at(tag: u8) -> Option<u64> {
+    e::console_write(b"[init] spawn fail@");
+    e::console_put(tag);
+    e::console_write(b"\n");
+    None
 }
 
 fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides: u32, init_eps: &mut [IfaceEp; 32], init_ep_n: &mut usize) -> Option<u64> {
@@ -158,43 +215,56 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         let (vty, vsize) = (e::OT_ARM_VSPACE, 12u64);
         #[cfg(target_arch = "riscv64")]
         let (vty, vsize) = (e::OT_RISCV_PAGE_TABLE, 0u64);
-        let vspace = caps::create(vty, vsize).ok()?;
+        let vspace = match caps::create(vty, vsize) { Ok(v) => v, Err(_) => return fail_at(b'1') };
 
         // Root CNode (4096 slots) for the child.
-        let cnode = caps::create(e::OT_CAP_TABLE, 12).ok()?;
+        let cnode = match caps::create(e::OT_CAP_TABLE, 12) { Ok(v) => v, Err(_) => return fail_at(b'2') };
 
         // Image + stack frames from the boot untyped.
+        // 2 MiB large page frames (size bits 21); the 1 GiB types are bits 30.
         #[cfg(target_arch = "x86_64")]
-        let (fty, fsize) = (e::OT_X64_HUGE_PAGE, 21u64);
+        let (fty, fsize) = (e::OT_X86_LARGE_PAGE, 21u64);
         #[cfg(target_arch = "aarch64")]
-        let (fty, fsize) = (e::OT_ARM_HUGE_PAGE, 21u64);
+        let (fty, fsize) = (e::OT_ARM_LARGE_PAGE, 21u64);
         #[cfg(target_arch = "riscv64")]
         let (fty, fsize) = (e::OT_RISCV_MEGA_PAGE, 21u64);
-        let img = caps::create(fty, fsize).ok()?;
-        let stack = caps::create(fty, fsize).ok()?;
+        let img = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'3') };
+        let stack = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'4') };
 
         // Map image + stack into the child VSpace.
-        e::frame_map(img, vspace, loader::IMAGE_BASE, e::CAP_READ_WRITE, 0).ok()?;
-        e::frame_map(stack, vspace, loader::STACK_BASE, e::CAP_READ_WRITE, 0).ok()?;
+        if e::frame_map(img, vspace, loader::IMAGE_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'5'); }
+        if e::frame_map(stack, vspace, loader::STACK_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'6'); }
 
         // Copy the ELF bytes into the image frame through our own mapping of
         // the same frame (map into init's VSpace temporarily). For bootung
         // untyped frames we map directly in init's VSpace at a fixed VA.
-        let scratch = 0x7000_0000_0000u64;
-        e::frame_map(img, e::SELF_VSPACE, scratch, e::CAP_READ_WRITE, 0).ok()?;
+        // seL4: a Frame cap maps at exactly one VA; copy the cap to map the
+        // same frame into init's own VSpace for the ELF copy.
+        // Scratch VA in init's own VSpace for copying the ELF into the frame:
+        // must not overlap the 2 MiB huge mapping at 0x7000_0000_0000 nor the
+        // startup-page scratch at 0x7000_0000_1000.
+        let scratch = 0x7600_0000_0000u64;
+        let img_copy = caps::alloc_slot();
+        if e::cnode_copy(img_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, img, e::ROOT_DEPTH as u64,
+                         e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'j'); }
+        match e::frame_map(img_copy, e::SELF_VSPACE, scratch, e::CAP_READ_WRITE, 0) {
+            Ok(()) => {}
+            Err(er) => { e::console_write(b"[init] img map err "); put_num(er as u64); e::console_write(b"\n"); return fail_at(b'k'); }
+        }
         let src = (va as *const u8).add(svc.img_off);
         let src_len = svc.img_len;
-        // We read the manifest bytes directly from the manifest frame; the
-        // image is part of the same manifest blob.
+        // The image is part of the same manifest blob mapped at PAYLOAD_VA.
         let dst = scratch as *mut u8;
         core::ptr::copy_nonoverlapping(src, dst, src_len);
+        // Unmap the scratch copy so the next service can reuse the VA.
+        let _ = e::frame_unmap(img_copy);
 
         // TCB + SC.
-        let tcb = caps::create(e::OT_TCB, 0).ok()?;
-        let sc = caps::create(e::OT_SCHED_CONTEXT, 7).ok()?;
-        let ipb = caps::create_frame().ok()?;
+        let tcb = match caps::create(e::OT_TCB, 0) { Ok(v) => v, Err(_) => return fail_at(b'8') };
+        let sc = match caps::create(e::OT_SCHED_CONTEXT, 7) { Ok(v) => v, Err(_) => return fail_at(b'9') };
+        let ipb = match caps::create_frame() { Ok(v) => v, Err(_) => return fail_at(b'A') };
         let ipb_va = 0x80_3000_0000u64;
-        e::frame_map(ipb, vspace, ipb_va, e::CAP_READ_WRITE, 0).ok()?;
+        if e::frame_map(ipb, vspace, ipb_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'B'); }
 
         // Grant the service its declared capability list into its CNode at
         // slots 16.. . Manifest cap entries are init slots, except entries with
@@ -237,24 +307,66 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
                                   e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
         }
 
-        // Startup page frame: argv/env/cap list.
-        let sp = caps::create_frame().ok()?;
-        let sp_va = 0x7000_0000_1000u64;
-        e::frame_map(sp, e::SELF_VSPACE, sp_va, e::CAP_READ_WRITE, 0).ok()?;
+        // Startup page frame: argv/env/cap list. argv[0] is always the service
+        // name; argv[1..] come from the manifest, followed by NUL-separated env.
+        let sp = match caps::create_frame() { Ok(v) => v, Err(_) => return fail_at(b'C') };
+        let sp_va = 0x7400_0000_1000u64;
+        // seL4: one Frame cap maps at one place; map a copy into init's own
+        // VSpace for writing the startup page, keep the original for the child.
+        let sp_copy = caps::alloc_slot();
+        if e::cnode_copy(sp_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, sp, e::ROOT_DEPTH as u64,
+                         e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'D'); }
+        if e::frame_map(sp_copy, e::SELF_VSPACE, sp_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'D'); }
         let page = core::slice::from_raw_parts_mut(sp_va as *mut u8, 4096);
-        let mut args: [&[u8]; 1] = [svc.name];
-        let mut _argv: [&[u8]; 0] = [];
+        let mut args: [&[u8]; 33] = [&[]; 33];
+        args[0] = svc.name;
+        let mut nargs = 1usize;
+        let mut p = 0usize;
+        while p < svc.argv_len && nargs < 33 {
+            let st = p;
+            while p < svc.argv_len && svc.argv[p] != 0 { p += 1; }
+            if p > st { args[nargs] = &svc.argv[st..p]; nargs += 1; }
+            p += 1;
+        }
+        let mut envs: [&[u8]; 32] = [&[]; 32];
+        let mut nenv = 0usize;
+        let mut q = 0usize;
+        while q < svc.env_len && nenv < 32 {
+            let st = q;
+            while q < svc.env_len && svc.env[q] != 0 { q += 1; }
+            if q > st { envs[nenv] = &svc.env[st..q]; nenv += 1; }
+            q += 1;
+        }
         let mut slots = [0u64; 8];
         for (i, &cap) in svc.caps.iter().enumerate().take(8) { slots[i] = 16 + i as u64; }
-        startup::build(page, &args, &[], &slots);
-        e::frame_map(sp, vspace, startup::STARTUP_VA, e::CAP_READ, 0).ok()?;
+        startup::build(page, &args[..nargs], &envs[..nenv], &slots);
+        let _ = e::frame_unmap(sp_copy);
+        match e::frame_map(sp, vspace, startup::STARTUP_VA, e::CAP_READ, 0) {
+            Ok(()) => {}
+            Err(er) => {
+                e::console_write(b"[init] sp map err "); put_num(er as u64);
+                e::console_write(b" sp="); put_num(sp);
+                e::console_write(b" tag="); put_num(e::debug_cap_identify(sp));
+                e::console_write(b" vs="); put_num(vspace);
+                e::console_write(b" vstag="); put_num(e::debug_cap_identify(vspace));
+                e::console_write(b"\n");
+                return fail_at(b'E');
+            }
+        }
 
         // Configure TCB: CSpace, VSpace, IPC buffer, scheduling params.
-        e::tcb_configure(tcb, cnode, 0, vspace, 0, ipb_va, ipb).ok()?;
-        e::tcb_set_sched_params(tcb, e::SELF_TCB, 100, 100, sc, 0).ok()?;
+        if e::tcb_configure(tcb, cnode, 0, vspace, 0, ipb_va, ipb).is_err() { return fail_at(b'F'); }
+        // Declared scheduler resources (0 = init defaults 100/100/prio 100).
+        let budget = if svc.sc_budget == 0 { 100 } else { svc.sc_budget };
+        let period = if svc.sc_period == 0 { 100 } else { svc.sc_period };
+        let prio = if svc.priority == 0 { 100 } else { svc.priority as u64 };
+        if svc.sc_budget != 0 || svc.sc_period != 0 {
+            let _ = e::sched_control_configure_flags(e::SELF_TCB, sc, budget, period, 0, 0, 0);
+        }
+        if e::tcb_set_sched_params(tcb, e::SELF_TCB, prio, prio, sc, 0).is_err() { return fail_at(b'G'); }
         let sp_top = loader::STACK_BASE + loader::STACK_SIZE - 16;
-        e::tcb_write_registers(tcb, false, 3, &[svc.entry, sp_top, 0x202]).ok()?;
-        e::tcb_resume(tcb).ok()?;
+        if e::tcb_write_registers(tcb, false, 3, &[svc.entry, sp_top, 0x202]).is_err() { return fail_at(b'H'); }
+        if e::tcb_resume(tcb).is_err() { return fail_at(b'I'); }
         Some(tcb)
     }
 }
@@ -288,14 +400,18 @@ fn main() -> ! {
             loop { e::yield_now(); }
         }
         MANIFEST_VA = va;
-        let n = match parse(va as usize) { Some(n) => n, None => { e::console_write(b"[init] bad manifest\n"); e::exit(1); } };
-        e::console_write(b"[init] manifest parsed, services=");
-        e::debug_put_char(b'0' + (n % 10) as u8);
-        e::console_write(b"\n");
+        let (n, generation, v2) = match parse(va as usize) {
+            Some(v) => v, None => { e::console_write(b"[init] bad manifest\n"); e::exit(1); }
+        };
+        e::console_write(b"[init] manifest parsed, generation=");
+        put_num(generation);
+        e::console_write(b" services=");
+        put_num(n as u64);
+        e::console_write(if v2 { b" (v2)\n" } else { b" (v1)\n" });
         let mut ifaces: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
         let mut nifaces = 0usize;
         for i in 0..n {
-            let (svc, provides) = service(va as usize, i);
+            let (svc, provides) = service(va as usize, i, v2);
             let snap = ifaces;
             let nsnap = nifaces;
             let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
@@ -303,11 +419,13 @@ fn main() -> ! {
             if spawn(va as usize, &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
                 e::console_write(b"[init] spawn failed\n");
             } else {
+                e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
                 for k in 0..new_n {
                     if nifaces < 32 { ifaces[nifaces] = new_eps[k]; nifaces += 1; }
                 }
             }
         }
+        e::console_write(b"[init] spawning done, nifaces="); put_num(nifaces as u64); e::console_write(b"\n");
         // Supervise: yield forever (fault supervision handled by init's
         // fault endpoints in full deployments).
         loop { e::yield_now(); }

@@ -64,22 +64,24 @@ impl Server for DisplaySrv {
 
 fn main() -> ! {
     unsafe {
+        // Startup cap convention declared in service.rs:
+        //   cap[0] = OwnEndpoint, cap[1] = OwnReply,
+        //   cap[2] = AllocFrame(22) framebuffer arena,
+        //   cap[3] = Interface(IF_DISPLAY) = virtio-gpu endpoint.
         let ep = startup::cap_slot(0).unwrap_or(0);
         let rep = startup::cap_slot(1).unwrap_or(0);
         let arena_cap = startup::cap_slot(2).unwrap_or(0);
-        let geo = startup::cap_slot(3).unwrap_or(0);
-        let gpu_ep = startup::cap_slot(4).unwrap_or(0);
-        let _gpu_rep = startup::cap_slot(5).unwrap_or(0);
+        let gpu_ep = startup::cap_slot(3).unwrap_or(0);
         if ep == 0 || rep == 0 || arena_cap == 0 {
             e::console_write(b"[displayd] missing caps\n");
             e::exit(1);
         }
         let _ = e::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
-        // Geometry from the startup env `DISPLAY_GEO=<w>:<h>:<bpp>` when given
-        // (manifest env), else the packed cap[3] word (w|h<<16|bpp<<32).
-        let mut w = (geo & 0xffff) as u32;
-        let mut h = ((geo >> 16) & 0xffff) as u32;
-        let mut bpp = ((geo >> 32) & 0xff) as u32;
+        // Geometry from the startup env `DISPLAY_GEO=<w>:<h>:<bpp>` (manifest
+        // env); default 64x48x32 when absent.
+        let mut w = 64u32;
+        let mut h = 48u32;
+        let mut bpp = 32u32;
         for i in 0..8 {
             let mut buf = [0u8; 64];
             let n = easy_svc::startup::env(i, &mut buf);
@@ -99,7 +101,6 @@ fn main() -> ! {
         }
         let mut d = displayd::Display::new(if w == 0 { 64 } else { w }, if h == 0 { 48 } else { h }, if bpp == 0 { 32 } else { bpp });
         GPU_EP = gpu_ep;
-        GPU_REP = _gpu_rep;
         if gpu_ep != 0 { d.flush_hook = Some(gpu_flush); }
         session::serve(ep, rep, DisplaySrv { d, data: [0; 128] })
     }
