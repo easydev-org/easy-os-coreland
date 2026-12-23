@@ -88,6 +88,20 @@ pub unsafe fn create_endpoint() -> Result<u64, e::Error> { create(e::OT_ENDPOINT
 pub unsafe fn create_notification() -> Result<u64, e::Error> { create(e::OT_NOTIFICATION, e::NOTIFICATION_BITS as u64) }
 pub unsafe fn create_reply() -> Result<u64, e::Error> { create(e::OT_REPLY, e::REPLY_BITS as u64) }
 
+/// seL4 `ASIDPool_Assign`: assign an ASID from our initial pool to the VSpace
+/// root cap in `vspace_slot`, writing the updated (mapped) cap back into that
+/// slot. Required before deriving/copying a VSpace cap or attaching it to a TCB.
+pub unsafe fn assign_asid(vspace_slot: u64) -> Result<(), e::Error> {
+    e::asid_pool_assign(e::ASIDPOOL_SLOT, vspace_slot)
+}
+
+/// Create a fresh VSpace root and assign it an ASID from the initial pool.
+pub unsafe fn create_vspace(vty: u64, vsize: u64) -> Result<u64, e::Error> {
+    let v = create(vty, vsize)?;
+    assign_asid(v)?;
+    Ok(v)
+}
+
 /// Create a 4 KiB frame; returns its cap slot.
 pub unsafe fn create_frame() -> Result<u64, e::Error> {
     #[cfg(target_arch = "x86_64")]

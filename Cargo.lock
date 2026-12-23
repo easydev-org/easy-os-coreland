@@ -27,7 +27,7 @@ dependencies = [
 [[package]]
 name = "easy-abi"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=sel4-align#bf8a54959f53dfb2f6807ac5de37b03f11fba87b"
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=sel4-align#555da9ecf7ecfc7db85b583b2eb7b10568c34dfc"
 
 [[package]]
 name = "easy-svc"
@@ -48,7 +48,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=sel4-align#bf8a54959f53dfb2f6807ac5de37b03f11fba87b"
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=sel4-align#555da9ecf7ecfc7db85b583b2eb7b10568c34dfc"
 dependencies = [
  "easy-abi",
 ]

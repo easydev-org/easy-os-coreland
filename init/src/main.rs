@@ -325,7 +325,9 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         let (vty, vsize) = (e::OT_ARM_VSPACE, 12u64);
         #[cfg(target_arch = "riscv64")]
         let (vty, vsize) = (e::OT_RISCV_PAGE_TABLE, 0u64);
-        let vspace = match caps::create(vty, vsize) { Ok(v) => v, Err(_) => return fail_at(b'1') };
+        // seL4: a VSpace root cap must be assigned an ASID (ASIDPoolAssign) before
+        // it can be derived/copied or installed in a TCB (isValidVTableRoot).
+        let vspace = match caps::create_vspace(vty, vsize) { Ok(v) => v, Err(_) => return fail_at(b'1') };
 
         // Root CNode (4096 slots) for the child.
         let cnode = match caps::create(e::OT_CAP_TABLE, 12) { Ok(v) => v, Err(_) => return fail_at(b'2') };
