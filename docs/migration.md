@@ -18,10 +18,21 @@ seL4 ABI. The plan for every other repository:
 4. **Filesystem** — clients talk to `vfsd` (shared FsSession protocol); lower
    layers are `fs-image`/`fs-minix`/`fs-sqfs`. Local `imagefs_rs` and
    `linuxserver` VFS lower should become `vfsd` clients.
-5. **Spawning/startup** — `init` is the single service manager. Cube/zone/
-   compat servers should produce an `easy-svc::manifest` archive (or keep their
-   own orchestration but reuse the `easy-svc::startup` page convention and
-   `loader` layout) instead of duplicating TCB/VSpace setup.
+5. **Spawning/startup** — `init` is the single root task and service manager.
+   Every other server (including andrulator, unixulator, compositors, cube
+   components) is an **ordinary user-space task** started by `init` from the
+   manifest with the shared startup page; none of them is loaded by the kernel
+   as a root task. The kernel only loads `init` (from the boot archive/payload)
+   and hands it the manifest/payload Frames.
+6. **Kernel device access** — MMIO windows are seL4 device untypeds in BootInfo
+   (`isDevice=1`): a driver retypes a Frame from its device untyped and calls
+   `Page_Map` (device attributes). virtio servers should therefore receive the
+   device untyped cap (or a pre-mapped Frame) from init, not a raw VA.
+7. **Display** — `virtio-gpu` owns the device/scanout; `displayd` (core server)
+   owns the shared framebuffer arena, buffer acquire/release/present ownership
+   and damage tracking. Linux `/dev/fb0`, Android `SurfaceFlinger`-like
+   compositors and Wayland/X11 compositors stay in userland and talk to
+   displayd; no compositing/window policy belongs to core servers.
 
 ## Repository-specific work
 
@@ -43,8 +54,9 @@ seL4 ABI. The plan for every other repository:
 * Depend on `easy-os-kernel/easyrt` + `easy-svc`; port VFS lower to
   `vfsd` FsSession (`easy-svc::fs`); remove its own `virtio`-touching code
   (use `virtio-blk`/`virtio-gpu`/`virtio-input`/`virtio-net` servers).
-* Startup argv/env from `easy-svc::startup`; shared display frames via
-  `virtio-gpu` server (gpud path).
+* Startup argv/env from `easy-svc::startup`; `/dev/fb0` maps the arena Frame
+  from `displayd` (same offsets) and forwards damage/present to `displayd`
+  instead of launcher-named `fb0-buf` SharedPages.
 
 ### easy-os-darwulator
 * Add an easyos backend using `easyrt` (`easy_entry!`) + `easy-svc`:
@@ -54,8 +66,15 @@ seL4 ABI. The plan for every other repository:
   `easy-gfx` crate in `easy-os-userland`).
 
 ### easy-os-andrulator
+* `andrulator-server` stays an **ordinary user-space server** started by `init`
+  (manifest) — it must NOT become the kernel root task; the old `launch.rs`
+  root-task/spawn_suspended pattern is replaced by `init` + startup page, the
+  same as unixulator and compositors.
 * Replace the local virtio-blk driver in `crates/server/src/store.rs` with
   the shared `virtio-blk` server (or `easy-virtio` HAL).
+* Display: use `displayd` (acquire framebuffer buffers, damage rectangles,
+  present) backed by `virtio-gpu`; share the same buffer/damage protocol as
+  unixulator's `/dev/fb0` path.
 * Replace `easyrt::region_create_scatter`/`cap_slot_named`/`build_startup_page`
   with `easy-svc` equivalents (startup page, Frame + `Page_Map` shared
   regions, capability slots from the manifest).
