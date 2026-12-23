@@ -1,9 +1,0 @@
-[package]
-name = "substarter"
-version = "0.1.0"
-edition = "2021"
-[[bin]]
-name = "substarter"
-path = "src/main.rs"
-[dependencies]
-easyrt = { workspace = true }
