@@ -75,9 +75,28 @@ fn main() -> ! {
             e::exit(1);
         }
         let _ = e::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
-        let w = (geo & 0xffff) as u32;
-        let h = ((geo >> 16) & 0xffff) as u32;
-        let bpp = ((geo >> 32) & 0xff) as u32;
+        // Geometry from the startup env `DISPLAY_GEO=<w>:<h>:<bpp>` when given
+        // (manifest env), else the packed cap[3] word (w|h<<16|bpp<<32).
+        let mut w = (geo & 0xffff) as u32;
+        let mut h = ((geo >> 16) & 0xffff) as u32;
+        let mut bpp = ((geo >> 32) & 0xff) as u32;
+        for i in 0..8 {
+            let mut buf = [0u8; 64];
+            let n = easy_svc::startup::env(i, &mut buf);
+            if n == 0 { break; }
+            if let Some(rest) = buf[..n].strip_prefix(b"DISPLAY_GEO=") {
+                let mut vals = [0u32; 3];
+                let mut vi = 0usize;
+                let mut cur = 0u32; let mut any = false;
+                for &c in rest {
+                    if c.is_ascii_digit() { cur = cur * 10 + (c - b'0') as u32; any = true; }
+                    else if c == b':' && vi < 2 { vals[vi] = cur; vi += 1; cur = 0; any = false; }
+                }
+                if vi < 3 { vals[vi] = cur; }
+                if any || vals[0] != 0 { w = vals[0]; h = vals[1]; bpp = vals[2]; }
+                break;
+            }
+        }
         let mut d = displayd::Display::new(if w == 0 { 64 } else { w }, if h == 0 { 48 } else { h }, if bpp == 0 { 32 } else { bpp });
         GPU_EP = gpu_ep;
         GPU_REP = _gpu_rep;

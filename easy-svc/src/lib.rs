@@ -85,10 +85,90 @@ pub mod manifest {
     pub const MAGIC: u64 = u64::from_le_bytes(*b"EASYSVM1");
     pub const FLAG_PERSIST: u32 = 1 << 0;
     pub const HEADER_WORDS: usize = 2;
-    pub const ENTRY_WORDS: usize = 4; // 32 bytes
+    pub const ENTRY_WORDS: usize = 6; // 48 bytes per record
+    /// Record layout (48 bytes, little-endian):
+    ///   u32 name_off, u32 name_len, u32 flags, u32 argc,
+    ///   u64 entry, u32 img_off, u32 img_len, u32 argv_off,
+    ///   u32 cap_off, u32 cap_n, u32 reserved[2]
+    pub const RECORD_BYTES: usize = 48;
+
+    /// Pack a manifest into `out`; returns its total length or None if too big.
+    /// `caps` are the manifest cap words (init slots, CAP_DEV_UNTYPED(n),
+    /// CAP_ALLOC_FRAME(bits)). `argv_list` strings are NUL-free.
+    pub fn build(out: &mut [u8], services: &[(&[u8], u32, u64, &[u8], &[u64])]) -> Option<usize> {
+        let n = services.len();
+        if out.len() < 16 + n * RECORD_BYTES { return None; }
+        out[0..8].copy_from_slice(b"EASYSVM1");
+        out[8..16].copy_from_slice(&(n as u64).to_le_bytes());
+        // Reserve record table, then place names/argv/caps/images.
+        let mut pos = 16 + n * RECORD_BYTES;
+        let mut recs: [(u32, u32, u32, u32, u64, u32, u32, u32, u32, u32); 0] = [];
+        let _ = &mut recs;
+        for (i, (name, flags, entry, argv, caps)) in services.iter().enumerate() {
+            let base = 16 + i * RECORD_BYTES;
+            let name_off = pos as u32;
+            if pos + name.len() > out.len() { return None; }
+            out[pos..pos + name.len()].copy_from_slice(name);
+            pos += name.len();
+            let argv_off = pos as u32;
+            if pos + argv.len() > out.len() { return None; }
+            out[pos..pos + argv.len()].copy_from_slice(argv);
+            pos += argv.len();
+            let cap_off = (pos + 7) & !7;
+            if cap_off + caps.len() * 8 > out.len() { return None; }
+            for b in &mut out[pos..cap_off] { *b = 0; }
+            for (k, &c) in caps.iter().enumerate() {
+                out[cap_off + k * 8..cap_off + k * 8 + 8].copy_from_slice(&c.to_le_bytes());
+            }
+            pos = cap_off + caps.len() * 8;
+            let img_off = (pos + 7) & !7;
+            if img_off > out.len() { return None; }
+            for b in &mut out[pos..img_off] { *b = 0; }
+            pos = img_off;
+            // Caller copies the image bytes at `img_off` afterwards using the
+            // returned descriptor; here img_len is 0 and must be patched by
+            // `set_image`. Simpler: images are placed by the caller via
+            // `place_image`.
+            put32(out, base, name_off); put32(out, base + 4, name.len() as u32);
+            put32(out, base + 8, *flags); put32(out, base + 12, 1);
+            out[base + 16..base + 24].copy_from_slice(&entry.to_le_bytes());
+            put32(out, base + 24, img_off as u32); put32(out, base + 28, 0);
+            put32(out, base + 32, argv_off as u32); put32(out, base + 36, cap_off as u32);
+            put32(out, base + 40, caps.len() as u32); put32(out, base + 44, 0);
+        }
+        Some(pos)
+    }
+    /// Append an image blob for record `i`: sets (img_off, img_len) and returns
+    /// the new end offset.
+    pub fn place_image(out: &mut [u8], end: usize, i: usize, image: &[u8]) -> Option<usize> {
+        if 16 + (i + 1) * RECORD_BYTES > out.len() { return None; }
+        let off = (end + 7) & !7;
+        if off + image.len() > out.len() { return None; }
+        for b in &mut out[end..off] { *b = 0; }
+        out[off..off + image.len()].copy_from_slice(image);
+        let base = 16 + i * RECORD_BYTES;
+        put32(out, base + 24, off as u32);
+        put32(out, base + 28, image.len() as u32);
+        Some(off + image.len())
+    }
+    fn put32(b: &mut [u8], o: usize, v: u32) { b[o..o + 4].copy_from_slice(&v.to_le_bytes()); }
+
+    /// Decoded service record (mirror of init's reader) for tests/tooling.
+    pub fn decode(out: &[u8]) -> Option<(u32, u32, u64, u32, u32, u32, u32, u32, u32, u32)> {
+        if out.len() < 16 + RECORD_BYTES || &out[0..8] != b"EASYSVM1" { return None; }
+        let g32 = |o: usize| u32::from_le_bytes([out[o], out[o + 1], out[o + 2], out[o + 3]]);
+        let entry = u64::from_le_bytes([out[32], out[33], out[34], out[35], out[36], out[37], out[38], out[39]]);
+        Some((g32(16), g32(20), entry, g32(40), g32(44), g32(48), g32(52), g32(56), g32(60), g32(64)))
+    }
 }
 
 pub mod loader {
+    /// VA where `init` maps the boot payload Frame caps (manifest/archive);
+    /// frames are mapped consecutively, one page each, read-only.
+    #[cfg(target_arch = "riscv64")]
+    pub const PAYLOAD_VA: u64 = 0x24_0000_0000;
+    #[cfg(not(target_arch = "riscv64"))]
+    pub const PAYLOAD_VA: u64 = 0x88_0000_0000;
     /// Static-PIE user image load base: 2 MiB aligned, so the whole image can
     /// live in a single large frame mapped with one `Page_Map`.
     #[cfg(target_arch = "riscv64")]
@@ -121,6 +201,37 @@ mod tests {
         assert_eq!(fs::decode_stat(w), (1, 4096));
         let w = fs::stat_word(0, 77);
         assert_eq!(fs::decode_stat(w), (0, 77));
+    }
+
+    #[test]
+    fn manifest_build_and_decode() {
+        let mut buf = [0u8; 4096];
+        let caps = [16u64, 17, startup::CAP_DEV_UNTYPED | 2, startup::CAP_ALLOC_FRAME | 21];
+        let mut end = manifest::build(&mut buf, &[
+            (b"init", 0, 0x8000000000, b"arg0\0", &caps),
+            (b"virtio-blk", manifest::FLAG_PERSIST, 0x8000001000, b"", &[]),
+        ]).unwrap();
+        let img = b"\x7fELF-test-image";
+        end = manifest::place_image(&mut buf, end, 0, img).unwrap();
+        let (name_off, name_len, entry, img_off, img_len, argv_off, cap_off, cap_n, ..) = manifest::decode(&buf).unwrap();
+        assert_eq!(&buf[name_off as usize..name_off as usize + name_len as usize], b"init");
+        assert_eq!(entry, 0x8000000000);
+        assert_eq!(&buf[img_off as usize..img_off as usize + img_len as usize], img);
+        assert_eq!(cap_n, 4);
+        let c0 = u64::from_le_bytes(buf[cap_off as usize..cap_off as usize + 8].try_into().unwrap());
+        let c2 = u64::from_le_bytes(buf[cap_off as usize + 16..cap_off as usize + 24].try_into().unwrap());
+        assert_eq!(c0, 16);
+        assert_eq!(c2, startup::CAP_DEV_UNTYPED | 2);
+        let _ = argv_off;
+        // second record name is at offset 16 + 48
+        let b1 = 16 + manifest::RECORD_BYTES;
+        let n1o = u32::from_le_bytes(buf[b1..b1 + 4].try_into().unwrap()) as usize;
+        let n1l = u32::from_le_bytes(buf[b1 + 4..b1 + 8].try_into().unwrap()) as usize;
+        assert_eq!(&buf[n1o..n1o + n1l], b"virtio-blk");
+        // too small buffer is rejected
+        let mut tiny = [0u8; 8];
+        assert!(manifest::build(&mut tiny, &[(b"x", 0, 0, b"", &[])]).is_none());
+        let _ = &mut end;
     }
 
     #[test]

@@ -35,13 +35,28 @@ impl SlotPool {
 
 static NEXT_SLOT: AtomicU64 = AtomicU64::new(DYNAMIC_SLOT_BASE);
 
-/// Allocate a fresh slot from the process-wide allocator.
+/// True when a slot currently holds a capability (DebugCapIdentify != 0).
+pub unsafe fn slot_occupied(slot: u64) -> bool { e::debug_cap_identify(slot) != 0 }
+
+/// Allocate a fresh slot from the process-wide allocator, skipping slots
+/// already occupied (e.g. init's boot payload Frame caps or init-granted
+/// interface caps live at low slots and must never be overwritten).
 pub fn alloc_slot() -> u64 {
-    NEXT_SLOT.fetch_add(1, Ordering::Relaxed)
+    loop {
+        let s = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
+        if !unsafe { slot_occupied(s) } { return s; }
+    }
 }
-/// Allocate `n` contiguous slots; returns the first.
+/// Allocate `n` contiguous free slots; returns the first.
 pub fn alloc_slots(n: u64) -> u64 {
-    NEXT_SLOT.fetch_add(n, Ordering::Relaxed)
+    loop {
+        let s = NEXT_SLOT.fetch_add(n, Ordering::Relaxed);
+        let mut ok = true;
+        for i in 0..n {
+            if unsafe { slot_occupied(s + i) } { ok = false; break; }
+        }
+        if ok { return s; }
+    }
 }
 
 /// Find the boot untyped capability: the first non-device untyped slot listed
@@ -127,4 +142,18 @@ pub unsafe fn move_cap(src: u64, dest: u64) -> Result<(), e::Error> {
 /// Delete a capability slot.
 pub unsafe fn delete(slot: u64) -> Result<(), e::Error> {
     e::cnode_delete(slot, e::ROOT_DEPTH as u64)
+}
+
+/// Retype one 4 KiB Frame from an arbitrary untyped (e.g. a device untyped
+/// granted by init for an MMIO window) into a fresh slot.
+pub unsafe fn create_frame_from(untyped: u64) -> Result<u64, e::Error> {
+    #[cfg(target_arch = "x86_64")]
+    let ty = e::OT_X86_4K;
+    #[cfg(target_arch = "aarch64")]
+    let ty = e::OT_ARM_SMALL_PAGE;
+    #[cfg(target_arch = "riscv64")]
+    let ty = e::OT_RISCV_4K_PAGE;
+    let slot = alloc_slot();
+    e::untyped_retype(untyped, ty, 12, e::SELF_CNODE, 0, 0, slot, 1)?;
+    Ok(slot)
 }

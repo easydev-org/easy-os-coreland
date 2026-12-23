@@ -8,11 +8,14 @@
 //! Startup capability convention (granted by init / the zone manager,
 //! described in the startup page from `easy-svc::startup`):
 //!
-//!   * cap[0] — virtio-mmio window VA the parent mapped into this VSpace
-//!     (a Frame from a device untyped mapped via `Page_Map`).
-//!   * cap[1] — a contiguous DMA arena Frame cap mapped into this VSpace; its
-//!     physical address is read with `Page_GetAddress`. All queues and data
-//!     buffers are bump-allocated inside it.
+//!   * cap[0] — the **device untyped** (seL4 device untyped, BootInfo
+//!     `isDevice=1`) covering the virtio-mmio window. The driver retypes a
+//!     4 KiB Frame from it and maps it read/write with `Page_Map` at
+//!     [`MMIO_VA`]; the kernel maps device Frames with device attributes
+//!     (PCD / Device-attr, NX). A pre-mapped VA is also accepted (tests).
+//!   * cap[1] — a contiguous DMA arena Frame cap; mapped read/write at
+//!     [`DMA_VA`], its physical base read with `Page_GetAddress`. All queues
+//!     and data buffers are bump-allocated inside it.
 //!   * cap[2] — request Endpoint cap.
 //!   * cap[3] — Reply object cap for the server loop.
 //!
@@ -26,6 +29,12 @@ use easyrt as e;
 use easy_svc::startup;
 use virtio_core::hal::{DmaBuf, HalTable};
 
+/// Fixed VA where the driver maps its MMIO window (top of the user range,
+/// outside image/stack/startup/ipc-buffer conventions).
+pub const MMIO_VA: u64 = 0x7000_0000_1000;
+/// Fixed VA where the DMA arena frame is mapped.
+pub const DMA_VA_FIXED: u64 = 0x7000_0000_0000;
+
 static MMIO_BASE: AtomicU64 = AtomicU64::new(0);
 static DMA_VA: AtomicU64 = AtomicU64::new(0);
 static DMA_PA: AtomicU64 = AtomicU64::new(0);
@@ -36,11 +45,32 @@ static DMA_FRAME: AtomicU64 = AtomicU64::new(0);
 /// Initialise the platform glue from the startup capabilities. Returns the
 /// MMIO VA base, or 0 when the window was not granted.
 pub unsafe fn init() -> u64 {
-    let mmio_va = startup::cap_slot(0).unwrap_or(0);
+    let cap0 = startup::cap_slot(0).unwrap_or(0);
+    let mut mmio_va = 0u64;
+    if cap0 != 0 {
+        match e::debug_cap_identify(cap0) {
+            // 1 = Untyped (device untyped): retype one Frame and Page_Map it.
+            1 => {
+                if let Ok(frame) = easy_svc::caps::create_frame_from(cap0) {
+                    if e::frame_map(frame, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
+                        mmio_va = MMIO_VA;
+                    }
+                }
+            }
+            // 6 = Frame already mapped by the parent (tests / legacy).
+            6 => {
+                if e::frame_map(cap0, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
+                    mmio_va = MMIO_VA;
+                }
+            }
+            // Any other non-zero value is treated as a ready-mapped VA.
+            _ => mmio_va = cap0,
+        }
+    }
     MMIO_BASE.store(mmio_va, Ordering::Relaxed);
     if let Some(cap) = startup::cap_slot(1) {
         if cap != 0 {
-            let va = 0x7000_0000_0000u64;
+            let va = DMA_VA_FIXED;
             let _ = e::frame_map(cap, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
             let pa = e::frame_get_address(cap).unwrap_or(0);
             let sz = 2u64 << 20;
