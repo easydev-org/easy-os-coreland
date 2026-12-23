@@ -66,6 +66,11 @@ pub struct InterfaceDecl {
     pub name: &'static [u8],
 }
 
+/// Restart policy for a service (init supervision).
+pub const RESTART_NEVER: u8 = 0;
+pub const RESTART_ON_FAULT: u8 = 1;
+pub const RESTART_ALWAYS: u8 = 2;
+
 /// The declarative manifest of one server.
 #[derive(Clone, Copy)]
 pub struct ServiceDecl {
@@ -74,6 +79,18 @@ pub struct ServiceDecl {
     /// Default argv (space-separated); manifest env as `K=V` lines.
     pub argv: &'static [u8],
     pub env: &'static [u8],
+    /// Declared version string (free-form, e.g. "0.1.0").
+    pub version: &'static [u8],
+    /// Service names this service depends on (space-separated); init starts
+    /// dependencies first and waits for them to signal ready.
+    pub deps: &'static [u8],
+    /// Scheduler resources: (budget, period) in ticks (0 = init default) and
+    /// priority (0 = init default).
+    pub sc_budget: u64,
+    pub sc_period: u64,
+    pub priority: u8,
+    /// Restart policy (`RESTART_*`).
+    pub restart: u8,
     pub provides: &'static [InterfaceDecl],
     pub requires: &'static [CapDecl],
 }
@@ -81,11 +98,19 @@ pub struct ServiceDecl {
 impl ServiceDecl {
     pub const fn new(name: &'static [u8], provides: &'static [InterfaceDecl],
                      requires: &'static [CapDecl]) -> ServiceDecl {
-        ServiceDecl { name, flags: 0, argv: b"", env: b"", provides, requires }
+        ServiceDecl { name, flags: 0, argv: b"", env: b"", version: b"0.1.0", deps: b"",
+            sc_budget: 0, sc_period: 0, priority: 0, restart: RESTART_ON_FAULT,
+            provides, requires }
     }
     pub const fn with_argv(mut self, argv: &'static [u8]) -> Self { self.argv = argv; self }
     pub const fn with_env(mut self, env: &'static [u8]) -> Self { self.env = env; self }
     pub const fn with_flags(mut self, flags: u32) -> Self { self.flags = flags; self }
+    pub const fn with_version(mut self, v: &'static [u8]) -> Self { self.version = v; self }
+    pub const fn with_deps(mut self, deps: &'static [u8]) -> Self { self.deps = deps; self }
+    pub const fn with_resources(mut self, budget: u64, period: u64, prio: u8) -> Self {
+        self.sc_budget = budget; self.sc_period = period; self.priority = prio; self
+    }
+    pub const fn with_restart(mut self, policy: u8) -> Self { self.restart = policy; self }
     pub const fn provides_interface(&self, kind: u16) -> bool {
         let mut i = 0;
         while i < self.provides.len() {

@@ -49,16 +49,16 @@ pub unsafe fn init() -> u64 {
     let mut mmio_va = 0u64;
     if cap0 != 0 {
         match e::debug_cap_identify(cap0) {
-            // 1 = Untyped (device untyped): retype one Frame and Page_Map it.
-            1 => {
+            // 2 = untyped_cap (device untyped): retype one Frame and Page_Map it.
+            2 => {
                 if let Ok(frame) = easy_svc::caps::create_frame_from(cap0) {
                     if e::frame_map(frame, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
                         mmio_va = MMIO_VA;
                     }
                 }
             }
-            // 6 = Frame already mapped by the parent (tests / legacy).
-            6 => {
+            // 1 = frame_cap already mapped by the parent (tests / legacy).
+            1 => {
                 if e::frame_map(cap0, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
                     mmio_va = MMIO_VA;
                 }

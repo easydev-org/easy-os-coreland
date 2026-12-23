@@ -7,3 +7,6 @@
 /build/*
 !/build/*.rs
 core.*
+
+# host manifest tool build output
+/easy-manifests/target

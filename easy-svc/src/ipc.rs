@@ -97,5 +97,5 @@ pub unsafe fn set_recv_slot(cnode: u64, index: u64, depth: u64) {
 
 /// Try to look up an interface capability granted at `slot`.
 pub unsafe fn has_cap(slot: u64) -> bool {
-    matches!(e::debug_cap_identify(slot), 1..=17)
+    matches!(e::debug_cap_identify(slot), 1..=24)
 }
