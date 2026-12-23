@@ -83,3 +83,9 @@ pub extern "C" fn _start() -> ! {
         // per_session: [0; e::MAX_SESSIONS],
     })
 }
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    easyrt::console_write(b"[panic]\n");
+    easyrt::exit(127)
+}

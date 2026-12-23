@@ -32,3 +32,9 @@ pub extern "C" fn _start() -> ! {
     e::log(0x6382 | (((ca as u64) & 0xf) << 16) | (((cb as u64) & 0xf) << 20));
     if ca == 0 && cb == 0 { e::log(0x6380); e::exit(0) } else { e::log(0x6383); e::exit(1) }
 }
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    easyrt::console_write(b"[panic]\n");
+    easyrt::exit(127)
+}

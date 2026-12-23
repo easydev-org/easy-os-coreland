@@ -344,3 +344,9 @@ pub extern "C" fn _start() -> ! {
     e::log(0xB0D1); // root task bring-up done
     loop { e::yield_now(); }
 }
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    easyrt::console_write(b"[panic]\n");
+    easyrt::exit(127)
+}

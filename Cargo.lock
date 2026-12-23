@@ -3,407 +3,157 @@
 version = 4
 
 [[package]]
-name = "adler2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
-
-[[package]]
-name = "bitflags"
-version = "1.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
-
-[[package]]
-name = "bootinit_rs"
+name = "console"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
  "easyrt",
- "manifest",
 ]
 
 [[package]]
-name = "byteorder"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
-
-[[package]]
-name = "calcclient_rs"
+name = "easy-abi"
 version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=sel4-align#8fe06449d405b8e802ab263701f2b98a8ac33417"
 
 [[package]]
-name = "calcserver_rs"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "cfg-if"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
-
-[[package]]
-name = "cowver"
+name = "easy-svc"
 version = "0.1.0"
 dependencies = [
  "easyrt",
 ]
 
 [[package]]
-name = "delegver"
+name = "easy-virtio"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
  "easyrt",
+ "virtio-core",
 ]
 
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-easyrt.git?branch=main#050a2c37b664378160e1bbf06b1dfede3ae99769"
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=sel4-align#8fe06449d405b8e802ab263701f2b98a8ac33417"
+dependencies = [
+ "easy-abi",
+]
 
 [[package]]
-name = "forkver"
+name = "fs-image"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
  "easyrt",
 ]
 
 [[package]]
-name = "fsconcver"
+name = "fs-minix"
 version = "0.1.0"
 dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "fsconcwver"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "fsver"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "hash32"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
-dependencies = [
- "byteorder",
-]
-
-[[package]]
-name = "heapless"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
-dependencies = [
- "hash32",
- "stable_deref_trait",
-]
-
-[[package]]
-name = "hello_rs"
-version = "0.1.0"
-dependencies = [
+ "easy-svc",
  "easyrt",
 ]
 
 [[package]]
-name = "httpsrv"
+name = "fs-sqfs"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
  "easyrt",
 ]
 
 [[package]]
-name = "hugever"
+name = "init"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
  "easyrt",
 ]
 
 [[package]]
-name = "idlver"
+name = "nameserver"
 version = "0.1.0"
 dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "init_rs"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "livever"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "locver"
-version = "0.1.0"
-dependencies = [
+ "easy-svc",
  "easyrt",
 ]
 
 [[package]]
-name = "managed"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
-
-[[package]]
-name = "manifest"
-version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?branch=main#819be974bf3b50be3cee4425078c5480bb503e14"
-
-[[package]]
-name = "minixfs_rs"
+name = "netstack"
 version = "0.1.0"
 dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "minixver"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "miniz_oxide"
-version = "0.8.9"
-source = "git+https://github.com/Frommi/miniz_oxide.git?tag=0.8.9#44e43c7786e379b2b1a7fde4aa0e63be719e583d"
-dependencies = [
- "adler2",
-]
-
-[[package]]
-name = "namever"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "netstack_rs"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
- "smoltcp",
-]
-
-[[package]]
-name = "reapver"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "resolverver"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "routever"
-version = "0.1.0"
-dependencies = [
+ "easy-svc",
  "easyrt",
 ]
 
 [[package]]
-name = "sessionver"
+name = "timer"
 version = "0.1.0"
 dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "simplefetch"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "skeletondemo"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "smoltcp"
-version = "0.11.0"
-source = "git+https://github.com/smoltcp-rs/smoltcp.git?tag=v0.11.0#ce420118efff83b47767389500ef1562f5074b55"
-dependencies = [
- "bitflags",
- "byteorder",
- "cfg-if",
- "heapless",
- "managed",
-]
-
-[[package]]
-name = "sqboot"
-version = "0.1.0"
-dependencies = [
+ "easy-svc",
  "easyrt",
 ]
 
 [[package]]
-name = "sqfs_rs"
+name = "vfsd"
 version = "0.1.0"
 dependencies = [
- "easyrt",
- "manifest",
- "miniz_oxide",
-]
-
-[[package]]
-name = "sqtest_rs"
-version = "0.1.0"
-dependencies = [
+ "easy-svc",
  "easyrt",
 ]
 
 [[package]]
-name = "stable_deref_trait"
-version = "1.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
-
-[[package]]
-name = "substarter"
+name = "virtio-blk"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
+ "easy-virtio",
  "easyrt",
+ "virtio-core",
 ]
 
 [[package]]
-name = "switchctl_rs"
+name = "virtio-core"
+version = "0.1.0"
+source = "git+https://github.com/easydev-org/easy-vm-virtio.git?rev=021ff3d6c8a04f808ad64dbd67fea9e727049dd0#021ff3d6c8a04f808ad64dbd67fea9e727049dd0"
+
+[[package]]
+name = "virtio-gpu"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
+ "easy-virtio",
  "easyrt",
- "manifest",
+ "virtio-core",
 ]
 
 [[package]]
-name = "tcpver"
+name = "virtio-input"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
+ "easy-virtio",
  "easyrt",
- "manifest",
+ "virtio-core",
 ]
 
 [[package]]
-name = "virtio_blk_rs"
+name = "virtio-net"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
+ "easy-virtio",
  "easyrt",
- "manifest",
+ "virtio-core",
 ]
 
 [[package]]
-name = "virtio_gpu_rs"
+name = "virtio-rng"
 version = "0.1.0"
 dependencies = [
+ "easy-svc",
+ "easy-virtio",
  "easyrt",
-]
-
-[[package]]
-name = "virtio_input_rs"
-version = "0.1.0"
-dependencies = [
- "easyrt",
-]
-
-[[package]]
-name = "vmm_rs"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "wayland"
-version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-userland.git?branch=main#819be974bf3b50be3cee4425078c5480bb503e14"
-
-[[package]]
-name = "wayland_client_rs"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "wayland",
-]
-
-[[package]]
-name = "wayland_compositor_rs"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "wayland",
-]
-
-[[package]]
-name = "zoneadm"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "zonemgr_rs"
-version = "0.1.0"
-dependencies = [
- "easyrt",
- "manifest",
-]
-
-[[package]]
-name = "zonever"
-version = "0.1.0"
-dependencies = [
- "easyrt",
+ "virtio-core",
 ]

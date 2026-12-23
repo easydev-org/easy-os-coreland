@@ -1,0 +1,47 @@
+//! virtio-rng — ring-3 random-number device server built on virtio-core.
+//!
+//!   OP_READ (0x40): arg = length, extra cap 0 = mapped buffer VA -> bytes read
+
+#![no_std]
+#![no_main]
+#![allow(unsafe_code)]
+
+use easyrt as e;
+use easy_svc::{session, Request, Server};
+
+const OP_READ: u32 = 0x40;
+
+struct RngSrv;
+
+impl Server for RngSrv {
+    fn handle(&mut self, req: Request) -> session::Action {
+        let r: Result<u64, u32> = unsafe {
+            let len = req.arg as usize;
+            let va = req.cap(0) as *mut u8;
+            if va.is_null() || len == 0 { Err(easy_svc::errno::EINVAL) }
+            else {
+                let rc = virtio_core::rng_dev::virtio_rng_read(va, len);
+                if rc >= 0 { Ok(rc as u64) } else { Err(easy_svc::errno::EIO) }
+            }
+        };
+        session::Action::Reply(session::reply_result(r))
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn _start(_bi: u64) -> ! {
+    unsafe {
+        let base = easy_virtio::init();
+        if base == 0 { e::console_write(b"[virtio-rng] no mmio window\n"); e::exit(1); }
+        if virtio_core::rng_dev::virtio_rng_init(easy_virtio::hal(), base as usize) != 0 {
+            e::console_write(b"[virtio-rng] init failed\n"); e::exit(1);
+        }
+    }
+    let (ep, rep) = match easy_virtio::server_caps() {
+        Some(v) => v,
+        None => { e::console_write(b"[virtio-rng] missing server caps\n"); e::exit(1); }
+    };
+    session::serve(ep, rep, RngSrv)
+}
+
+

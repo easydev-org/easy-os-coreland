@@ -1,0 +1,130 @@
+//! Capability slot management and object creation on the seL4 ABI.
+//!
+//! A server receives a large root CNode from init and a boot Untyped
+//! capability; it allocates its own objects (endpoints, notifications, frames,
+//! reply objects, child TCBs) with `Untyped_Retype` into its own CNode slots.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use easyrt as e;
+
+/// First slot easy-svc hands out for dynamic objects. Slots 0..=15 are the
+/// seL4 initial caps; init-granted capabilities (endpoints, untyped, ...) are
+/// placed by init at fixed slots starting at [`STARTUP_CAP_BASE`].
+pub const DYNAMIC_SLOT_BASE: u64 = 64;
+/// Init places service interface capabilities at this slot base (slot = base
+/// + interface index), matching the startup page cap table.
+pub const STARTUP_CAP_BASE: u64 = 16;
+
+/// Monotonic slot allocator for this thread/service.
+pub struct SlotPool {
+    next: u64,
+}
+impl SlotPool {
+    pub const fn new() -> Self { SlotPool { next: DYNAMIC_SLOT_BASE } }
+    pub fn alloc(&mut self) -> u64 {
+        let s = self.next;
+        self.next += 1;
+        s
+    }
+    pub fn reserve(&mut self, n: u64) -> u64 {
+        let s = self.next;
+        self.next += n;
+        s
+    }
+}
+
+static NEXT_SLOT: AtomicU64 = AtomicU64::new(DYNAMIC_SLOT_BASE);
+
+/// Allocate a fresh slot from the process-wide allocator.
+pub fn alloc_slot() -> u64 {
+    NEXT_SLOT.fetch_add(1, Ordering::Relaxed)
+}
+/// Allocate `n` contiguous slots; returns the first.
+pub fn alloc_slots(n: u64) -> u64 {
+    NEXT_SLOT.fetch_add(n, Ordering::Relaxed)
+}
+
+/// Find the boot untyped capability: the first non-device untyped slot listed
+/// in BootInfo.
+pub fn boot_untyped() -> u64 {
+    unsafe {
+        let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
+        let n = (end.saturating_sub(start)).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64) as usize;
+        let mut best = start;
+        let mut best_bits = 0u64;
+        for i in 0..n {
+            let (_, bits, dev) = e::bootinfo_untyped_desc(i);
+            if !dev && bits > best_bits { best_bits = bits; best = start + i as u64; }
+        }
+        best
+    }
+}
+
+/// Retype one object of `ty` (seL4 object type) with `size_bits` from the boot
+/// untyped into a fresh slot in our root CNode. Returns the slot.
+pub unsafe fn create(ty: u64, size_bits: u64) -> Result<u64, e::Error> {
+    let slot = alloc_slot();
+    let ut = boot_untyped();
+    e::untyped_retype(ut, ty, size_bits, e::SELF_CNODE, 0, 0, slot, 1)?;
+    Ok(slot)
+}
+
+pub unsafe fn create_endpoint() -> Result<u64, e::Error> { create(e::OT_ENDPOINT, e::ENDPOINT_BITS as u64) }
+pub unsafe fn create_notification() -> Result<u64, e::Error> { create(e::OT_NOTIFICATION, e::NOTIFICATION_BITS as u64) }
+pub unsafe fn create_reply() -> Result<u64, e::Error> { create(e::OT_REPLY, e::REPLY_BITS as u64) }
+
+/// Create a 4 KiB frame; returns its cap slot.
+pub unsafe fn create_frame() -> Result<u64, e::Error> {
+    #[cfg(target_arch = "x86_64")]
+    let ty = e::OT_X86_4K;
+    #[cfg(target_arch = "aarch64")]
+    let ty = e::OT_ARM_SMALL_PAGE;
+    #[cfg(target_arch = "riscv64")]
+    let ty = e::OT_RISCV_4K_PAGE;
+    create(ty, 12)
+}
+
+/// Create `n` contiguous 4 KiB frames; returns the first slot.
+pub unsafe fn create_frames(n: u64) -> Result<u64, e::Error> {
+    #[cfg(target_arch = "x86_64")]
+    let ty = e::OT_X86_4K;
+    #[cfg(target_arch = "aarch64")]
+    let ty = e::OT_ARM_SMALL_PAGE;
+    #[cfg(target_arch = "riscv64")]
+    let ty = e::OT_RISCV_4K_PAGE;
+    let slot = alloc_slots(n);
+    let ut = boot_untyped();
+    e::untyped_retype(ut, ty, 12, e::SELF_CNODE, 0, 0, slot, n)?;
+    Ok(slot)
+}
+
+/// Create a TCB + SchedContext pair for a new thread, configure its CSpace /
+/// VSpace / IPC buffer and initial entry/stack. Returns the TCB cap slot.
+pub unsafe fn create_thread(
+    entry: u64, stack_top: u64,
+    cspace: u64, vspace: u64, ipc_buffer: u64, ipc_frame: u64,
+    sc: u64, fault_ep: u64, priority: u64,
+) -> Result<u64, e::Error> {
+    let tcb = create(e::OT_TCB, 0)?;
+    e::tcb_configure(tcb, cspace, 0, vspace, 0, ipc_buffer, ipc_frame)?;
+    e::tcb_set_sched_params(tcb, e::SELF_TCB, priority, priority, sc, fault_ep)?;
+    e::tcb_write_registers(tcb, false, 3, &[entry, stack_top, 0x202])?;
+    Ok(tcb)
+}
+
+/// Mint a copy of capability `src` into `dest` with `rights` (and optional
+/// badge) in our root CNode.
+pub unsafe fn mint(src: u64, dest: u64, rights: u64, badge: u64) -> Result<(), e::Error> {
+    e::cnode_mint(dest, e::ROOT_DEPTH as u64, e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
+                  rights, badge, e::SELF_CNODE)
+}
+
+/// Move a capability between slots of our root CNode.
+pub unsafe fn move_cap(src: u64, dest: u64) -> Result<(), e::Error> {
+    e::cnode_move(dest, e::ROOT_DEPTH as u64, e::SELF_CNODE, src, e::ROOT_DEPTH as u64, e::SELF_CNODE)
+}
+
+/// Delete a capability slot.
+pub unsafe fn delete(slot: u64) -> Result<(), e::Error> {
+    e::cnode_delete(slot, e::ROOT_DEPTH as u64)
+}

@@ -1,49 +1,22 @@
 [workspace]
-exclude = ["easyemu_vmm_rs"]
 resolver = "2"
 members = [
-
-    "simplefetch",
-    "minixver",
-    "tcpver",
-    "fsver",
-    "fsconcver",
-    "fsconcwver",
-    "bootinit_rs",
-    "calcclient_rs",
-    "calcserver_rs",
-    "idlver",
-    "init_rs",
-    "sessionver",
-    "namever",
-    "livever",
-    "reapver",
-    "skeletondemo",
-    "resolverver",
-    "routever",
-    "minixfs_rs",
-    "netstack_rs",
-    "sqfs_rs",
-    "switchctl_rs",
-    "zonemgr_rs",
-    "delegver",
-    "cowver",
-    "forkver",
-    "hugever",
-    "zonever",
-    "zoneadm",
-    "virtio_blk_rs",
-    "hello_rs",
-    "virtio_gpu_rs",
-    "virtio_input_rs",
-    "vmm_rs",
-    "wayland_compositor_rs",
-    "wayland_client_rs",
-    "sqboot",
-    "sqtest_rs",
-    "httpsrv",
-    "substarter",
-    "locver",
+    "easy-svc",
+    "easy-virtio",
+    "init",
+    "vfsd",
+    "fs-image",
+    "fs-minix",
+    "fs-sqfs",
+    "virtio-blk",
+    "virtio-net",
+    "virtio-gpu",
+    "virtio-input",
+    "virtio-rng",
+    "netstack",
+    "console",
+    "timer",
+    "nameserver",
 ]
 
 [profile.release]
@@ -51,11 +24,6 @@ panic = "abort"
 opt-level = 2
 
 [workspace.dependencies]
-# All shared crates are pinned by git so the workspace builds from any checkout
-# (no requirement that sibling repos be checked out at particular relative paths).
-easyrt = { git = "https://github.com/easydev-org/easy-os-easyrt.git", branch = "main" }
-stdcompat = { git = "https://github.com/easydev-org/easy-os-stdcompat.git", branch = "main" }
-manifest = { git = "https://github.com/easydev-org/easy-os-userland.git", branch = "main" }
-wayland = { git = "https://github.com/easydev-org/easy-os-userland.git", branch = "main" }
+easyrt = { git = "https://github.com/easydev-org/easy-os-kernel.git", branch = "sel4-align", default-features = false }
+virtio-core = { git = "https://github.com/easydev-org/easy-vm-virtio.git", rev = "021ff3d6c8a04f808ad64dbd67fea9e727049dd0", package = "virtio-core", default-features = false }
 smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","medium-ip","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
-miniz_oxide = { git = "https://github.com/Frommi/miniz_oxide.git", tag = "0.8.9", default-features = false, package = "miniz_oxide" }

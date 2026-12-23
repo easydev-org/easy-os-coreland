@@ -72,3 +72,9 @@ fn server_main() -> ! {
     e::log(0x61FF);
     e::exit(0)
 }
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    easyrt::console_write(b"[panic]\n");
+    easyrt::exit(127)
+}

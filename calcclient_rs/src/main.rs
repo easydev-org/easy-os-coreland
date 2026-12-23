@@ -57,3 +57,8 @@ pub extern "C" fn _start() -> ! {
     sess.stop();
     e::exit(if ok { 0 } else { 1 })
 }
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    easyrt::console_write(b"[panic]\n");
+    easyrt::exit(127)
+}

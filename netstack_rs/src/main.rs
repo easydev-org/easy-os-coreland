@@ -929,3 +929,9 @@ fn do_read(s: &mut TcpSocket, buf: &mut [u8], n: usize) -> u64 {
 }
 
 fn now() -> Instant { Instant::from_millis(e::clock_millis() as i64) }
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    easyrt::console_write(b"[panic]\n");
+    easyrt::exit(127)
+}

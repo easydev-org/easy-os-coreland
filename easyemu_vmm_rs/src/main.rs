@@ -176,3 +176,9 @@ pub extern "C" fn _start() -> ! {
     easyrt::log(LOG_OK);
     easyrt::exit(0);
 }
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    easyrt::console_write(b"[panic]\n");
+    easyrt::exit(127)
+}
