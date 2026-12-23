@@ -1,78 +1,152 @@
-//! vfsd — the shared VFS/file-service daemon.
+//! vfsd — the shared VFS daemon (ring 3).
 //!
-//! One implementation of the FsSession protocol (`easy-svc::fs`) that fronts a
-//! lower filesystem server (fs-image / fs-minix / fs-sqfs) and adds a small
-//! writable overlay in a shared memory region. Every client (linuxserver,
-//! init's ELF loader, cube) talks to `vfsd`; backends only implement raw file
-//! ops.
+//! Serves the FsSession protocol (`easy_svc::fsd::FsSession`) on top of
+//! [`vfsd::Overlay`]: a writable copy-on-write overlay whose lower backend is
+//! a lower filesystem server (fs-image / fs-minix / fs-sqfs) reached through
+//! IPC.
 //!
-//! Startup caps (via easy-svc startup page):
-//!   cap[0] = OPEN endpoint (session factory)
+//! Startup caps:
+//!   cap[0] = request endpoint (clients)
 //!   cap[1] = Reply object
-//!   cap[2] = lower fs OPEN endpoint (optional; 0 = in-memory only)
-//!   cap[3] = a 4 MiB frame: in-memory overlay data area
+//!   cap[2] = lower fs request endpoint (0 = in-memory overlay only)
+//!   cap[3] = lower fs Reply object
+//!   cap[4] = a 4 KiB frame mapped at `SHM_VA` in BOTH vfsd and the lower
+//!            server (shared session data frame for forwarded requests)
+//!   cap[5] = a 32 MiB frame: overlay data arena
+//!   cap[6] = a 32 KiB frame: overlay path storage
 
 #![no_std]
 #![no_main]
 #![allow(unsafe_code)]
 
 use easyrt as e;
-use easy_svc::{fs, ipc, session, startup, Request, Server};
+use easy_svc::fs::Lower;
+use easy_svc::{errno, fs, fsd, session, startup, Request, Server};
 
-const MAX_SESSIONS: usize = 16;
-const MAX_FILES: usize = 32;
-const OVERLAY_SZ: usize = 4 << 20;
+const SHM_VA: u64 = 0x7000_0000_2000;
+const ARENA_VA: u64 = 0x7000_1000_0000;
+const ARENA_LEN: usize = 32 << 20;
+const PATHS_VA: u64 = 0x7000_2000_0000;
+const PATHS_LEN: usize = 32 << 10;
 
-#[derive(Clone, Copy)]
-struct File { used: bool, len: usize, off: usize, ro: bool, open_ep: u64, lower_h: u64 }
-const EMPTY_FILE: File = File { used: false, len: 0, off: 0, ro: true, open_ep: 0, lower_h: 0 };
+/// Lower filesystem reached by IPC to a lower fs server.
+struct IpcLower { ep: u64, rep: u64, shm: *mut u8 }
 
-static mut OVERLAY_VA: usize = 0;
-static mut FILES: [File; MAX_FILES] = [EMPTY_FILE; MAX_FILES];
-static mut NEXT_OFF: usize = 0;
+// The IpcLower above needs the reply word from the Call; easyrt's Call puts
+// the reply into this thread's IPC buffer (read with ipc_get_msg). Rebuild a
+// minimal version matching that behaviour.
+unsafe fn put_path(frame: *mut u8, path: &[u8]) {
+    let copy = core::cmp::min(path.len(), fs::SESS_HDR - 1);
+    core::ptr::copy_nonoverlapping(path.as_ptr(), frame, copy);
+    *frame.add(copy) = 0;
+}
 
-struct VfsSrv { open_ep: u64, lower: u64 }
+/// One FsSession Call to the lower fs server. The request/response data frame
+/// is `args[2]` bytes at the fixed shared VA `SHM_VA` (mapped in both
+/// processes). Returns the raw one-word reply envelope.
+unsafe fn ipc_call(ep: u64, op: u32, args: [u64; 4], frame: *mut u8, frame_len: usize) -> u64 {
+    let mut base = args;
+    base[2] = frame_len as u64;
+    let info = e::mi_new(op as u64, 0, 1, 4);
+    e::call(ep, info, &base, &[frame as u64]);
+    let mut out = [0u64; 4];
+    let _ = e::ipc_get_msg(&mut out);
+    out[0]
+}
+
+fn check(r: u64) -> Result<u64, u32> {
+    if r & (1 << 63) != 0 { Err((r & 0xffff_ffff) as u32) } else { Ok(r) }
+}
+
+impl Lower for IpcLower {
+    fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
+        unsafe {
+            put_path(self.shm, path);
+            let r = check(ipc_call(self.ep, fs::OP_STAT, [0; 4], self.shm, fs::SESS_HDR))?;
+            Ok(fs::decode_stat(r))
+        }
+    }
+    fn read_at(&mut self, path: &[u8], off: usize, out: &mut [u8]) -> Result<usize, u32> {
+        unsafe {
+            let frame = self.shm;
+            put_path(frame, path);
+            let n = core::cmp::min(out.len(), 4096);
+            let r = check(ipc_call(self.ep, fs::OP_READ_AT, [off as u64, n as u64, 0, 0], frame, fs::SESS_HDR + n))?;
+            let got = core::cmp::min(r as usize, out.len());
+            core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
+            Ok(got)
+        }
+    }
+    fn readlink(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        unsafe {
+            let frame = self.shm;
+            put_path(frame, path);
+            let n = core::cmp::min(out.len(), 4096);
+            let r = check(ipc_call(self.ep, fs::OP_READLINK, [n as u64, 0, 0, 0], frame, fs::SESS_HDR + n))?;
+            let got = core::cmp::min(r as usize, out.len());
+            core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
+            Ok(got)
+        }
+    }
+    fn readdir(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        unsafe {
+            let frame = self.shm;
+            put_path(frame, path);
+            let n = core::cmp::min(out.len(), 4096);
+            let r = check(ipc_call(self.ep, fs::OP_READDIR, [n as u64, 0, 0, 0], frame, fs::SESS_HDR + n))?;
+            let got = core::cmp::min(r as usize, out.len());
+            core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
+            Ok(got)
+        }
+    }
+}
+
+struct VfsSrv {
+    ov: vfsd::Overlay<IpcLower>,
+    sess: fsd::FsSession,
+}
 
 impl Server for VfsSrv {
     fn handle(&mut self, req: Request) -> session::Action {
-        let r: Result<u64, u32> = unsafe {
-            match req.op {
-                fs::OP_CLOSE_SESSION => { let _ = req; Ok(0) }
-                fs::OP_SIZE => {
-                    let slot = find_open(self.lower, req.cap(0));
-                    let _ = slot;
-                    Ok(0)
-                }
-                // Forward unknown ops to the lower backend when present.
-                _ => Err(easy_svc::errno::ENOSYS),
-            }
-        };
-        session::Action::Reply(session::reply_result(r))
+        let va = req.cap(0);
+        let len = req.word(2) as usize;
+        let rep = unsafe { self.sess.handle(&mut self.ov, &req, va as *mut u8, len) };
+        session::Action::Reply(rep)
     }
 }
 
-fn find_open(_lower: u64, _cap: u64) -> usize { 0 }
-
-#[no_mangle]
-pub extern "C" fn _start(_bi: u64) -> ! {
-    let open_ep = startup::cap_slot(0).unwrap_or(0);
-    let reply = startup::cap_slot(1).unwrap_or(0);
-    let lower = startup::cap_slot(2).unwrap_or(0);
-    if let Some(va) = startup::cap_slot(3) {
-        if va != 0 {
-            let frame = va;
-            let map_va = 0x7000_0000_0000u64;
-            let _ = unsafe { e::frame_map(frame, e::SELF_VSPACE, map_va, e::CAP_READ_WRITE, 0) };
-            unsafe { OVERLAY_VA = map_va as usize; }
+fn main() -> ! {
+    unsafe {
+        let ep = startup::cap_slot(0).unwrap_or(0);
+        let reply = startup::cap_slot(1).unwrap_or(0);
+        let lower_ep = startup::cap_slot(2).unwrap_or(0);
+        let lower_rep = startup::cap_slot(3).unwrap_or(0);
+        let shm_cap = startup::cap_slot(4).unwrap_or(0);
+        let arena_cap = startup::cap_slot(5).unwrap_or(0);
+        let paths_cap = startup::cap_slot(6).unwrap_or(0);
+        if ep == 0 || reply == 0 || arena_cap == 0 || paths_cap == 0 {
+            e::console_write(b"[vfsd] missing caps\n");
+            e::exit(1);
         }
+        let _ = e::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
+        let _ = e::frame_map(paths_cap, e::SELF_VSPACE, PATHS_VA, e::CAP_READ_WRITE, 0);
+        if shm_cap != 0 {
+            let _ = e::frame_map(shm_cap, e::SELF_VSPACE, SHM_VA, e::CAP_READ_WRITE, 0);
+        }
+        let arena = core::slice::from_raw_parts_mut(ARENA_VA as *mut u8, ARENA_LEN);
+        let paths = core::slice::from_raw_parts_mut(PATHS_VA as *mut u8, PATHS_LEN);
+        let shm = if shm_cap != 0 { SHM_VA as *mut u8 } else { core::ptr::null_mut() };
+        let lower = IpcLower { ep: lower_ep, rep: lower_rep, shm };
+        let srv = VfsSrv { ov: vfsd::Overlay::new(lower, arena, paths), sess: fsd::FsSession::new() };
+        let _ = shm;
+        session::serve(ep, reply, srv)
     }
-    if open_ep == 0 || reply == 0 { e::console_write(b"[vfsd] missing caps\n"); e::exit(1); }
-    session::serve(open_ep, reply, VfsSrv { open_ep, lower })
 }
 
+e::easy_entry!(main);
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    easyrt::console_write(b"[panic]\n");
-    easyrt::exit(127)
+    e::console_write(b"[vfsd] panic\n");
+    e::exit(127)
 }

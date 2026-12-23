@@ -32,4 +32,5 @@ opt-level = 2
 [workspace.dependencies]
 easyrt = { git = "https://github.com/easydev-org/easy-os-kernel.git", branch = "sel4-align", default-features = false }
 virtio-core = { git = "https://github.com/easydev-org/easy-vm-virtio.git", rev = "021ff3d6c8a04f808ad64dbd67fea9e727049dd0", package = "virtio-core", default-features = false }
+miniz_oxide = { version = "0.9.1", default-features = false }
 smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","medium-ip","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }

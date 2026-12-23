@@ -1,0 +1,213 @@
+//! Host tests for the writable overlay (`vfsd::Overlay`) over a read-only
+//! in-memory lower fs, plus the shared FsSession dispatcher on top.
+#![cfg(test)]
+
+use super::*;
+use core::prelude::v1::*;
+use std::string::String;
+use std::vec;
+use std::vec::Vec;
+use std::boxed::Box;
+use easy_svc::fs::{self, Lower, KIND_DIR, KIND_FILE, SESS_HDR};
+use easy_svc::fsd::FsSession;
+use easy_svc::ipc;
+use easy_svc::session::Request;
+
+/// Tiny read-only lower filesystem: fixed files and dirs in a table.
+struct LowerMem {
+    files: Vec<(&'static str, Vec<u8>)>,
+    dirs: Vec<&'static str>,
+    links: Vec<(&'static str, Vec<u8>)>,
+}
+impl Lower for LowerMem {
+    fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
+        let p = core::str::from_utf8(path).map_err(|_| 2u32)?;
+        if p == "/" || self.dirs.iter().any(|d| *d == p) { return Ok((KIND_DIR, 0)); }
+        if let Some((_, d)) = self.files.iter().find(|(n, _)| *n == p) { return Ok((KIND_FILE, d.len() as u64)); }
+        if let Some((_, t)) = self.links.iter().find(|(n, _)| *n == p) { return Ok((KIND_SYMLINK, t.len() as u64)); }
+        Err(2)
+    }
+    fn read_at(&mut self, path: &[u8], off: usize, out: &mut [u8]) -> Result<usize, u32> {
+        let p = core::str::from_utf8(path).map_err(|_| 2u32)?;
+        match self.files.iter().find(|(n, _)| *n == p) {
+            Some((_, d)) => {
+                if off >= d.len() { return Ok(0); }
+                let k = core::cmp::min(out.len(), d.len() - off);
+                out[..k].copy_from_slice(&d[off..off + k]);
+                Ok(k)
+            }
+            None => Err(2),
+        }
+    }
+    fn readlink(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        let p = core::str::from_utf8(path).map_err(|_| 2u32)?;
+        match self.links.iter().find(|(n, _)| *n == p) {
+            Some((_, t)) => { let k = core::cmp::min(out.len(), t.len()); out[..k].copy_from_slice(&t[..k]); Ok(k) }
+            None => Err(2),
+        }
+    }
+    fn readdir(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        let p = core::str::from_utf8(path).map_err(|_| 2u32)?;
+        let mut w = 0usize;
+        let push = |out: &mut [u8], w: &mut usize, kind: u8, name: &str| -> bool {
+            let n = name.as_bytes();
+            if *w + 2 + n.len() > out.len() { return false; }
+            out[*w] = kind; out[*w + 1] = n.len() as u8;
+            out[*w + 2..*w + 2 + n.len()].copy_from_slice(n);
+            *w += 2 + n.len();
+            true
+        };
+        let mut entries: Vec<(u8, String)> = Vec::new();
+        for (n, _) in &self.files {
+            if fs::parent(n.as_bytes()) == path { entries.push((KIND_FILE, fs::basename(n.as_bytes()).iter().map(|&c| c as char).collect())); }
+        }
+        for n in &self.dirs {
+            if *n != "/" && fs::parent(n.as_bytes()) == path { entries.push((KIND_DIR, fs::basename(n.as_bytes()).iter().map(|&c| c as char).collect())); }
+        }
+        for (n, _) in &self.links {
+            if fs::parent(n.as_bytes()) == path { entries.push((KIND_SYMLINK, fs::basename(n.as_bytes()).iter().map(|&c| c as char).collect())); }
+        }
+        let _ = p;
+        for (k, name) in entries { if !push(out, &mut w, k, &name) { break; } }
+        Ok(w)
+    }
+}
+
+fn lower() -> LowerMem {
+    LowerMem {
+        files: vec![("/etc/hosts", b"127.0.0.1 localhost\n".to_vec()), ("/hello", b"hello".to_vec())],
+        dirs: vec!["/", "/etc"],
+        links: vec![("/etc/link", b"hosts".to_vec())],
+    }
+}
+
+fn arena() -> &'static mut [u8] { Box::leak(vec![0u8; 1 << 20].into_boxed_slice()) }
+fn paths() -> &'static mut [u8] { Box::leak(vec![0u8; 64 * 1024].into_boxed_slice()) }
+
+fn req(op: u32, arg: u32, word0: u64) -> Request {
+    let mut w = [0u64; ipc::MSG_WORDS];
+    w[0] = word0;
+    Request { op, arg, words: w, nwords: 1, caps: [0; 3], ncaps: 0, badge: 1 }
+}
+fn frame(path: &str, data: usize) -> Vec<u8> {
+    let mut f = vec![0u8; SESS_HDR + data.max(64)];
+    f[..path.len()].copy_from_slice(path.as_bytes());
+    f
+}
+
+#[test]
+fn read_through_to_lower() {
+    let mut ov = Overlay::new(lower(), arena(), paths());
+    assert_eq!(ov.stat(b"/etc/hosts").unwrap(), (KIND_FILE, 20));
+    let mut b = [0u8; 32];
+    assert_eq!(ov.read_at(b"/etc/hosts", 0, &mut b).unwrap(), 20);
+    assert_eq!(&b[..20], b"127.0.0.1 localhost\n");
+    assert_eq!(ov.read_at(b"/etc/hosts", 10, &mut b).unwrap(), 10);
+    assert_eq!(&b[..10], b"localhost\n");
+    let mut t = [0u8; 16];
+    let n = ov.readlink(b"/etc/link", &mut t).unwrap();
+    assert_eq!(&t[..n], b"hosts");
+    assert_eq!(ov.stat(b"/nope").unwrap_err(), easy_svc::errno::ENOENT);
+    // readdir merges lower entries
+    let mut d = [0u8; 128];
+    let n = ov.readdir(b"/", &mut d).unwrap();
+    let mut names = Vec::new();
+    let mut o = 0;
+    while o < n { let l = d[o + 1] as usize; names.push(String::from_utf8(d[o + 2..o + 2 + l].to_vec()).unwrap()); o += 2 + l; }
+    names.sort();
+    assert_eq!(names, vec!["etc", "hello"]);
+}
+
+#[test]
+fn copy_on_write_and_whiteout() {
+    let mut ov = Overlay::new(lower(), arena(), paths());
+    // write existing lower file -> copy up, lower untouched in later reads
+    assert_eq!(ov.write_at(b"/hello", 0, b"HE").unwrap(), 2);
+    assert_eq!(ov.stat(b"/hello").unwrap(), (KIND_FILE, 5));
+    let mut b = [0u8; 16];
+    assert_eq!(ov.read_at(b"/hello", 0, &mut b).unwrap(), 5);
+    assert_eq!(&b[..5], b"HEllo");
+    // create new file
+    assert_eq!(ov.write_at(b"/new", 0, b"abc").unwrap(), 3);
+    assert_eq!(ov.stat(b"/new").unwrap(), (KIND_FILE, 3));
+    // append past end with zero fill
+    assert_eq!(ov.write_at(b"/new", 5, b"z").unwrap(), 1);
+    assert_eq!(ov.read_at(b"/new", 0, &mut b).unwrap(), 6);
+    assert_eq!(&b[..6], b"abc\0\0z");
+    // truncate down and extend
+    ov.truncate(b"/new", 2).unwrap();
+    assert_eq!(ov.stat(b"/new").unwrap().1, 2);
+    ov.truncate(b"/new", 4).unwrap();
+    assert_eq!(ov.read_at(b"/new", 0, &mut b).unwrap(), 4);
+    assert_eq!(&b[..4], b"ab\0\0");
+    // unlink a lower file -> hidden (whiteout), still in lower but invisible
+    ov.unlink(b"/etc/hosts").unwrap();
+    assert_eq!(ov.stat(b"/etc/hosts").unwrap_err(), easy_svc::errno::ENOENT);
+    assert_eq!(ov.stat(b"/hello").unwrap().1, 5);
+    // readdir /etc no longer lists hosts
+    let mut d = [0u8; 128];
+    let n = ov.readdir(b"/etc", &mut d).unwrap();
+    let mut names = Vec::new();
+    let mut o = 0;
+    while o < n { let l = d[o + 1] as usize; names.push(String::from_utf8(d[o + 2..o + 2 + l].to_vec()).unwrap()); o += 2 + l; }
+    assert_eq!(names, vec!["link"]);
+    // recreate a deleted lower file
+    assert_eq!(ov.write_at(b"/etc/hosts", 0, b"x").unwrap(), 1);
+    assert_eq!(ov.stat(b"/etc/hosts").unwrap(), (KIND_FILE, 1));
+    // mkdir/unlink dirs
+    ov.mkdir(b"/etc/newdir").unwrap();
+    assert_eq!(ov.stat(b"/etc/newdir").unwrap().0, KIND_DIR);
+    assert_eq!(ov.mkdir(b"/etc/newdir").unwrap_err(), easy_svc::errno::EEXIST);
+    assert_eq!(ov.unlink(b"/etc").unwrap_err(), easy_svc::errno::ENOTEMPTY);
+    ov.unlink(b"/etc/newdir").unwrap();
+    assert_eq!(ov.stat(b"/etc/newdir").unwrap_err(), easy_svc::errno::ENOENT);
+    // rename in overlay
+    assert_eq!(ov.write_at(b"/a", 0, b"data").unwrap(), 4);
+    ov.rename(b"/a", b"/b").unwrap();
+    assert_eq!(ov.stat(b"/a").unwrap_err(), easy_svc::errno::ENOENT);
+    let mut bb = [0u8; 8];
+    assert_eq!(ov.read_at(b"/b", 0, &mut bb).unwrap(), 4);
+    assert_eq!(&bb[..4], b"data");
+}
+
+#[test]
+fn fs_session_through_overlay() {
+    let mut ov = Overlay::new(lower(), arena(), paths());
+    let mut s = FsSession::new();
+    let mut f = frame("/etc/hosts", 64);
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_STAT, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(fs::decode_stat(r.value()), (KIND_FILE, 20));
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_READ, 32, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 20);
+    assert_eq!(&f[SESS_HDR..SESS_HDR + 20], b"127.0.0.1 localhost\n");
+    // WRITE through the protocol + readback
+    let mut f = frame("/etc/hosts", 64);
+    f[SESS_HDR..SESS_HDR + 5].copy_from_slice(b"10.0.");
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_WRITE, 5, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 5);
+    let mut f = frame("/etc/hosts", 64);
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_READ, 64, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 20);
+    assert_eq!(&f[SESS_HDR..SESS_HDR + 5], b"10.0.");
+    // SET_ROOT /etc -> /hosts resolves
+    let mut f = frame("/etc", 64);
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_SET_ROOT, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 1);
+    let mut f = frame("/hosts", 64);
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_SIZE, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 20);
+    // MKDIR / RENAME / UNLINK through protocol
+    let mut f = frame("/d", 64);
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_MKDIR, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 0);
+    let mut f = frame("/hosts", 64);
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_UNLINK, 0, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 0);
+    assert_eq!(ov.stat(b"/etc/hosts").unwrap_err(), easy_svc::errno::ENOENT);
+    // create a file through the protocol in the new dir
+    let mut f = frame("/d/f.txt", 64);
+    f[SESS_HDR..SESS_HDR + 2].copy_from_slice(b"ok");
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_WRITE, 2, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 2);
+    assert_eq!(ov.stat(b"/etc/d/f.txt").unwrap(), (KIND_FILE, 2));
+}

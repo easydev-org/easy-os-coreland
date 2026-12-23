@@ -1,0 +1,350 @@
+//! vfsd — the shared VFS daemon: a writable overlay (`Lower`) over a lower
+//! filesystem (`fs-image` / `fs-sqfs` / `fs-minix`).
+//!
+//! Semantics (copy-on-write, flat byte arena):
+//!   * reads check the overlay first; if the path is absent there (or hidden by
+//!     a whiteout) the lower backend is consulted;
+//!   * the first write to a lower file copies its content into the overlay,
+//!     later writes patch the overlay copy;
+//!   * unlink of a lower path records a whiteout (`KIND_WHITEOUT`) so the lower
+//!     entry is hidden; mkdir/create/rename live in the overlay;
+//!   * readdir merges overlay entries with lower entries not shadowed.
+//!
+//! The whole implementation is `#![no_std]` and generic over the lower
+//! backend: host tests exercise the exact same code as the ring-3 server.
+
+#![no_std]
+#![allow(unsafe_code)]
+
+#[cfg(test)]
+extern crate std;
+
+use easy_svc::errno;
+use easy_svc::fs::{self, Lower, KIND_DIR, KIND_FILE, KIND_SYMLINK, KIND_WHITEOUT, PATH_MAX};
+
+const MAX_ENTRIES: usize = 128;
+
+#[derive(Clone, Copy)]
+struct OvEnt {
+    used: bool,
+    kind: u8,
+    name_off: u16,
+    name_len: u16,
+    data_off: usize,
+    data_len: usize,
+}
+const EMPTY_ENT: OvEnt = OvEnt { used: false, kind: 0, name_off: 0, name_len: 0, data_off: 0, data_len: 0 };
+
+/// Overlay root + writable byte arena. All entries are addressed by canonical
+/// absolute paths ("/etc/hosts").
+pub struct Overlay<L: Lower> {
+    lower: L,
+    entries: [OvEnt; MAX_ENTRIES],
+    arena: &'static mut [u8],
+    arena_used: usize,
+    paths: &'static mut [u8],
+    path_used: usize,
+}
+
+impl<L: Lower> Overlay<L> {
+    pub fn new(lower: L, arena: &'static mut [u8], paths: &'static mut [u8]) -> Overlay<L> {
+        Overlay { lower, entries: [EMPTY_ENT; MAX_ENTRIES], arena, arena_used: 0, paths, path_used: 0 }
+    }
+
+    fn name_of(&self, e: &OvEnt) -> &[u8] {
+        &self.paths[e.name_off as usize..e.name_off as usize + e.name_len as usize]
+    }
+    fn find_index(&self, path: &[u8]) -> Option<usize> {
+        (0..MAX_ENTRIES).find(|&i| self.entries[i].used && self.name_of(&self.entries[i]) == path)
+    }
+    fn is_whiteout(&self, path: &[u8]) -> bool {
+        matches!(self.find_index(path), Some(i) if self.entries[i].kind == KIND_WHITEOUT)
+    }
+    fn store_path(&mut self, path: &[u8]) -> Option<(u16, u16)> {
+        if self.path_used + path.len() > self.paths.len() { return None; }
+        let off = self.path_used;
+        self.paths[off..off + path.len()].copy_from_slice(path);
+        self.path_used += path.len();
+        Some((off as u16, path.len() as u16))
+    }
+    fn alloc_entry(&self) -> Option<usize> { (0..MAX_ENTRIES).find(|&i| !self.entries[i].used) }
+    fn set_entry(&mut self, path: &[u8], kind: u8, data: &[u8]) -> Result<(), u32> {
+        let data_off = self.arena_used;
+        if data_off + data.len() > self.arena.len() { return Err(errno::ENOSPC); }
+        let idx = match self.find_index(path) { Some(i) => i, None => self.alloc_entry().ok_or(errno::ENOSPC)? };
+        if !self.entries[idx].used {
+            let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
+            self.entries[idx].name_off = o;
+            self.entries[idx].name_len = l;
+        }
+        self.arena[data_off..data_off + data.len()].copy_from_slice(data);
+        self.arena_used = data_off + data.len();
+        let e = &mut self.entries[idx];
+        e.used = true; e.kind = kind; e.data_off = data_off; e.data_len = data.len();
+        Ok(())
+    }
+    fn set_kind_only(&mut self, path: &[u8], kind: u8) -> Result<(), u32> {
+        let data_off = self.arena_used;
+        let idx = match self.find_index(path) { Some(i) => i, None => self.alloc_entry().ok_or(errno::ENOSPC)? };
+        if !self.entries[idx].used {
+            let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
+            self.entries[idx].name_off = o;
+            self.entries[idx].name_len = l;
+        }
+        let e = &mut self.entries[idx];
+        e.used = true; e.kind = kind; e.data_off = data_off; e.data_len = 0;
+        Ok(())
+    }
+    fn remove_entry(&mut self, path: &[u8]) {
+        if let Some(i) = self.find_index(path) { self.entries[i].used = false; }
+    }
+    fn hidden_by_ancestor(&self, canon: &[u8]) -> bool {
+        (1..canon.len()).any(|i| canon[i] == b'/' && self.is_whiteout(&canon[..i]))
+    }
+    /// Bring `path` into the overlay (copying from the lower on first write).
+    fn materialize(&mut self, path: &[u8]) -> Result<usize, u32> {
+        if let Some(i) = self.find_index(path) { return Ok(i); }
+        let (kind, size) = self.lower.stat(path)?;
+        if kind == KIND_DIR { return Err(errno::EISDIR); }
+        let size = size as usize;
+        let start = self.arena_used;
+        if start + size > self.arena.len() { return Err(errno::ENOSPC); }
+        let mut tmp = [0u8; 4096];
+        let mut done = 0usize;
+        while done < size {
+            let want = core::cmp::min(tmp.len(), size - done);
+            match self.lower.read_at(path, done, &mut tmp[..want]) {
+                Ok(0) => break,
+                Ok(n) => { self.arena[start + done..start + done + n].copy_from_slice(&tmp[..n]); done += n; }
+                Err(e) => return Err(e),
+            }
+        }
+        self.arena_used = start + done;
+        let idx = self.alloc_entry().ok_or(errno::ENOSPC)?;
+        let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
+        self.entries[idx] = OvEnt { used: true, kind, name_off: o, name_len: l, data_off: start, data_len: done };
+        Ok(idx)
+    }
+    fn lower_has_dir(&mut self, canon: &[u8]) -> bool {
+        matches!(self.lower.stat(canon), Ok((KIND_DIR, _)))
+    }
+}
+
+impl<L: Lower> Lower for Overlay<L> {
+    fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        if let Some(i) = self.find_index(canon) {
+            let e = self.entries[i];
+            return match e.kind {
+                KIND_WHITEOUT => Err(errno::ENOENT),
+                KIND_DIR => Ok((KIND_DIR, 0)),
+                k => Ok((k, e.data_len as u64)),
+            };
+        }
+        if self.hidden_by_ancestor(canon) { return Err(errno::ENOENT); }
+        self.lower.stat(canon)
+    }
+
+    fn read_at(&mut self, path: &[u8], off: usize, out: &mut [u8]) -> Result<usize, u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        if let Some(i) = self.find_index(canon) {
+            let e = self.entries[i];
+            if e.kind == KIND_WHITEOUT { return Err(errno::ENOENT); }
+            if e.kind == KIND_DIR { return Err(errno::EISDIR); }
+            let d = &self.arena[e.data_off..e.data_off + e.data_len];
+            if off >= d.len() { return Ok(0); }
+            let k = core::cmp::min(out.len(), d.len() - off);
+            out[..k].copy_from_slice(&d[off..off + k]);
+            return Ok(k);
+        }
+        if self.hidden_by_ancestor(canon) { return Err(errno::ENOENT); }
+        self.lower.read_at(canon, off, out)
+    }
+
+    fn readlink(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        if let Some(i) = self.find_index(canon) {
+            let e = self.entries[i];
+            if e.kind != KIND_SYMLINK { return Err(errno::EINVAL); }
+            let d = &self.arena[e.data_off..e.data_off + e.data_len];
+            let k = core::cmp::min(out.len(), d.len());
+            out[..k].copy_from_slice(&d[..k]);
+            return Ok(k);
+        }
+        self.lower.readlink(canon, out)
+    }
+
+    fn readdir(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        if self.hidden_by_ancestor(canon) { return Err(errno::ENOENT); }
+        let overlay_dir = matches!(self.find_index(canon), Some(i) if self.entries[i].kind == KIND_DIR);
+        let lower_dir = self.lower_has_dir(canon);
+        if !overlay_dir && !lower_dir { return Err(errno::ENOENT); }
+        let mut w = 0usize;
+        // Build an overlay set of full child paths that shadow lower names.
+        let overlay_shadows = |ov: &Self, full: &[u8]| -> bool {
+            ov.find_index(full).is_some()
+        };
+        if lower_dir {
+            let mut lbuf = [0u8; 4096];
+            if let Ok(nread) = self.lower.readdir(canon, &mut lbuf) {
+                let mut o = 0usize;
+                while o + 2 <= nread {
+                    let k = lbuf[o];
+                    let l = lbuf[o + 1] as usize;
+                    if o + 2 + l > nread { break; }
+                    let name = &lbuf[o + 2..o + 2 + l];
+                    let mut full = [0u8; PATH_MAX];
+                    let fl = if canon == b"/" { 0 } else { canon.len() };
+                    full[..fl].copy_from_slice(&canon[..fl.min(canon.len())]);
+                    if fl + 1 + l >= PATH_MAX { o += 2 + l; continue; }
+                    full[fl] = b'/';
+                    full[fl + 1..fl + 1 + l].copy_from_slice(name);
+                    if !overlay_shadows(self, &full[..fl + 1 + l]) {
+                        if w + 2 + l > out.len() { return Ok(w); }
+                        out[w] = k; out[w + 1] = l as u8;
+                        out[w + 2..w + 2 + l].copy_from_slice(name);
+                        w += 2 + l;
+                    }
+                    o += 2 + l;
+                }
+            }
+        }
+        for i in 0..MAX_ENTRIES {
+            let e = self.entries[i];
+            if !e.used || e.kind == KIND_WHITEOUT { continue; }
+            let ep = self.name_of(&e);
+            let par = fs::parent(ep);
+            let name = fs::basename(ep);
+            if par != canon || name.is_empty() || name.len() > 255 { continue; }
+            if w + 2 + name.len() > out.len() { return Ok(w); }
+            out[w] = e.kind; out[w + 1] = name.len() as u8;
+            out[w + 2..w + 2 + name.len()].copy_from_slice(name);
+            w += 2 + name.len();
+        }
+        Ok(w)
+    }
+
+    fn write_at(&mut self, path: &[u8], off: usize, data: &[u8]) -> Result<usize, u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        if canon == b"/" { return Err(errno::EISDIR); }
+        if matches!(self.find_index(canon), Some(i) if self.entries[i].kind == KIND_DIR) { return Err(errno::EISDIR); }
+        // Create a new file: the parent must be an existing directory.
+        if self.find_index(canon).is_none() && self.lower.stat(canon).is_err() {
+            if self.hidden_by_ancestor(canon) { return Err(errno::ENOENT); }
+            match self.stat(fs::parent(canon))? {
+                (KIND_DIR, _) => {}
+                _ => return Err(errno::ENOTDIR),
+            }
+            self.set_kind_only(canon, KIND_FILE)?;
+        }
+        let idx = self.materialize(canon)?;
+        let e = self.entries[idx];
+        let end = off + data.len();
+        let need = core::cmp::max(e.data_len, end);
+        let can_grow = e.data_off + e.data_len == self.arena_used;
+        let new_off;
+        if can_grow {
+            if e.data_off + need > self.arena.len() { return Err(errno::ENOSPC); }
+            new_off = e.data_off;
+            self.arena_used = e.data_off + need;
+        } else {
+            let s = self.arena_used;
+            if s + need > self.arena.len() { return Err(errno::ENOSPC); }
+            for k in 0..e.data_len { self.arena[s + k] = self.arena[e.data_off + k]; }
+            self.arena_used = s + need;
+            new_off = s;
+        }
+        for k in e.data_len..need { self.arena[new_off + k] = 0; }
+        self.arena[new_off + off..new_off + off + data.len()].copy_from_slice(data);
+        let e = &mut self.entries[idx];
+        e.data_off = new_off; e.data_len = need; e.kind = KIND_FILE;
+        Ok(data.len())
+    }
+
+    fn truncate(&mut self, path: &[u8], len: usize) -> Result<(), u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        let idx = self.materialize(canon)?;
+        let e = self.entries[idx];
+        if len <= e.data_len {
+            self.entries[idx].data_len = len;
+        } else {
+            let s = self.arena_used;
+            if s + len > self.arena.len() { return Err(errno::ENOSPC); }
+            for k in 0..e.data_len { self.arena[s + k] = self.arena[e.data_off + k]; }
+            for k in e.data_len..len { self.arena[s + k] = 0; }
+            self.arena_used = s + len;
+            self.entries[idx].data_off = s;
+            self.entries[idx].data_len = len;
+        }
+        Ok(())
+    }
+
+    fn mkdir(&mut self, path: &[u8]) -> Result<(), u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        if canon == b"/" || self.stat(canon).is_ok() { return Err(errno::EEXIST); }
+        match self.stat(fs::parent(canon))? {
+            (KIND_DIR, _) => {}
+            _ => return Err(errno::ENOTDIR),
+        }
+        self.set_kind_only(canon, KIND_DIR)
+    }
+
+    fn unlink(&mut self, path: &[u8]) -> Result<(), u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        if canon == b"/" { return Err(errno::EBUSY); }
+        let (kind, _) = self.stat(canon)?;
+        if kind == KIND_DIR {
+            let mut buf = [0u8; 512];
+            if self.readdir(canon, &mut buf)? > 0 { return Err(errno::ENOTEMPTY); }
+        }
+        let in_overlay = self.find_index(canon).is_some();
+        let in_lower = self.lower.stat(canon).is_ok();
+        if in_overlay { self.remove_entry(canon); }
+        if in_lower { self.set_kind_only(canon, KIND_WHITEOUT)?; }
+        if !in_overlay && !in_lower { return Err(errno::ENOENT); }
+        Ok(())
+    }
+
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), u32> {
+        let (fp, fn_) = fs::norm_path(from).ok_or(errno::ENAMETOOLONG)?;
+        let (tp, tn) = fs::norm_path(to).ok_or(errno::ENAMETOOLONG)?;
+        let fcanon = &fp[..fn_];
+        let tcanon = &tp[..tn];
+        let (kind, size) = self.stat(fcanon)?;
+        if kind == KIND_DIR { return Err(errno::EINVAL); }
+        let mut buf = [0u8; 64 * 1024];
+        let len;
+        if kind == KIND_SYMLINK {
+            len = self.readlink(fcanon, &mut buf)?;
+        } else {
+            let idx = self.materialize(fcanon)?;
+            let e = self.entries[idx];
+            if e.data_len > buf.len() { return Err(errno::EFBIG); }
+            buf[..e.data_len].copy_from_slice(&self.arena[e.data_off..e.data_off + e.data_len]);
+            len = e.data_len;
+        }
+        let _ = size;
+        if self.stat(tcanon).is_ok() {
+            self.unlink(tcanon)?;
+        }
+        self.set_entry(tcanon, kind, &buf[..len])?;
+        if self.find_index(fcanon).is_some() { self.remove_entry(fcanon); }
+        if self.lower.stat(fcanon).is_ok() { self.set_kind_only(fcanon, KIND_WHITEOUT)?; }
+        Ok(())
+    }
+}
+
+const _: u8 = KIND_WHITEOUT;
+const _: u8 = KIND_SYMLINK;
+
+#[cfg(test)]
+mod tests_host;

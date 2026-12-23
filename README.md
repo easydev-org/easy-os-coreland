@@ -15,10 +15,10 @@ protocols (Wayland, IDL codegen, manifests) stay in `easy-os-userland`.
 | `easy-svc` | lib | shared service framework: capability slots/object creation, IPC helpers, `Session`/`Server` loop + reply envelope, startup page, `FsSession` protocol, manifest format |
 | `easy-virtio` | lib | easyos `HalTable` glue for the external **`virtio-core`** crate (`easy-vm-virtio`) — no virtio logic is duplicated here |
 | `init` | root task | parses the service manifest, creates child VSpaces/CNodes/TCBs/SCs, maps images + startup pages, grants caps, supervises |
-| `vfsd` | server | shared VFS daemon: session protocol front-end + writable overlay over a lower fs server |
-| `fs-image` | server | read-only fs server for CUBEIMG1 image files |
-| `fs-minix` | server | Minix v1 r/w fs server |
-| `fs-sqfs` | server | squashfs v4 read-only fs server |
+| `vfsd` | server | shared VFS daemon: FsSession dispatcher (shared `FsSession` protocol) + writable copy-on-write overlay (whiteouts, merge readdir, rename) over a lower fs server |
+| `fs-image` | server | read-only fs server for CUBEIMG1 image files (symlink resolution, session roots, EROFS writes) |
+| `fs-minix` | server | read/write Minix v1 fs server (direct/single/double-indirect zones, mkdir/unlink/rename/truncate, fsck-clean) |
+| `fs-sqfs` | server | read-only SquashFS v4 server (gzip/uncompressed metadata + data blocks, fragments, symlinks, extended inodes) |
 | `virtio-blk` | driver | block device server on `virtio-core::blk_dev` |
 | `virtio-net` | driver | network device server on `virtio-core::net_dev` |
 | `virtio-gpu` | driver | GPU/2D framebuffer server on `virtio-core::gpu_dev` |
@@ -35,6 +35,20 @@ protocols (Wayland, IDL codegen, manifests) stay in `easy-os-userland`.
   (replaces the deleted `easy-os-easyrt` repo; no manual ABI copies).
 * `virtio-core` from `easydev-org/easy-vm-virtio` at rev `021ff3d6`
   (`default-features = false, features = ["freestanding"]`).
+
+## Tests
+
+```sh
+bash scripts/test.sh
+```
+
+Runs the host unit tests (28 cases) for `easy-svc`, `console`, `timer`,
+`nameserver`, `fs-image`, `fs-minix`, `fs-sqfs` and `vfsd`, then builds the
+whole workspace for `x86_64-unknown-none`, `aarch64-unknown-none` and
+`riscv64gc-unknown-none-elf`. The `fs-minix` real-image cross-check (validated
+with `fsck.minix`) and the `fs-sqfs` fixture (built with `mksquashfs`) are
+generated under `/tmp/mtest` when those tools are present and skipped
+otherwise.
 
 ## Build
 
