@@ -38,10 +38,18 @@ done
 cargo build --manifest-path easy-manifests/Cargo.toml --target x86_64-unknown-linux-gnu >/dev/null 2>&1
 # Auto-discovery: pass ELF binaries built for the current target (if any).
 ELFDIR="$FIX/elfs"; rm -rf "$ELFDIR"; mkdir -p "$ELFDIR"
-for b in console timer nameserver displayd; do
+for b in console timer nameserver displayd virtio-gpu; do
   if cargo build --release -p "$b" --target x86_64-unknown-none >/dev/null 2>&1; then
     cp "target/x86_64-unknown-none/release/$b" "$ELFDIR/$b"
   fi
 done
 ./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests "$FIX/services.bin" "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /' 
+# Nickel: evaluate the example system config (imports service.ncl per repo),
+# validate declarations against ELF metadata, and emit a manifest.
+./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests "$FIX/nickel-sys.bin" \
+  --nickel examples/system.ncl --check "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
+./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests "$FIX/nickel-sys.bin" \
+  --nickel examples/system.ncl "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
+strings "$FIX/nickel-sys.bin" > "$FIX/nickel-sys.strings"
+grep -q 'DISPLAY_GEO=128:96:32' "$FIX/nickel-sys.strings"
 echo "SERVERS_TESTS_PASS"

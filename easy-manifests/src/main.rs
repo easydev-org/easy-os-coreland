@@ -37,6 +37,13 @@ struct SvcOverride {
     #[serde(default)]
     version: Option<String>,
     #[serde(default)]
+    kind: Option<String>,
+    /// Declared options after `service.ncl`'s `apply` merged defaults and
+    /// overrides (kept for introspection/validation; env/argv are already
+    /// derived from them by the Nickel declaration).
+    #[serde(default)]
+    options: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    #[serde(default)]
     deps: Option<Vec<String>>,
     #[serde(default)]
     argv: Option<Vec<String>>,
@@ -52,6 +59,59 @@ struct SvcOverride {
     priority: Option<u8>,
     #[serde(default)]
     restart: Option<String>,
+    /// Interfaces provided by the service (from `service.ncl`).
+    #[serde(default)]
+    provides: Option<Vec<ProvideDecl>>,
+    /// Capability requirements declared by `service.ncl`.
+    #[serde(default)]
+    requires: Option<Vec<RequireDecl>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProvideDecl {
+    kind: u16,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RequireDecl {
+    kind: String,
+    #[serde(default)]
+    kind_id: Option<u16>,
+    #[serde(default)]
+    index: Option<u32>,
+    #[serde(default)]
+    bits: Option<u8>,
+    #[serde(default)]
+    word: Option<u64>,
+}
+
+fn provides_mask_of(decls: &[ProvideDecl]) -> u32 {
+    let mut m = 0u32;
+    for d in decls { if d.kind < 32 { m |= 1u32 << d.kind; } }
+    m
+}
+
+fn require_word(d: &RequireDecl) -> Result<u64, String> {
+    use easy_svc::service::*;
+    match d.kind.as_str() {
+        "own_ep" | "own_endpoint" => Ok(CAP_OWN_EP),
+        "own_reply" => Ok(CAP_OWN_REPLY),
+        "interface" => d.kind_id.map(|k| CAP_IF_KIND | k as u64)
+            .ok_or_else(|| "require 'interface' needs kind_id".to_string()),
+        "device_untyped" => Ok(CAP_DEV_UNTYPED | d.index.unwrap_or(0) as u64),
+        "alloc_frame" => d.bits.map(|b| CAP_ALLOC_FRAME | b as u64)
+            .ok_or_else(|| "require 'alloc_frame' needs bits".to_string()),
+        "raw" => d.word.ok_or_else(|| "require 'raw' needs word".to_string()),
+        other => Err(format!("unknown require kind '{}'", other)),
+    }
+}
+
+fn requires_words(decls: &[RequireDecl]) -> Result<Vec<u64>, String> {
+    let mut out = Vec::with_capacity(decls.len());
+    for d in decls { out.push(require_word(d)?); }
+    Ok(out)
 }
 
 fn parse_meta(blob: &[u8]) -> Option<(Vec<u8>, u32, Vec<u8>, Vec<u8>, u32, Vec<u64>, Vec<u8>, Vec<u8>, u64, u64, u8, u8)> {
@@ -118,6 +178,42 @@ fn find_section(elf: &[u8], name: &str) -> Option<(usize, usize)> {
     None
 }
 
+
+/// Evaluate a repository `service.ncl` with its defaults (`apply {}`).
+/// The declaration is self-describing: name, version, provides, requires,
+/// options and the env/argv derived from those options.
+fn eval_service_ncl(path: &std::path::Path) -> Result<SvcOverride, String> {
+    let abs = std::fs::canonicalize(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+    let esc = abs.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let src = format!("let s = import \"{}\" in s.apply {{}}", esc);
+    nickel_lang_core::deserialize::from_str::<SvcOverride>(&src)
+        .map_err(|e| format!("{}: {:?}", path.display(), e))
+}
+
+/// Auto-discover `service.ncl` files below `dir` (one level: `<dir>/service.ncl`
+/// or `<dir>/<repo>/service.ncl`), so manifests can pull them automatically.
+fn discover_service_ncls(dir: &std::path::Path) -> Vec<(String, SvcOverride)> {
+    let mut out = Vec::new();
+    let mut try_one = |p: std::path::PathBuf| {
+        if let Ok(d) = eval_service_ncl(&p) {
+            out.push((d.name.clone(), d));
+        }
+    };
+    let direct = dir.join("service.ncl");
+    if direct.is_file() { try_one(direct); }
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let sub = e.path();
+            if sub.is_dir() {
+                let p = sub.join("service.ncl");
+                if p.is_file() { try_one(p); }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 fn collect_inputs(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for a in args {
@@ -136,6 +232,16 @@ fn collect_inputs(args: &[String]) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+
+fn decl_words(d: &SvcOverride) -> Result<(u32, Vec<u64>), String> {
+    let prov = d.provides.as_deref().map(provides_mask_of).unwrap_or(0);
+    let caps = match &d.requires {
+        Some(r) => requires_words(r)?,
+        None => Vec::new(),
+    };
+    Ok((prov, caps))
 }
 
 fn flags_from(cfg: &SvcOverride) -> u32 {
@@ -175,6 +281,7 @@ fn main() {
     }
     let out_path = args[0].clone();
     let mut nickel_path: Option<String> = None;
+    let mut extra_ncl: Vec<String> = Vec::new();
     let mut check_only = false;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
@@ -182,11 +289,39 @@ fn main() {
         if args[i] == "--nickel" && i + 1 < args.len() {
             nickel_path = Some(args[i + 1].clone());
             i += 2;
+        } else if args[i] == "--service" && i + 1 < args.len() {
+            extra_ncl.push(args[i + 1].clone());
+            i += 2;
         } else if args[i] == "--check" {
             check_only = true; i += 1;
         } else if args[i] == "--out" && i + 1 < args.len() {
             i += 2; // alias handled by positional OUT anyway
         } else { rest.push(args[i].clone()); i += 1; }
+    }
+    // 1b) Auto-pull repository `service.ncl` declarations from the input
+    //     directories (and any explicit --service files).
+    let mut declared: std::collections::BTreeMap<String, SvcOverride> = std::collections::BTreeMap::new();
+    let mut ncl_dirs: Vec<std::path::PathBuf> = rest.iter()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .collect();
+    for p in &rest {
+        let path = std::path::Path::new(p);
+        if path.is_file() && path.file_name().and_then(|s| s.to_str()) == Some("service.ncl") {
+            ncl_dirs.push(path.parent().unwrap_or(path).to_path_buf());
+        }
+    }
+    ncl_dirs.sort(); ncl_dirs.dedup();
+    for d in &ncl_dirs {
+        for (name, decl) in discover_service_ncls(d) {
+            declared.insert(name, decl);
+        }
+    }
+    for f in &extra_ncl {
+        match eval_service_ncl(std::path::Path::new(f)) {
+            Ok(d) => { declared.insert(d.name.clone(), d); }
+            Err(e) => { eprintln!("easy-manifests: service.ncl error: {}", e); std::process::exit(1); }
+        }
     }
     // 1) Evaluate the Nickel system config directly into Rust structs.
     let mut cfg = SystemCfg::default();
@@ -212,6 +347,7 @@ fn main() {
         sc_period: u64,
         priority: u8,
         restart: u8,
+        flags: u32,
         entry: u64,
         image: Vec<u8>,
         hash: u64,
@@ -220,14 +356,15 @@ fn main() {
     for path in collect_inputs(&rest) {
         let elf = match std::fs::read(&path) { Ok(v) => v, Err(_) => continue };
         let (off, size) = match find_section(&elf, ".easy_svc_meta") { Some(v) => v, None => continue };
-        let (name, _flags, argv, env, provides, reqs, version, deps, sc_budget, sc_period, priority, restart) =
+        let (name, meta_flags, argv, env, provides, reqs, version, deps, sc_budget, sc_period, priority, restart) =
             match parse_meta(&elf[off..off + size]) { Some(v) => v, None => { eprintln!("easy-manifests: bad meta in {}", path); continue; } };
+        let _ = meta_flags;
         let entry = u64::from_le_bytes(elf[24..32].try_into().unwrap());
         // FNV-1a 64 content hash of the image (content addressing).
         let mut hash: u64 = 0xcbf29ce484222325;
         for &b in &elf { hash ^= b as u64; hash = hash.wrapping_mul(0x100000001b3); }
         found.push(Found { name, version, deps: nul_join(&split_nul(&deps)), argv, env, provides, reqs,
-            sc_budget, sc_period, priority, restart, entry, image: elf, hash });
+            sc_budget, sc_period, priority, restart, flags: meta_flags, entry, image: elf, hash });
     }
     // 3) Merge Nickel overrides into discovered servers; drop disabled;
     //    services present only in the config are appended (no ELF).
@@ -244,10 +381,11 @@ fn main() {
             if ov.enabled == Some(false) { continue; }
             let name = ov.name.as_bytes();
             let base = found.iter().find(|f| f.name == name);
+            let decl = declared.get(&ov.name);
             let mut o = match base {
                 Some(f) => OwnedSpec {
                     name: f.name.clone(), version: f.version.clone(), deps: f.deps.clone(),
-                    argv: f.argv.clone(), env: f.env.clone(), flags: 0, entry: f.entry, caps: f.reqs.clone(),
+                    argv: f.argv.clone(), env: f.env.clone(), flags: f.flags, entry: f.entry, caps: f.reqs.clone(),
                     provides: f.provides, sc_budget: f.sc_budget, sc_period: f.sc_period,
                     priority: f.priority, restart: f.restart, hash: f.hash, image: f.image.clone(),
                 },
@@ -258,6 +396,48 @@ fn main() {
                     restart: easy_svc::service::RESTART_ON_FAULT, hash: 0, image: Vec::new(),
                 },
             };
+            // A service.ncl declaration is authoritative for the declaration
+            // fields (version/provides/requires/env/argv/options/resources);
+            // explicit per-service overrides below still win.
+            if let Some(d) = decl {
+                let from_decl = decl_words(d);
+                match from_decl {
+                    Ok((prov, words)) => { o.provides = prov; o.caps = words; }
+                    Err(e) => { eprintln!("easy-manifests: {}: bad requires: {}", ov.name, e); std::process::exit(1); }
+                }
+                if let Some(v) = &d.version { o.version = v.as_bytes().to_vec(); }
+                if let Some(e) = &d.env { o.env = nul_join(&e.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()); }
+                if let Some(a) = &d.argv { o.argv = nul_join(&a.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()); }
+                if let Some(dd) = &d.deps { o.deps = nul_join(&dd.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()); }
+                o.flags |= flags_from(d);
+                if let Some(b) = d.sc_budget { if b != 0 { o.sc_budget = b; } }
+                if let Some(p) = d.sc_period { if p != 0 { o.sc_period = p; } }
+                if let Some(p) = d.priority { if p != 0 { o.priority = p; } }
+                if let Some(r) = &d.restart { o.restart = restart_code(r); }
+            }
+            // The record produced by `service.ncl`'s `apply` carries its own
+            // provides/requires; apply it before the explicit overrides.
+            if ov.provides.is_some() || ov.requires.is_some() {
+                let prov = ov.provides.as_deref().map(provides_mask_of);
+                let caps = match &ov.requires {
+                    Some(r) => match requires_words(r) {
+                        Ok(w) => Some(w),
+                        Err(e) => { eprintln!("easy-manifests: {}: bad requires: {}", ov.name, e); std::process::exit(1); }
+                    },
+                    None => None,
+                };
+                if let Some(pr) = prov { o.provides = pr; }
+                if let Some(c) = caps { o.caps = c; }
+                if let Some(v) = &ov.version { o.version = v.as_bytes().to_vec(); }
+                if let Some(e) = &ov.env { o.env = nul_join(&e.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()); }
+                if let Some(a) = &ov.argv { o.argv = nul_join(&a.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()); }
+                if let Some(dd) = &ov.deps { o.deps = nul_join(&dd.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()); }
+                o.flags |= flags_from(ov);
+                if let Some(b) = ov.sc_budget { if b != 0 { o.sc_budget = b; } }
+                if let Some(pp) = ov.sc_period { if pp != 0 { o.sc_period = pp; } }
+                if let Some(pp) = ov.priority { if pp != 0 { o.priority = pp; } }
+                if let Some(r) = &ov.restart { o.restart = restart_code(r); }
+            }
             if let Some(v) = &ov.version { o.version = v.as_bytes().to_vec(); }
             if let Some(d) = &ov.deps {
                 let v: Vec<Vec<u8>> = d.iter().map(|s| s.as_bytes().to_vec()).collect();
@@ -281,12 +461,51 @@ fn main() {
     }
     if !use_cfg {
         for f in &found {
-            owned.push(OwnedSpec {
+            let dname = String::from_utf8_lossy(&f.name).to_string();
+            let decl = declared.get(&dname);
+            let mut o = OwnedSpec {
                 name: f.name.clone(), version: f.version.clone(), deps: f.deps.clone(),
-                argv: f.argv.clone(), env: f.env.clone(), flags: 0, entry: f.entry, caps: f.reqs.clone(),
+                argv: f.argv.clone(), env: f.env.clone(), flags: f.flags, entry: f.entry, caps: f.reqs.clone(),
                 provides: f.provides, sc_budget: f.sc_budget, sc_period: f.sc_period,
                 priority: f.priority, restart: f.restart, hash: f.hash, image: f.image.clone(),
-            });
+            };
+            if let Some(d) = decl {
+                if d.enabled == Some(false) { continue; }
+                if let Some(dd) = &d.deps { o.deps = nul_join(&dd.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()); }
+                if let Some(e) = &d.env { o.env = nul_join(&e.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()); }
+                if let Some(a) = &d.argv { o.argv = nul_join(&a.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>()); }
+                o.flags |= flags_from(d);
+                if let Some(b) = d.sc_budget { if b != 0 { o.sc_budget = b; } }
+                if let Some(p) = d.sc_period { if p != 0 { o.sc_period = p; } }
+                if let Some(p) = d.priority { if p != 0 { o.priority = p; } }
+                if let Some(r) = &d.restart { o.restart = restart_code(r); }
+            }
+            owned.push(o);
+        }
+    }
+    // 3a2) Consistency check between service.ncl declarations and the ELF's
+    //      embedded `.easy_svc_meta` (single source check, --check enforces).
+    {
+        for (dname, d) in &declared {
+            let f = match found.iter().find(|f| f.name == dname.as_bytes()) { Some(f) => f, None => continue };
+            let mut diffs: Vec<String> = Vec::new();
+            if let Ok((prov, caps)) = decl_words(d) {
+                if d.provides.is_some() && prov != f.provides {
+                    diffs.push(format!("provides 0x{:x} != meta 0x{:x}", prov, f.provides));
+                }
+                if d.requires.is_some() && caps != f.reqs {
+                    diffs.push(format!("requires {:?} != meta {:?}", caps, f.reqs));
+                }
+            }
+            if let Some(v) = &d.version {
+                if v.as_bytes() != f.version.as_slice() {
+                    diffs.push(format!("version '{}' != meta '{}'", v, String::from_utf8_lossy(&f.version)));
+                }
+            }
+            if !diffs.is_empty() {
+                eprintln!("easy-manifests: service.ncl mismatch for '{}': {}", dname, diffs.join("; "));
+                if check_only { std::process::exit(1); }
+            }
         }
     }
     let specs: Vec<easy_svc::manifest::ServiceSpec> = owned.iter().map(|o| {

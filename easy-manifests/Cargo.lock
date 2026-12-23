@@ -172,6 +172,7 @@ dependencies = [
  "easy-svc",
  "nickel-lang-core",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
