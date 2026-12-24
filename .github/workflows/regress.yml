@@ -52,7 +52,7 @@ jobs:
     env:
       EASY_LINUX_TARGET: ${{ matrix.target }}
     steps:
-      - name: Checkout servers
+      - name: Checkout coreland
         uses: actions/checkout@v4
 
       - name: Checkout userland (manifest, idl, tools)
@@ -77,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p userland/build/deps
-          ln -sfn "$PWD" userland/build/deps/easy-os-servers
+          ln -sfn "$PWD" userland/build/deps/easy-os-coreland
 
       - name: Fetch + build miniz_oxide for linux-gnu (sqfs gzip dep)
         run: |
@@ -254,7 +254,7 @@ jobs:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 40
     steps:
-      - name: Checkout servers (tests + this repo)
+      - name: Checkout coreland (tests + this repo)
         uses: actions/checkout@v4
 
       - name: Checkout userland (manifest, idl, tools)
@@ -288,7 +288,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p userland/build/deps
-          ln -sfn "$PWD" userland/build/deps/easy-os-servers
+          ln -sfn "$PWD" userland/build/deps/easy-os-coreland
 
       - name: Build the full riscv64 microkernel
         run: |
@@ -336,7 +336,7 @@ jobs:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     steps:
-      - name: Checkout servers (tests + this repo)
+      - name: Checkout coreland (tests + this repo)
         uses: actions/checkout@v4
 
       - name: Checkout userland (manifest, idl, tools)
@@ -371,7 +371,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p userland/build/deps
-          ln -sfn "$PWD" userland/build/deps/easy-os-servers
+          ln -sfn "$PWD" userland/build/deps/easy-os-coreland
 
       - name: Build the full aarch64 microkernel
         run: |
@@ -420,7 +420,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     steps:
-      - name: Checkout servers (tests + this repo)
+      - name: Checkout coreland (tests + this repo)
         uses: actions/checkout@v4
 
       - name: Checkout userland (for tools/mkcpio.py only; cargo handles its crates)
@@ -478,7 +478,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           # Reuse the userland checkout as the servers location the tests expect.
           mkdir -p userland/build/deps
-          ln -sfn "$PWD" userland/build/deps/easy-os-servers
+          ln -sfn "$PWD" userland/build/deps/easy-os-coreland
           # Regenerate RPC from IDL (cargo alone will not; build needs the *_rpc.rs).
           mkdir -p build
           for idl in userland/idl/*.idl; do
@@ -505,7 +505,7 @@ jobs:
           # Ensure KVM is accessible right before running (perms can reset).
           sudo chmod 666 /dev/kvm
           ls -l /dev/kvm
-          cd userland/build/deps/easy-os-servers
+          cd userland/build/deps/easy-os-coreland
           bash tests/run_regress.sh --suite "${{ github.event.inputs.suite || 'full' }}" 2>&1 | tee "${{ github.workspace }}/regress.log"
 
       - name: Upload regress + serial logs on failure

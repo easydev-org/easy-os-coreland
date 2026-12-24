@@ -8,6 +8,7 @@
 //!   * [`session`]  — the per-client `Session`/`Server` loop and reply envelope;
 //!   * [`startup`]  — the startup-page convention (argv/env/cap slots);
 //!   * [`fs`]       — the single VFS/FsSession wire protocol used by all fs servers;
+//!   * [`net`]      — the TCP terminal protocol between `netstack` and clients;
 //!   * [`proto`]    — well-known interface constants and reply encoding.
 //!
 //! `no_std`, built only on the seL4 ABI exposed by `easyrt`.
@@ -24,6 +25,7 @@ pub mod session;
 pub mod startup;
 pub mod fs;
 pub mod fsd;
+pub mod net;
 pub mod store;
 
 pub use easyrt as rt;

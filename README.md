@@ -1,12 +1,19 @@
-# easy-os-servers
+# easy-os-coreland
 
-Canonical user-space **core servers** for easyos, rebuilt on the seL4 ABI
-(`easy-os-kernel/easyrt` + shared `easy-abi`). Branch `sel4-align`.
+Ring-4 **coreland** for easyos, rebuilt on the seL4 ABI
+(`easy-os-kernel/easyrt` + shared `easy-abi`).
 
-This repository replaces the old `easy-os-userland/build/deps/easy-os-servers`
-tree (legacy easyos ABI). It contains only the servers that every system
-image, compatibility layer and container runtime needs; higher-level
-protocols (Wayland, IDL codegen, manifests) stay in `easy-os-userland`.
+Coreland is the mechanism layer between the kernel and userland: `init`
+(the single root task and capability broker), hardware drivers, storage and
+filesystem servers, the TCP/IP stack, display buffer management and base
+mechanisms (`timer`, `console`, `nameserver`). Everything here is policy-free
+mechanism; ABI compatibility servers, desktop/window policy, zone managers,
+orchestration and applications live in userland (`easy-os-userland`,
+`unixulator`, `darwulator`, `andrulator`, `easy-os-cube`) and reach coreland
+only through declared interface endpoints and Frame capabilities.
+
+This repository replaces the retired `easy-os-servers` repository on branch
+`sel4-align`.
 
 ## Layout
 
@@ -25,11 +32,29 @@ protocols (Wayland, IDL codegen, manifests) stay in `easy-os-userland`.
 | `virtio-gpu` | driver | GPU/2D framebuffer server on `virtio-core::gpu_dev` |
 | `virtio-input` | driver | input device server on `virtio-core::input_dev` |
 | `virtio-rng` | driver | RNG server on `virtio-core::rng_dev` |
-| `netstack` | server | TCP/IP gateway over `virtio-net` (smoltcp); currently an ENOSYS stub on `sel4-align` (multi-session TCP/ACL gateway from `main` not yet ported) |
+| `netstack` | server | TCP/IP stack over `virtio-net` (smoltcp): connect/listen/read/write/state/close over Frame-cap bulk buffers; ACL/publish/quota policy belongs to userland zone managers |
 | `console` | server | serialised console output (`DebugPutChar`) |
 | `timer` | server | monotonic time / sleep service (read-only clock page) |
 | `nameserver` | server | name → endpoint capability registry |
 | `displayd` | server | framebuffer buffer manager (mechanism only): arena of scanout buffers, acquire/release/present with ownership, damage rectangles, flush hook to `virtio-gpu`, `OP_GET_FRAME` hands the arena Frame cap to clients; no compositing/window policy |
+
+## Layering (coreland vs userland)
+
+```
+kernel   ring 0: seL4 mechanisms only (caps, VSpace, TCB, IPC, Untyped, Page_Map)
+coreland ring 4: init + drivers + store/fs + netstack + displayd + timer/console/nameserver
+userland ring 5: ABI servers (linuxserver/darwinserver/andrulator), compositors/WM,
+                 zone managers, cube/orchestration, registry/updater
+application   : browsers, native apps, guest apps (least-privilege capability profile)
+```
+
+Coreland trusts nobody above it to implement hardware mechanisms: only
+coreland tasks hold device untypeds, DMA Frames, the boot disk Frame and the
+root CNodes. Userland receives declared interface endpoints (and Frames handed
+over by coreland protocols such as `displayd::OP_GET_FRAME` or FsSession data
+Frames), never raw device memory. Drivers stay in coreland because virtio-mmio
+MMIO + DMA are hardware-level authority until a platform provides an IOMMU
+that can restrict a driver's DMA window.
 
 ## Dependencies
 

@@ -1,7 +1,8 @@
 # Migration to the shared servers (issue template)
 
-Status: `easy-os-servers` branch `sel4-align` has been rewritten for the
-seL4 ABI. The plan for every other repository:
+Status: the core servers now live in `easy-os-coreland` (branch `main`,
+replacing the retired `easy-os-servers` repo) and are aligned to the seL4
+ABI. The plan for every other repository:
 
 1. **easyrt dependency** — point `easyrt` at
    `easydev-org/easy-os-kernel` branch `sel4-align` (the old
@@ -41,7 +42,7 @@ seL4 ABI. The plan for every other repository:
    for virtio-mmio: init scans for the virtio DeviceID; or `base = ..` for a
    physical-MMIO window). Do not rely on BootInfo slot order / a `device_index`:
    seL4 `create_untypeds_for_region` does not order device untypeds by slot.
-8. **Display** — `virtio-gpu` owns the device/scanout; `displayd` (core server)
+8. **Display** — `virtio-gpu` owns the device/scanout; `displayd` (coreland server)
    owns the shared framebuffer arena, buffer acquire/release/present ownership
    and damage tracking. Linux `/dev/fb0`, Android `SurfaceFlinger`-like
    compositors and Wayland/X11 compositors stay in userland and talk to
@@ -51,7 +52,7 @@ seL4 ABI. The plan for every other repository:
 
 ### easy-os-userland
 * `build.sh`: remove `fetch_dep easy-os-easyrt`; depend on
-  `easy-os-kernel` (`easyrt`, `easy-abi`) and `easy-os-servers` (`easy-svc`).
+  `easy-os-kernel` (`easyrt`, `easy-abi`) and `easy-os-coreland` (`easy-svc`).
 * Move `manifest/` service description onto `easy-svc::manifest` (or make it
   a generator for it).
 * Keep `idl/`, `wayland/`, `netlib/`, `tools/`; IDL-generated code should
@@ -60,7 +61,7 @@ seL4 ABI. The plan for every other repository:
 * **Wayland decision**: the Wayland wire protocol stack (`wayland/`) stays in
   userland as a library; the compositor (`wayland_compositor_rs`) is a
   *display policy* server and should live in `easy-os-userland/wayland` (or a
-  separate repo), not in core `easy-os-servers` — only the low-level
+  separate repo), not in core `easy-os-coreland` — only the low-level
   `virtio-gpu` device server belongs to core servers.
 
 ### unixulator (linuxserver)

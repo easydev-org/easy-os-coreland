@@ -38,7 +38,7 @@ done
 cargo build --manifest-path easy-manifests/Cargo.toml --target x86_64-unknown-linux-gnu >/dev/null 2>&1
 # Auto-discovery: pass ELF binaries built for the current target (if any).
 ELFDIR="$FIX/elfs"; rm -rf "$ELFDIR"; mkdir -p "$ELFDIR"
-for b in store console timer nameserver displayd virtio-gpu; do
+for b in store console timer nameserver displayd virtio-gpu virtio-net netstack; do
   if cargo build --release -p "$b" --target x86_64-unknown-none >/dev/null 2>&1; then
     cp "target/x86_64-unknown-none/release/$b" "$ELFDIR/$b"
   fi
