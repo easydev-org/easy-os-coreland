@@ -102,6 +102,41 @@ pub unsafe fn create_vspace(vty: u64, vsize: u64) -> Result<u64, e::Error> {
     Ok(v)
 }
 
+/// seL4 x86 IRQControl_GetIOAPIC: issue an IRQHandler for an IOAPIC pin
+/// (`irq` is relative to irq_user_min, i.e. the vector minus 40).
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn issue_irq_ioapic(
+    root: u64, index: u64, depth: u64,
+    ioapic: u64, pin: u64, level: u64, polarity: u64, irq: u64,
+) -> Result<(), e::Error> {
+    e::irq_control_get_ioapic(index, depth, ioapic, pin, level, polarity, irq, root)
+}
+
+/// seL4 x86 IRQControl_GetMSI: issue an IRQHandler for an MSI vector.
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn issue_irq_msi(
+    root: u64, index: u64, depth: u64,
+    pci_bus: u64, pci_dev: u64, pci_func: u64, handle: u64, irq: u64,
+) -> Result<(), e::Error> {
+    e::irq_control_get_msi(index, depth, pci_bus, pci_dev, pci_func, handle, irq, root)
+}
+
+/// seL4 x86 EPT PML4 object: create one (for a guest VSpace root).
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn create_ept_pml4() -> Result<u64, e::Error> {
+    create(e::OT_X86_EPT_PML4, 12)
+}
+
+/// seL4 VCPU object (x86/aarch64 with virtualization support).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub unsafe fn create_vcpu() -> Result<u64, e::Error> {
+    #[cfg(target_arch = "x86_64")]
+    let ty = e::OT_X86_VCPU;
+    #[cfg(target_arch = "aarch64")]
+    let ty = e::OT_ARM_VCPU;
+    create(ty, 12)
+}
+
 /// Create a 4 KiB frame; returns its cap slot.
 pub unsafe fn create_frame() -> Result<u64, e::Error> {
     #[cfg(target_arch = "x86_64")]
