@@ -65,8 +65,7 @@ impl Server for BlkSrv {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn _start(_bootinfo: u64) -> ! {
+fn main() -> ! {
     unsafe {
         let base = easy_virtio::init(2);
         if base == 0 { e::console_write(b"[virtio-blk] no mmio window\n"); e::exit(1); }
@@ -81,4 +80,4 @@ pub extern "C" fn _start(_bootinfo: u64) -> ! {
     session::serve(ep, rep, BlkSrv)
 }
 
-
+e::easy_entry!(main);

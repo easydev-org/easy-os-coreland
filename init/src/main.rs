@@ -96,35 +96,55 @@ static mut VIRTIO_N: usize = 0;
 /// order (which is not part of the seL4 ABI).
 const VIRTIO_SCAN_VA: u64 = 0x7600_1000_0000;
 
-unsafe fn scan_virtio_devices() {
-    let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
-    let cnt = end.saturating_sub(start).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64);
-    for i in 0..cnt {
-        if VIRTIO_N >= 32 { break; }
-        let (_, bits, dev) = e::bootinfo_untyped_desc(i as usize);
-        if !dev || bits < 12 || bits > 16 { continue; }
-        let slot = start + i;
-        let pages = (1u64 << bits) / 0x1000;
-        for _pg in 0..pages.min(16) {
-            if VIRTIO_N >= 32 { break; }
-            // Retype the next 4 KiB Frame from this device untyped. The untyped
-            // cap's free_index advances in init's CNode slot; the Frame covers
-            // the next MMIO page of the window.
-            let frame = match caps::create_frame_from(slot) {
-                Ok(f) => f,
-                Err(_) => break,
-            };
-            if e::frame_map(frame, e::SELF_VSPACE, VIRTIO_SCAN_VA, e::CAP_READ_WRITE, 0).is_err() {
-                let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
-                continue;
-            }
-            let p = VIRTIO_SCAN_VA as *const u32;
+/// Collect all virtio-mmio windows inside one huge seL4 device untyped (e.g.
+/// the x86 512 MiB PCI/MMIO hole 0xe0000000..0x100000000). Untyped_Retype
+/// allocates sequentially from `free_index`, so init walks through the region
+/// with 2 MiB frames up to the 2 MiB chunk containing `want_base`, then
+/// retypes 4 KiB frames around the declared scan base and reads the virtio
+/// magic/version/DeviceID registers.
+unsafe fn scan_virtio_untyped(slot: u64, base: u64, size: u64, want_base: u64) {
+    let scan_end = want_base.saturating_add(0x200 * 32).min(base.saturating_add(size));
+    let chunk = 2u64 << 20;
+    // Walk 2 MiB frames from the current allocation boundary to the chunk
+    // containing `want_base`; a placeholder keeps free_index from resetting.
+    let placeholder = match caps::create_frame_from(slot) { Ok(v) => v, Err(_) => return };
+    let mut cur = (base + 0x1000 + chunk - 1) & !(chunk - 1);
+    let target_chunk = want_base & !(chunk - 1);
+    while cur < target_chunk {
+        let big = caps::alloc_slot();
+        let ty = {
+            #[cfg(target_arch = "x86_64")] { e::OT_X86_LARGE_PAGE }
+            #[cfg(target_arch = "aarch64")] { e::OT_ARM_LARGE_PAGE }
+            #[cfg(target_arch = "riscv64")] { e::OT_RISCV_MEGA_PAGE }
+        };
+        if e::untyped_retype(slot, ty, 21, e::SELF_CNODE, 0, 0, big, 1).is_err() { break; }
+        let p = e::frame_get_address(big).unwrap_or(0);
+        let _ = e::cnode_delete(big, e::ROOT_DEPTH as u64);
+        if p == 0 { break; }
+        cur = p + chunk;
+    }
+    // Retype 4 KiB frames from the current boundary through scan_end and
+    // inspect every 0x200-spaced virtio-mmio window in each page.
+    let mut page = cur.max(want_base);
+    while page < scan_end {
+        let frame = match caps::create_frame_from(slot) { Ok(f) => f, Err(_) => break };
+        let p = e::frame_get_address(frame).unwrap_or(0);
+        if p == 0 { let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64); break; }
+        if p < want_base || p >= scan_end {
+            let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+            if p >= scan_end { break; }
+            page = p + 0x1000;
+            continue;
+        }
+        if e::frame_map(frame, e::SELF_VSPACE, VIRTIO_SCAN_VA, e::CAP_READ_WRITE, 0).is_ok() {
+            let w = VIRTIO_SCAN_VA as *const u32;
             let mut off = 0u64;
+            let mut any = false;
             while off < 0x1000 {
-                let w = p.add((off / 4) as usize);
-                let magic = core::ptr::read_volatile(w);
-                let version = core::ptr::read_volatile(w.add(1));
-                let did = core::ptr::read_volatile(w.add(2));
+                let q = w.add((off / 4) as usize);
+                let magic = core::ptr::read_volatile(q);
+                let version = core::ptr::read_volatile(q.add(1));
+                let did = core::ptr::read_volatile(q.add(2));
                 if magic == 0x7472_6976 && version >= 2 && did != 0 {
                     let copy = caps::alloc_slot();
                     if e::cnode_copy(copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, frame,
@@ -133,14 +153,85 @@ unsafe fn scan_virtio_devices() {
                     {
                         VIRTIO_DEVS[VIRTIO_N] = VirtioDev { did: did as u8, frame: copy, window_off: off };
                         VIRTIO_N += 1;
+                        any = true;
+
                     } else if VIRTIO_N >= 32 {
+                        let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
+                    } else {
                         let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
                     }
                 }
                 off += 0x200;
             }
             let _ = e::frame_unmap(frame);
-            let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+            if any { let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64); let _ = placeholder; return; }
+        }
+        let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+        page = p + 0x1000;
+    }
+    let _ = placeholder;
+}
+
+unsafe fn scan_virtio_devices() {
+    let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
+    let cnt = end.saturating_sub(start).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64);
+    for i in 0..cnt {
+        if VIRTIO_N >= 32 { break; }
+        let (base, bits, dev) = e::bootinfo_untyped_desc(i as usize);
+        if !dev || bits < 12 || bits > 30 { continue; }
+        let slot = start + i;
+        let size = 1u64 << bits;
+        if size <= 0x10000 {
+            // Small device untyped: page-granular window scan (DT platforms).
+            let pages = size / 0x1000;
+            for _pg in 0..pages.min(16) {
+                if VIRTIO_N >= 32 { break; }
+                let frame = match caps::create_frame_from(slot) { Ok(f) => f, Err(_) => break };
+                if e::frame_map(frame, e::SELF_VSPACE, VIRTIO_SCAN_VA, e::CAP_READ_WRITE, 0).is_err() {
+                    let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+                    continue;
+                }
+                let p = VIRTIO_SCAN_VA as *const u32;
+                let mut off = 0u64;
+                while off < 0x1000 {
+                    let w = p.add((off / 4) as usize);
+                    let magic = core::ptr::read_volatile(w);
+                    let version = core::ptr::read_volatile(w.add(1));
+                    let did = core::ptr::read_volatile(w.add(2));
+                    if magic == 0x7472_6976 && version >= 2 && did != 0 {
+                        let copy = caps::alloc_slot();
+                        if e::cnode_copy(copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, frame,
+                                         e::ROOT_DEPTH as u64, e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
+                            && VIRTIO_N < 32
+                        {
+                            VIRTIO_DEVS[VIRTIO_N] = VirtioDev { did: did as u8, frame: copy, window_off: off };
+                            VIRTIO_N += 1;
+                        } else if VIRTIO_N >= 32 {
+                            let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
+                        }
+                    }
+                    off += 0x200;
+                }
+                let _ = e::frame_unmap(frame);
+                let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+            }
+        }
+    }
+    // Huge device untyped(s): one pass over the x86 microvm MMIO window
+    // (0xfeb0_0000) collecting every virtio-mmio DeviceID. Other platforms
+    // expose 4 KiB device untypeds, handled above.
+    #[cfg(target_arch = "x86_64")]
+    {
+        const VIRTIO_BASE: u64 = 0xfeb0_0000;
+        let (ustart, uend) = e::bootinfo_region(e::BI_UNTYPED);
+        let ucnt = uend.saturating_sub(ustart).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64);
+        for i in 0..ucnt {
+            if VIRTIO_N >= 32 { break; }
+            let (base, bits, dev) = e::bootinfo_untyped_desc(i as usize);
+            if !dev || bits < 12 || bits > 30 { continue; }
+            if base <= VIRTIO_BASE && VIRTIO_BASE < base + (1u64 << bits) {
+                scan_virtio_untyped(ustart + i, base, 1u64 << bits, VIRTIO_BASE);
+            }
         }
     }
 }
@@ -423,8 +514,25 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         // it can be derived/copied or installed in a TCB (isValidVTableRoot).
         let vspace = match caps::create_vspace(vty, vsize) { Ok(v) => v, Err(_) => return fail_at(b'1') };
 
-        // Root CNode (4096 slots) for the child.
+        // Root CNode (4096 slots) for the child. seL4's root CNode cap carries
+        // the guard that makes 64-bit CPtrs resolve directly into the table
+        // (guard_size = 64 - radix, guard = 0, see `create_root_cnode`). The
+        // same guard must be on the cap installed at the child's
+        // InitThreadCNode slot so receiveCNode=SELF_CNODE resolves with
+        // depth 64 (seL4 CNode lookup is guard-aware).
         let cnode = match caps::create(e::OT_CAP_TABLE, 12) { Ok(v) => v, Err(_) => return fail_at(b'2') };
+        // Guarded view of the same CNode (seL4 root CNode caps carry
+        // guardSize = wordBits - sizeBits so 64-bit CPtrs resolve directly).
+        // Installed at the child's InitThreadCNode slot so receiveCNode =
+        // SELF_CNODE resolves with depth 64 (seL4 CNode lookup is guard-aware).
+        let cnode_guarded = caps::alloc_slot();
+        // CNode mint: capData = (guard << 6) | guard_size; guard_size = 52,
+        // guard = 0 (the seL4 root-CNode guard encoding).
+        let guard_data = (64u64 - CHILD_CNODE_DEPTH) & 0x3f;
+        if e::cnode_mint(cnode_guarded, e::ROOT_DEPTH as u64, e::SELF_CNODE,
+                         cnode, e::ROOT_DEPTH as u64,
+                         e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT,
+                         guard_data, e::SELF_CNODE).is_err() { return fail_at(b'2'); }
 
         // Image + stack frames from the boot untyped.
         // 2 MiB large page frames (size bits 21); the 1 GiB types are bits 30.
@@ -478,7 +586,7 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         // its own VSpace/CSpace (e.g. Page_Map with SELF_VSPACE).
         let _ = e::cnode_copy(1, CHILD_CNODE_DEPTH, e::SELF_CNODE, tcb, e::ROOT_DEPTH as u64,
                               e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
-        let _ = e::cnode_copy(2, CHILD_CNODE_DEPTH, e::SELF_CNODE, cnode, e::ROOT_DEPTH as u64,
+        let _ = e::cnode_copy(2, CHILD_CNODE_DEPTH, e::SELF_CNODE, cnode_guarded, e::ROOT_DEPTH as u64,
                               e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
         let _ = e::cnode_copy(3, CHILD_CNODE_DEPTH, e::SELF_CNODE, vspace, e::ROOT_DEPTH as u64,
                               e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
@@ -611,14 +719,14 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         // Configure TCB: CSpace, VSpace, IPC buffer, scheduling params. The
         // CSpace data encodes the root CNode guard: guard_size = 64 - radix
         // (12) = 52, guard = 0, so full 64-bit CPtrs resolve directly to slots.
-        if e::tcb_configure(tcb, cnode, (64 - CHILD_CNODE_DEPTH) as u64, vspace, 0, ipb_va, ipb).is_err() { return fail_at(b'F'); }
+        if e::tcb_configure(tcb, cnode_guarded, 0, vspace, 0, ipb_va, ipb).is_err() { return fail_at(b'F'); }
         // Declared scheduler resources (0 = init defaults 100/100/prio 100).
         let budget = if svc.sc_budget == 0 { 100 } else { svc.sc_budget };
         let period = if svc.sc_period == 0 { 100 } else { svc.sc_period };
         let prio = if svc.priority == 0 { 100 } else { svc.priority as u64 };
-        if svc.sc_budget != 0 || svc.sc_period != 0 {
-            let _ = e::sched_control_configure_flags(e::SELF_TCB, sc, budget, period, 0, 0, 0);
-        }
+        // Always configure the SC (default 100/100) so services without an
+        // explicit manifest resource declaration still get a schedulable SC.
+        let _ = caps::configure_sc(sc, budget, period);
         if e::tcb_set_sched_params(tcb, e::SELF_TCB, prio, prio, sc, 0).is_err() { return fail_at(b'G'); }
         let sp_top = loader::STACK_BASE + loader::STACK_SIZE - 16;
         // Register frame order (x86 ctx_set): 0=FaultIP(entry), 1=RSP, 2=FLAGS,

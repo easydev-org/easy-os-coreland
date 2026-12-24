@@ -27,6 +27,7 @@ members = [
     "nameserver",
     "displayd",
     "store",
+    "tests/capcheck",
 ]
 
 [profile.release]

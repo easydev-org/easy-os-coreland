@@ -17,4 +17,9 @@ lib.mkService {
     { kind = "own_reply" },
     { kind = "boot_disk", bits = opts.disk_bits },
   ],
+  # The map size follows the declared BootDisk frame size (2^disk_bits), so
+  # the server never assumes a hardcoded 2 MiB frame.
+  env_of = fun opts => [
+    "STORE_DISK_BITS=%{std.string.from_number opts.disk_bits}",
+  ],
 }

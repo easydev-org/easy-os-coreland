@@ -69,11 +69,17 @@ fn entry(base_index: usize, i: usize, dst: &mut [u8]) -> usize {
     if i >= count { return 0; }
     let off = 32 + (base_index + i) * 8;
     let p = STARTUP_VA as *const u8;
-    let o = unsafe { r64(p, off) } as usize;
-    let l = unsafe { r64(p, off + 4) } as usize;
+    // Each entry is [u32 offset][u32 length] (build() writes two u32s).
+    let o = unsafe { r32(p, off) } as usize;
+    let l = unsafe { r32(p, off + 4) } as usize;
     let n = l.min(dst.len());
     unsafe { core::ptr::copy_nonoverlapping(p.add(o), dst.as_mut_ptr(), n) };
     n
+}
+
+#[inline]
+unsafe fn r32(base: *const u8, off: usize) -> u32 {
+    core::ptr::read_volatile(base.add(off) as *const u32)
 }
 
 /// Write the startup page into `dst` (a mapped 4 KiB frame). Returns false if

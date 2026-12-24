@@ -31,9 +31,16 @@ use easyrt as e;
 use easy_svc::startup;
 use virtio_core::hal::{DmaBuf, HalTable};
 
-/// Fixed VA where the driver maps its MMIO window (top of the user range,
-/// outside image/stack/startup/ipc-buffer conventions).
-pub const MMIO_VA: u64 = 0x7000_0000_1000;
+/// Fixed VA where the driver maps its MMIO window. The x86 microvm host
+/// bridge aperture is 0xfeb0_0000..0x100000000, which falls inside the
+/// 2 MiB huge image mapping at 0x80_0000_0000 (IMAGE_BASE) on x86/aarch64;
+/// map the device Frame in a free slot below the 1 GiB identity/PCI window
+/// is not possible, so use the riscv-friendly high user VA that does not
+/// collide with IMAGE_BASE..IMAGE_BASE+4MiB.
+#[cfg(target_arch = "riscv64")]
+pub const MMIO_VA: u64 = 0x2E_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+pub const MMIO_VA: u64 = 0x7F00_0000_0000;
 /// Fixed VA where the DMA arena frame is mapped.
 pub const DMA_VA_FIXED: u64 = 0x7000_0000_0000;
 

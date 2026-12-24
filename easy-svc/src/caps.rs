@@ -95,6 +95,13 @@ pub unsafe fn create_endpoint() -> Result<u64, e::Error> { create(e::OT_ENDPOINT
 pub unsafe fn create_notification() -> Result<u64, e::Error> { create(e::OT_NOTIFICATION, e::NOTIFICATION_BITS as u64) }
 pub unsafe fn create_reply() -> Result<u64, e::Error> { create(e::OT_REPLY, e::REPLY_BITS as u64) }
 
+/// Configure a SchedContext via the root core's `SchedControl` capability
+/// (BootInfo `BI_SCHEDCONTROL` range). Budget/period are in microseconds.
+pub unsafe fn configure_sc(sc: u64, budget_us: u64, period_us: u64) -> Result<(), e::Error> {
+    let sc0 = e::bi(e::BI_SCHEDCONTROL);
+    e::sched_control_configure_flags(sc0, sc, budget_us, period_us, 0, 0, 0)
+}
+
 /// seL4 `ASIDPool_Assign`: assign an ASID from our initial pool to the VSpace
 /// root cap in `vspace_slot`, writing the updated (mapped) cap back into that
 /// slot. Required before deriving/copying a VSpace cap or attaching it to a TCB.

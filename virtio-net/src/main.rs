@@ -63,8 +63,7 @@ impl Server for NetSrv {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn _start(_bi: u64) -> ! {
+fn main() -> ! {
     unsafe {
         let base = easy_virtio::init(1);
         if base == 0 { e::console_write(b"[virtio-net] no mmio window\n"); e::exit(1); }
@@ -79,4 +78,4 @@ pub extern "C" fn _start(_bi: u64) -> ! {
     session::serve(ep, rep, NetSrv)
 }
 
-
+e::easy_entry!(main);
