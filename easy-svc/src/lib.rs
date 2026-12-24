@@ -101,6 +101,7 @@ pub mod proto {
 ///   strings (NUL-separated argv), images (offset relative to blob start)
 pub mod manifest {
     pub const MAGIC: u64 = u64::from_le_bytes(*b"EASYSVM2");
+    pub const MAGIC_V3: u64 = u64::from_le_bytes(*b"EASYSVM3");
     pub const MAGIC_V1: u64 = u64::from_le_bytes(*b"EASYSVM1");
     pub const FLAG_PERSIST: u32 = 1 << 0;
     // Re-export the declarative service-declaration cap flags (single source).
@@ -114,6 +115,10 @@ pub mod manifest {
     ///   u64 sc_budget, u64 sc_period, u32 priority, u32 restart,
     ///   u64 image_hash
     pub const RECORD_BYTES: usize = 104;
+    /// Version-3 record: 128 bytes = v2 record + u64 image_len (full 64-bit),
+    /// u64 rootfs_hash, u64 rootfs_len. A disk rootfs is a content-store blob
+    /// (not embedded in the service ELF); services read it through the store.
+    pub const RECORD_BYTES_V3: usize = 128;
     pub const RECORD_BYTES_V1: usize = 48;
     // Header word 3 (bytes 24..32): u32 boot flags, u32 reserved.
     /// On boot, activate the staged next generation (A/B switch demo).
@@ -126,7 +131,7 @@ pub mod manifest {
         out[28..32].copy_from_slice(&0u32.to_le_bytes());
     }
     pub fn boot_flags(out: &[u8]) -> u32 {
-        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM2" { return 0; }
+        if out.len() < HEADER_BYTES || (&out[0..8] != b"EASYSVM2" && &out[0..8] != b"EASYSVM3") { return 0; }
         u32::from_le_bytes([out[24], out[25], out[26], out[27]])
     }
 
@@ -149,8 +154,12 @@ pub mod manifest {
         /// Content hash of the ELF image (0 if absent).
         pub image_hash: u64,
         /// ELF image byte length (the image bytes live in the content store
-        /// keyed by `image_hash`, not in the manifest).
-        pub image_len: u32,
+        /// keyed by `image_hash`, not in the manifest). 64-bit in v3.
+        pub image_len: u64,
+        /// Optional rootfs blob (content-store hash + byte length) served by
+        /// this service through the store server; 0 = none.
+        pub rootfs_hash: u64,
+        pub rootfs_len: u64,
     }
 
     /// Decoded v2 record for init / tools.
@@ -163,6 +172,9 @@ pub mod manifest {
         pub sc_budget: u64, pub sc_period: u64, pub priority: u8, pub restart: u8,
         pub image_hash: u64,
         pub env_off: u32, pub env_len: u32,
+        pub image_len: u64,
+        pub rootfs_hash: u64,
+        pub rootfs_len: u64,
     }
 
     /// Encode the manifest header: magic, service count, and a top-level
@@ -217,7 +229,7 @@ pub mod manifest {
             put32(out, b, name_off); put32(out, b + 4, s.name.len() as u32);
             put32(out, b + 8, s.flags); put32(out, b + 12, 1);
             out[b + 16..b + 24].copy_from_slice(&s.entry.to_le_bytes());
-            put32(out, b + 24, img_off as u32); put32(out, b + 28, s.image_len);
+            put32(out, b + 24, img_off as u32); put32(out, b + 28, s.image_len as u32);
             put32(out, b + 32, argv_off as u32); put32(out, b + 36, cap_off as u32);
             put32(out, b + 40, s.caps.len() as u32); put32(out, b + 44, s.provides);
             put32(out, b + 48, ver_off); put32(out, b + 52, s.version.len() as u32);
@@ -231,11 +243,101 @@ pub mod manifest {
         Some(pos)
     }
 
+    /// Pack a v3 manifest (128-byte records, u64 image_len + rootfs blob).
+    pub fn build_v3(out: &mut [u8], services: &[ServiceSpec], generation: u64) -> Option<usize> {
+        let n = services.len();
+        let base_off = HEADER_BYTES;
+        if out.len() < base_off + n * RECORD_BYTES_V3 { return None; }
+        out[0..8].copy_from_slice(b"EASYSVM3");
+        out[8..16].copy_from_slice(&(n as u64).to_le_bytes());
+        out[16..24].copy_from_slice(&generation.to_le_bytes());
+        out[24..32].copy_from_slice(&0u64.to_le_bytes());
+        let mut pos = base_off + n * RECORD_BYTES_V3;
+        for i in 0..n {
+            let s = &services[i];
+            let b = base_off + i * RECORD_BYTES_V3;
+            let name_off = pos as u32;
+            if pos + s.name.len() > out.len() { return None; }
+            out[pos..pos + s.name.len()].copy_from_slice(s.name);
+            pos += s.name.len();
+            let ver_off = pos as u32;
+            if pos + s.version.len() > out.len() { return None; }
+            out[pos..pos + s.version.len()].copy_from_slice(s.version);
+            pos += s.version.len();
+            let deps_off = pos as u32;
+            if pos + s.deps.len() > out.len() { return None; }
+            out[pos..pos + s.deps.len()].copy_from_slice(s.deps);
+            pos += s.deps.len();
+            let argv_off = pos as u32;
+            if pos + s.argv.len() > out.len() { return None; }
+            out[pos..pos + s.argv.len()].copy_from_slice(s.argv);
+            pos += s.argv.len();
+            let env_off = pos as u32;
+            if pos + s.env.len() > out.len() { return None; }
+            out[pos..pos + s.env.len()].copy_from_slice(s.env);
+            pos += s.env.len();
+            let cap_off = (pos + 7) & !7;
+            if cap_off + s.caps.len() * 8 > out.len() { return None; }
+            for b2 in &mut out[pos..cap_off] { *b2 = 0; }
+            for (k, &c) in s.caps.iter().enumerate() {
+                out[cap_off + k * 8..cap_off + k * 8 + 8].copy_from_slice(&c.to_le_bytes());
+            }
+            pos = cap_off + s.caps.len() * 8;
+            let img_off = (pos + 7) & !7;
+            if img_off > out.len() { return None; }
+            for b2 in &mut out[pos..img_off] { *b2 = 0; }
+            pos = img_off;
+            put32(out, b, name_off); put32(out, b + 4, s.name.len() as u32);
+            put32(out, b + 8, s.flags); put32(out, b + 12, 1);
+            out[b + 16..b + 24].copy_from_slice(&s.entry.to_le_bytes());
+            put32(out, b + 24, img_off as u32); put32(out, b + 28, s.image_len as u32);
+            put32(out, b + 32, argv_off as u32); put32(out, b + 36, cap_off as u32);
+            put32(out, b + 40, s.caps.len() as u32); put32(out, b + 44, s.provides);
+            put32(out, b + 48, ver_off); put32(out, b + 52, s.version.len() as u32);
+            put32(out, b + 56, deps_off); put32(out, b + 60, s.deps.len() as u32);
+            out[b + 64..b + 72].copy_from_slice(&s.sc_budget.to_le_bytes());
+            out[b + 72..b + 80].copy_from_slice(&s.sc_period.to_le_bytes());
+            put32(out, b + 80, s.priority as u32); put32(out, b + 84, s.restart as u32);
+            out[b + 88..b + 96].copy_from_slice(&s.image_hash.to_le_bytes());
+            put32(out, b + 96, env_off); put32(out, b + 100, s.env.len() as u32);
+            out[b + 104..b + 112].copy_from_slice(&s.image_len.to_le_bytes());
+            out[b + 112..b + 120].copy_from_slice(&s.rootfs_hash.to_le_bytes());
+            out[b + 120..b + 128].copy_from_slice(&s.rootfs_len.to_le_bytes());
+        }
+        Some(pos)
+    }
+
+    /// Decode record `i` of a v3 manifest.
+    pub fn decode_v3(out: &[u8], i: usize) -> Option<ServiceRecord> {
+        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM3" { return None; }
+        let n = u64::from_le_bytes(out[8..16].try_into().unwrap()) as usize;
+        if i >= n { return None; }
+        let b = HEADER_BYTES + i * RECORD_BYTES_V3;
+        if b + RECORD_BYTES_V3 > out.len() { return None; }
+        let g32 = |o: usize| u32::from_le_bytes([out[o], out[o + 1], out[o + 2], out[o + 3]]);
+        let g64 = |o: usize| u64::from_le_bytes(out[o..o + 8].try_into().unwrap());
+        Some(ServiceRecord {
+            name_off: g32(b), name_len: g32(b + 4), flags: g32(b + 8), argc: g32(b + 12),
+            entry: g64(b + 16), img_off: g32(b + 24), img_len: g32(b + 28), argv_off: g32(b + 32),
+            cap_off: g32(b + 36), cap_n: g32(b + 40), provides: g32(b + 44),
+            ver_off: g32(b + 48), ver_len: g32(b + 52), deps_off: g32(b + 56), deps_len: g32(b + 60),
+            sc_budget: g64(b + 64), sc_period: g64(b + 72),
+            priority: g32(b + 80) as u8, restart: g32(b + 84) as u8,
+            image_hash: g64(b + 88),
+            env_off: g32(b + 96), env_len: g32(b + 100),
+            image_len: g64(b + 104),
+            rootfs_hash: g64(b + 112),
+            rootfs_len: g64(b + 120),
+        })
+    }
+
     /// Append an image for record `i`; sets img_off/img_len and returns the new
     /// end offset. Works for both v1 and v2 records (same first 28 bytes).
     pub fn place_image(out: &mut [u8], end: usize, i: usize, image: &[u8]) -> Option<usize> {
-        let hdr = if out.len() >= 8 && &out[0..8] == b"EASYSVM2" { HEADER_BYTES } else { 16 };
-        let rb = if hdr == HEADER_BYTES { RECORD_BYTES } else { RECORD_BYTES_V1 };
+        let hdr = if out.len() >= 8 && &out[0..8] == b"EASYSVM3" { HEADER_BYTES }
+                  else if out.len() >= 8 && &out[0..8] == b"EASYSVM2" { HEADER_BYTES } else { 16 };
+        let rb = if out.len() >= 8 && &out[0..8] == b"EASYSVM3" { RECORD_BYTES_V3 }
+                 else if hdr == HEADER_BYTES { RECORD_BYTES } else { RECORD_BYTES_V1 };
         if hdr + (i + 1) * rb > out.len() { return None; }
         let off = (end + 7) & !7;
         if off + image.len() > out.len() { return None; }
@@ -265,12 +367,15 @@ pub mod manifest {
             priority: g32(b + 80) as u8, restart: g32(b + 84) as u8,
             image_hash: g64(b + 88),
             env_off: g32(b + 96), env_len: g32(b + 100),
+            image_len: g32(b + 28) as u64,
+            rootfs_hash: 0,
+            rootfs_len: 0,
         })
     }
 
     /// Generation id of a v2 manifest.
     pub fn generation(out: &[u8]) -> u64 {
-        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM2" { return 0; }
+        if out.len() < HEADER_BYTES || (&out[0..8] != b"EASYSVM2" && &out[0..8] != b"EASYSVM3") { return 0; }
         u64::from_le_bytes(out[16..24].try_into().unwrap())
     }
 
@@ -418,13 +523,13 @@ mod tests {
                 name: b"virtio-gpu", version: b"0.1.0", deps: b"", flags: 0,
                 entry: 0x80_0000_1000, argv: b"", env: b"A=1\0", caps: &caps, provides: 0x100,
                 sc_budget: 100, sc_period: 100, priority: 200, restart: service::RESTART_ALWAYS,
-                image_hash: 0xdead_beef_cafe_1234, image_len: 9,
+                image_hash: 0xdead_beef_cafe_1234, image_len: 9, rootfs_hash: 0, rootfs_len: 0,
             },
             manifest::ServiceSpec {
                 name: b"displayd", version: b"0.2.0", deps: b"virtio-gpu", flags: manifest::FLAG_PERSIST,
                 entry: 0x80_0000_2000, argv: b"--x\0", env: b"B=2\0", caps: &caps[..1], provides: 0x4100,
                 sc_budget: 50, sc_period: 100, priority: 150, restart: service::RESTART_ON_FAULT,
-                image_hash: 0x1111, image_len: 10,
+                image_hash: 0x1111, image_len: 10, rootfs_hash: 0, rootfs_len: 0,
             },
         ];
         let mut end = manifest::build_v2(&mut buf, &specs, 7).unwrap();

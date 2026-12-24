@@ -313,12 +313,15 @@ struct Svc<'a> {
     sc_period: u64,
     priority: u8,
     image_hash: u64,
+    image_len64: u64,
+    rootfs_hash: u64,
+    rootfs_len: u64,
 }
 
 /// Parse the manifest header. Returns (service_count, generation, is_v2).
 fn parse(va: usize) -> Option<(usize, u64, bool)> {
     let magic = rd64(va, 0);
-    if magic == manifest::MAGIC {
+    if magic == manifest::MAGIC || magic == manifest::MAGIC_V3 {
         Some((rd64(va, 8) as usize, rd64(va, 16), true))
     } else if magic == manifest::MAGIC_V1 {
         Some((rd64(va, 8) as usize, 0, false))
@@ -337,7 +340,9 @@ fn put_num(mut v: u64) {
 }
 
 fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
-    let (base, rb) = if v2 { (manifest::HEADER_BYTES + i * manifest::RECORD_BYTES, manifest::RECORD_BYTES) }
+    let v3 = v2 && rd64(va, 0) == manifest::MAGIC_V3;
+    let (base, rb) = if v3 { (manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3, manifest::RECORD_BYTES_V3) }
+                     else if v2 { (manifest::HEADER_BYTES + i * manifest::RECORD_BYTES, manifest::RECORD_BYTES) }
                      else { (16 + i * manifest::RECORD_BYTES_V1, manifest::RECORD_BYTES_V1) };
     let _ = rb;
     let name_off = rd32(va, base) as usize;
@@ -374,6 +379,9 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
                 sc_period: rd64(va, base + 72),
                 priority: rd32(va, base + 80) as u8,
                 image_hash: rd64(va, base + 88),
+                image_len64: if v3 { rd64(va, base + 104) } else { img_len as u64 },
+                rootfs_hash: if v3 { rd64(va, base + 112) } else { 0 },
+                rootfs_len: if v3 { rd64(va, base + 120) } else { 0 },
             }
         } else {
             Svc {
@@ -386,6 +394,7 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
                 env_len: 0,
                 caps: core::slice::from_raw_parts(p.add(cap_off) as *const u64, cap_n),
                 sc_budget: 0, sc_period: 0, priority: 0, image_hash: 0,
+                image_len64: img_len as u64, rootfs_hash: 0, rootfs_len: 0,
             }
         }
     };
@@ -567,7 +576,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         let stack = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'4') };
         if caps::frame_map(stack, vspace, loader::STACK_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'6'); }
         let hash = svc.image_hash;
-        let ilen = svc.image_len;
+        let ilen = svc.image_len64 as usize;
         let mut hdr = [0u8; 64];
         if ilen < 64 || !read_img(dev, cs, hash, 0, &mut hdr) { return fail_at(b'k'); }
         let eh = match elf_header(&hdr) { Some(v) => v, None => return fail_at(b'k') };
@@ -777,6 +786,18 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
             while q < svc.env_len && svc.env[q] != 0 { q += 1; }
             if q > st { envs[nenv] = &svc.env[st..q]; nenv += 1; }
             q += 1;
+        }
+        // Rootfs blob descriptor (content-store hash/len) is passed as env so
+        // the fs service reads it on demand through the store server.
+        let mut rfs_buf = [0u8; 96];
+        let mut rfs_len = 0usize;
+        if svc.rootfs_hash != 0 {
+            let mut put = |s: &[u8]| { for &b in s { if rfs_len < rfs_buf.len() { rfs_buf[rfs_len] = b; rfs_len += 1; } } };
+            put(b"ROOTFS_HASH=");
+            let mut hex = [0u8; 16];
+            for i in 0..16 { let n = ((svc.rootfs_hash >> (60 - i * 4)) & 0xf) as u8; hex[i] = if n < 10 { b'0' + n } else { b'a' + n - 10 }; }
+            put(&hex); put(b"\0");
+            if nenv < 32 { envs[nenv] = &rfs_buf[..rfs_len]; nenv += 1; }
         }
         let mut slots = [0u64; 8];
         for (i, _cap) in svc.caps.iter().enumerate().take(8) { slots[i] = 16 + i as u64; }

@@ -11,11 +11,19 @@
 pub mod service;
 
 use easy_svc::store::*;
+use easyrt as e;
 
 /// Maximum inline data words in one request/reply.
 pub const MAX_DATA_WORDS: usize = 112;
 
 use easy_svc::store::STAGE_MAX;
+
+/// `OP_GET_FRAME` (0x81): read `len` bytes of `hash` at `off` directly into a
+/// caller-supplied Frame (extra cap 0), mapped in the store's VSpace. Used by
+/// fs services to pull rootfs pages from the disk without per-chunk IPC.
+pub const OP_GET_FRAME: u32 = 0x81;
+/// Fixed VA in the store's VSpace where the caller's Frame is mapped.
+pub const STORE_FRAME_VA: u64 = 0x7500_2000_0000;
 
 /// The ring-3 `store` server's disk: a real virtio-blk device (blocks) or a
 /// host-test memory buffer (`Disk`). Both implement `easy_svc::store::BlockDev`.
@@ -26,6 +34,12 @@ pub struct StoreServer<'a> {
     pub cs: ContentStore,
     pub put_hash: u64,
     pub put_len: usize,
+    /// Streaming `OP_PUT` state: bytes received so far and the partial block.
+    pub put_off: u64,
+    pub put_partial: [u8; BLOCK],
+    pub put_partial_len: usize,
+    pub put_start: u32,
+    pub put_blocks_total: u32,
 }
 
 /// Staging buffers kept in BSS (not on the server task's user stack).
@@ -53,6 +67,11 @@ impl<'a> StoreServer<'a> {
             disk, layout, boot, cs,
             put_hash: 0,
             put_len: 0,
+            put_off: 0,
+            put_partial: [0u8; BLOCK],
+            put_partial_len: 0,
+            put_start: 0,
+            put_blocks_total: 0,
         };
         // Format an unformatted store region.
         if srv.cs.count(srv.disk) == 0 && srv.cs.len(srv.disk, 0).is_none() {
@@ -81,11 +100,11 @@ impl<'a> StoreServer<'a> {
             }
             OP_GET => {
                 let hash = w(0);
-                let off = w(1) as usize;
+                let off = w(1);
                 let max = (reply.len().saturating_sub(1)).min(MAX_DATA_WORDS) * 8;
                 let want = (w(2) as usize).min(max);
                 let mut tmp = [0u8; MAX_DATA_WORDS * 8];
-                match self.cs.read(&mut *self.disk, hash, off, &mut tmp[..want]) {
+                match self.cs.read(&mut *self.disk, hash, off as usize, &mut tmp[..want]) {
                     Ok(n) => {
                         reply[0] = n as u64;
                         let bytes = unsafe {
@@ -99,30 +118,98 @@ impl<'a> StoreServer<'a> {
             }
             OP_PUT => {
                 let hash = w(0);
-                let off = w(1) as usize;
-                let total = w(2) as usize;
+                let off = w(1);
+                let total = w(2);
                 let nwords = w(3) as usize;
-                // The last chunk is word-padded: the meaningful length is
-                // min(nwords*8, total-off).
                 let n_raw = nwords * 8;
-                if total > STAGE_MAX || off > total || total == 0 || nwords == 0 {
+                if total == 0 || off > total || nwords == 0 {
                     reply[0] = 1u64 << 63 | E_INVAL as u64;
                     return 1;
                 }
-                let n = (total - off).min(n_raw);
-                if off == 0 { self.put_hash = hash; self.put_len = total; }
+                let n = ((total - off).min(n_raw as u64)) as usize;
                 let src = unsafe {
                     core::slice::from_raw_parts(words.as_ptr().add(4) as *const u8, n)
                 };
-                let put_buf = unsafe { &mut *core::ptr::addr_of_mut!(PUT_BUF) };
-                put_buf[off..off + n].copy_from_slice(src);
-                if off + n == total {
-                    match self.cs.put(&mut *self.disk, hash, &put_buf[..total]) {
-                        Ok(()) => reply[0] = total as u64,
+                if off == 0 {
+                    // Reserve the store region for `total` bytes (no whole-object
+                    // staging buffer): index slot + contiguous data blocks.
+                    match self.cs.begin_put(&mut *self.disk, hash, total) {
+                        Ok((start, blocks)) => {
+                            self.put_hash = hash;
+                            self.put_len = total as usize;
+                            self.put_off = 0;
+                            self.put_partial_len = 0;
+                            self.put_start = start;
+                            self.put_blocks_total = blocks;
+                        }
+                        Err(e) => { reply[0] = 1u64 << 63 | e as u64; return 1; }
+                    }
+                }
+                if self.put_hash != hash || self.put_off != off {
+                    reply[0] = 1u64 << 63 | E_INVAL as u64;
+                    return 1;
+                }
+                // Append bytes, writing complete blocks as they fill.
+                let mut consumed = 0usize;
+                while consumed < n {
+                    let space = BLOCK - self.put_partial_len;
+                    let take = (n - consumed).min(space);
+                    self.put_partial[self.put_partial_len..self.put_partial_len + take]
+                        .copy_from_slice(&src[consumed..consumed + take]);
+                    self.put_partial_len += take;
+                    consumed += take;
+                    if self.put_partial_len == BLOCK {
+                        let blk = self.put_off / BLOCK as u64;
+                        if blk >= self.put_blocks_total as u64
+                            || !(*self.disk).write((self.cs.start + self.put_start + blk as u32) as usize, &self.put_partial)
+                        {
+                            reply[0] = 1u64 << 63 | E_IO as u64;
+                            return 1;
+                        }
+                        self.put_partial_len = 0;
+                        self.put_off += BLOCK as u64;
+                    }
+                }
+                self.put_off = off + n as u64;
+                if self.put_off == total {
+                    // Flush a trailing partial block (zero-padded).
+                    if self.put_partial_len > 0 {
+                        let blk = self.put_off / BLOCK as u64;
+                        if blk >= self.put_blocks_total as u64
+                            || !(*self.disk).write((self.cs.start + self.put_start + blk as u32) as usize, &self.put_partial)
+                        {
+                            reply[0] = 1u64 << 63 | E_IO as u64;
+                            return 1;
+                        }
+                        self.put_partial_len = 0;
+                    }
+                    match self.cs.finish_put(&mut *self.disk, hash, self.put_off) {
+                        Ok(()) => reply[0] = self.put_off,
                         Err(e) => reply[0] = 1u64 << 63 | e as u64,
                     }
                 } else {
-                    reply[0] = (offset_end(off, n)) as u64;
+                    reply[0] = self.put_off;
+                }
+                1
+            }
+            OP_GET_FRAME => {
+                let hash = w(0);
+                let off = w(1) as usize;
+                let len = w(2) as usize;
+                if len == 0 {
+                    reply[0] = 1u64 << 63 | E_INVAL as u64;
+                    return 1;
+                }
+                match unsafe { easy_svc::caps::frame_map(128, e::SELF_VSPACE, STORE_FRAME_VA, e::CAP_READ_WRITE, 0) } {
+                    Ok(()) => {}
+                    Err(_) => { reply[0] = 1u64 << 63 | E_IO as u64; return 1; }
+                }
+                let out = unsafe { core::slice::from_raw_parts_mut(STORE_FRAME_VA as *mut u8, len) };
+                let r = self.cs.read(&mut *self.disk, hash, off, out);
+                unsafe { let _ = e::frame_unmap(128); }
+                match r {
+                    Ok(n) => reply[0] = n as u64,
+                    Err(e) => reply[0] = 1u64 << 63 | e as u64,
                 }
                 1
             }
@@ -134,8 +221,8 @@ impl<'a> StoreServer<'a> {
                 let mut out = 0usize;
                 for i in start..n {
                     if out >= max { break; }
-                    reply[1 + out * 2] = get64(&list, i * 12);
-                    reply[1 + out * 2 + 1] = get32(&list, i * 12 + 8) as u64;
+                    reply[1 + out * 2] = get64(&list, i * 16);
+                    reply[1 + out * 2 + 1] = get64(&list, i * 16 + 8);
                     out += 1;
                 }
                 reply[0] = out as u64;

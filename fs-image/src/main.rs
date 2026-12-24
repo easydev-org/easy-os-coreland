@@ -14,15 +14,50 @@
 use easyrt as e;
 use easy_svc::{fsd, session, startup, Request, Server};
 
+/// Content-store blob reader: pulls rootfs bytes on demand from the `store`
+/// server over IF_STORE (chunked OP_GET). The rootfs is a disk object, never
+/// embedded in this ELF or mapped as one big frame.
+struct StoreBlob { ep: u64 }
+impl fs_image::BlobReader for StoreBlob {
+    fn read_blob(&mut self, off: u64, out: &mut [u8]) -> usize {
+        let mut done = 0usize;
+        while done < out.len() {
+            let want = (out.len() - done).min(448);
+            let words = [unsafe { ROOTFS_HASH }, off + done as u64, want as u64];
+            let info = e::mi_new(0x70 /*OP_GET*/, 0, 0, 3);
+            let o = unsafe { e::call(self.ep, info, &words, &[]) };
+            if e::mi_label(o) != 0 { break; }
+            let mut rep = [0u64; 120];
+            let (ri, _) = unsafe { e::ipc_get_msg(&mut rep) };
+            let n = e::mi_length(ri) as usize;
+            if n == 0 { break; }
+            let status = rep[0];
+            if status & (1u64 << 63) != 0 { break; }
+            let got = status as usize;
+            if got == 0 { break; }
+            unsafe {
+                let src = rep.as_ptr().add(1) as *const u8;
+                for i in 0..got.min(want) { out[done + i] = *src.add(i); }
+            }
+            done += got.min(want);
+            if got < want { break; }
+        }
+        done
+    }
+}
+
+static mut ROOTFS_HASH: u64 = 0;
+static mut ROOTFS_LEN: u64 = 0;
+
 const IMAGE_VA: u64 = 0x7000_0000_0000;
 const IMAGE_MAX: usize = 256 << 20;
 
-struct ImageSrv {
-    fs: fs_image::ImageFs<'static>,
+struct ImageSrv<F: easy_svc::fs::Lower> {
+    fs: F,
     sess: fsd::FsSession,
 }
 
-impl Server for ImageSrv {
+impl<F: easy_svc::fs::Lower> Server for ImageSrv<F> {
     fn handle(&mut self, req: Request) -> session::Action {
         // Bulk data travels as a Frame capability (seL4 extra cap); the kernel
         // installs it into the server receive slot (req.cap(0)).
@@ -32,12 +67,50 @@ impl Server for ImageSrv {
     }
 }
 
+fn parse_hex64(b: &[u8]) -> u64 {
+    let mut v = 0u64;
+    for &c in b {
+        let n = if c >= b'0' && c <= b'9' { c - b'0' }
+                else if c >= b'a' && c <= b'f' { c - b'a' + 10 }
+                else if c >= b'A' && c <= b'F' { c - b'A' + 10 } else { break };
+        v = (v << 4) | n as u64;
+    }
+    v
+}
+
 fn main() -> ! {
     unsafe {
         let ep = startup::cap_slot(0).unwrap_or(0);
         let reply = startup::cap_slot(1).unwrap_or(0);
-        let img = startup::cap_slot(2).unwrap_or(0);
-        if ep == 0 || reply == 0 || img == 0 {
+        let store_ep = startup::cap_slot(2).unwrap_or(0);
+        let img = startup::cap_slot(3).unwrap_or(0);
+        // Rootfs descriptor from startup env: ROOTFS_HASH=<hex> (set by init
+        // from the manifest v3 rootfs blob record).
+        for i in 0..32 {
+            let mut buf = [0u8; 128];
+            let n = startup::env(i, &mut buf);
+            if n == 0 { continue; }
+            if let Some(rest) = buf[..n].strip_prefix(b"ROOTFS_HASH=") {
+                let mut j = 0usize;
+                while j < rest.len() && rest[j] != 0 { j += 1; }
+                ROOTFS_HASH = parse_hex64(&rest[..j]);
+                break;
+            }
+        }
+        if ep == 0 || reply == 0 {
+            e::console_write(b"[fs-image] missing caps\n");
+            e::exit(1);
+        }
+        if ROOTFS_HASH != 0 && store_ep != 0 {
+            // Disk-backed rootfs: read the CUBEIMG1 blob on demand from the
+            // content store (no whole-image frame).
+            let mut fs = match fs_image::BlobFs::new(StoreBlob { ep: store_ep }, u64::MAX) {
+                Some(f) => f,
+                None => { e::console_write(b"[fs-image] bad disk rootfs\n"); e::exit(1); }
+            };
+            return session::serve(ep, reply, ImageSrv { fs, sess: fsd::FsSession::new() });
+        }
+        if img == 0 {
             e::console_write(b"[fs-image] missing caps\n");
             e::exit(1);
         }

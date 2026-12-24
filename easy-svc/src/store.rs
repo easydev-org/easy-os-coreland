@@ -402,7 +402,7 @@ impl CrcAcc {
 struct Entry {
     hash: u64,
     start: u32,
-    len: u32,
+    len: u64,
     used: bool,
 }
 
@@ -412,12 +412,14 @@ impl Entry {
         put32(b, 24, 0);
         put32(b, 28, 0);
         put32(b, 8, self.start);
-        put32(b, 12, self.len);
+        put32(b, 12, self.len as u32);
         put32(b, 16, if self.used { 1 } else { 0 });
-        put32(b, 20, 0);
+        put32(b, 20, (self.len >> 32) as u32);
     }
     fn decode(b: &[u8]) -> Entry {
-        Entry { hash: get64(b, 0), start: get32(b, 8), len: get32(b, 12), used: get32(b, 16) != 0 }
+        let lo = get32(b, 12) as u64;
+        let hi = get32(b, 20) as u64;
+        Entry { hash: get64(b, 0), start: get32(b, 8), len: lo | (hi << 32), used: get32(b, 16) != 0 }
     }
 }
 
@@ -510,7 +512,7 @@ impl ContentStore {
     }
 
     /// Stored bytes for `hash`, or None.
-    pub fn len(&self, dev: &mut dyn BlockDev, hash: u64) -> Option<u32> {
+    pub fn len(&self, dev: &mut dyn BlockDev, hash: u64) -> Option<u64> {
         self.find(dev, hash).map(|(_, e)| e.len)
     }
 
@@ -529,18 +531,83 @@ impl ContentStore {
         }
     }
 
+    /// Streaming put: reserve index slot + contiguous data blocks for an object
+    /// of `total_len` bytes without staging the object in memory. Returns
+    /// `(start_block_relative, total_blocks)`; the caller writes blocks with
+    /// `write_put_block`, then calls `finish_put`.
+    pub fn begin_put(&self, dev: &mut dyn BlockDev, hash: u64, total_len: u64) -> Result<(u32, u32), u32> {
+        let h = self.read_super(dev).ok_or(E_IO)?;
+        if let Some((_, e)) = self.find(dev, hash) {
+            if e.len == total_len { return Err(E_EXIST); }
+            return Err(E_EXIST);
+        }
+        if total_len == 0 { return Err(E_INVAL); }
+        let need64 = (total_len + BLOCK as u64 - 1) / BLOCK as u64;
+        if need64 > u32::MAX as u64 { return Err(E_INVAL); }
+        let need = need64 as u32;
+        if h.next_free as u64 + need as u64 > self.cap_blocks() as u64 || h.count as usize >= INDEX_ENTRIES { return Err(E_NOSPC); }
+        let mut slot = None;
+        for i in 0..INDEX_ENTRIES {
+            match self.load_entry(dev, i) {
+                Some(e) if e.used => {}
+                _ => { slot = Some(i); break; }
+            }
+        }
+        let slot = slot.ok_or(E_NOSPC)?;
+        // Remember the slot by encoding a provisional (unused) entry so
+        // finish_put can find it via the caller's hash.
+        let e = Entry { hash, start: h.next_free, len: total_len, used: false };
+        if !self.store_entry(dev, slot, e) { return Err(E_IO); }
+        let nh = StoreHdr { total_blocks: h.total_blocks, next_free: h.next_free + need, count: h.count + 1 };
+        if !self.write_super(dev, nh) { return Err(E_IO); }
+        Ok((h.next_free, need))
+    }
+
+    /// Complete a streaming put started by `begin_put`: mark the entry used and
+    /// flush the device. `total_len` must match the reserved length.
+    pub fn finish_put(&self, dev: &mut dyn BlockDev, hash: u64, total_len: u64) -> Result<(), u32> {
+        for i in 0..INDEX_ENTRIES {
+            if let Some(mut e) = self.load_entry(dev, i) {
+                if e.hash == hash && e.len == total_len && !e.used {
+                    e.used = true;
+                    if !self.store_entry(dev, i, e) { return Err(E_IO); }
+                    dev.flush();
+                    return Ok(());
+                }
+            }
+        }
+        Err(E_IO)
+    }
+
     /// Store `data` under `hash` (content addressed, immutable). An existing
     /// entry with the same content is a no-op. Returns Ok(existing_or_new) or
     /// an errno.
     pub fn put(&self, dev: &mut dyn BlockDev, hash: u64, data: &[u8]) -> Result<(), u32> {
+        if data.is_empty() { return Err(E_INVAL); }
+        let len = data.len();
+        self.put_blocks(dev, hash, len as u64, |off, b| {
+            let o = off as usize;
+            if o >= len { return false; }
+            let n = (len - o).min(BLOCK);
+            b[..n].copy_from_slice(&data[o..o + n]);
+            true
+        })
+    }
+
+    /// Store a large object of `total_len` bytes without holding it in memory:
+    /// `fill(byte_off, &mut block)` fills one 512-byte block. Used for disk
+    /// images (e.g. a multi-GB rootfs blob) written by host tools.
+    pub fn put_blocks(&self, dev: &mut dyn BlockDev, hash: u64, total_len: u64, mut fill: impl FnMut(u64, &mut [u8; BLOCK]) -> bool) -> Result<(), u32> {
         let h = self.read_super(dev).ok_or(E_IO)?;
         if let Some((_, e)) = self.find(dev, hash) {
-            if e.len as usize == data.len() { return Ok(()); }
+            if e.len == total_len { return Ok(()); }
             return Err(E_EXIST);
         }
-        if data.is_empty() { return Err(E_INVAL); }
-        let need = ((data.len() + BLOCK - 1) / BLOCK) as u32;
-        if h.next_free + need > self.cap_blocks() || h.count as usize >= INDEX_ENTRIES { return Err(E_NOSPC); }
+        if total_len == 0 { return Err(E_INVAL); }
+        let need64 = (total_len + BLOCK as u64 - 1) / BLOCK as u64;
+        if need64 > u32::MAX as u64 { return Err(E_INVAL); }
+        let need = need64 as u32;
+        if h.next_free as u64 + need as u64 > self.cap_blocks() as u64 || h.count as usize >= INDEX_ENTRIES { return Err(E_NOSPC); }
         // Find a free index slot.
         let mut slot = None;
         for i in 0..INDEX_ENTRIES {
@@ -553,12 +620,10 @@ impl ContentStore {
         let start = h.next_free;
         for i in 0..need as usize {
             let mut b = [0u8; BLOCK];
-            let off = i * BLOCK;
-            let n = (data.len() - off).min(BLOCK);
-            b[..n].copy_from_slice(&data[off..off + n]);
+            if !fill((i as u64) * BLOCK as u64, &mut b) { return Err(E_IO); }
             if !dev.write((self.start + start + i as u32) as usize, &b) { return Err(E_IO); }
         }
-        let e = Entry { hash, start, len: data.len() as u32, used: true };
+        let e = Entry { hash, start, len: total_len, used: true };
         if !self.store_entry(dev, slot, e) { return Err(E_IO); }
         let nh = StoreHdr { total_blocks: h.total_blocks, next_free: h.next_free + need, count: h.count + 1 };
         if !self.write_super(dev, nh) { return Err(E_IO); }
@@ -567,21 +632,22 @@ impl ContentStore {
     }
 
     /// Locate a content-store entry: `(start_block_abs, len_bytes)`.
-    pub fn entry(&self, dev: &mut dyn BlockDev, hash: u64) -> Option<(u32, u32)> {
+    pub fn entry(&self, dev: &mut dyn BlockDev, hash: u64) -> Option<(u32, u64)> {
         self.find(dev, hash).map(|(_, e)| (self.start + e.start, e.len))
     }
 
     /// Read up to `out.len()` bytes of `hash` starting at `off`.
     pub fn read(&self, dev: &mut dyn BlockDev, hash: u64, off: usize, out: &mut [u8]) -> Result<usize, u32> {
         let (_, e) = self.find(dev, hash).ok_or(E_NOENT)?;
-        if off >= e.len as usize { return Ok(0); }
-        let n = out.len().min(e.len as usize - off);
+        let off64 = off as u64;
+        if off64 >= e.len { return Ok(0); }
+        let n = out.len().min((e.len - off64) as usize);
         let mut done = 0usize;
         // Bulk-read aligned block runs directly into `out` when possible;
         // misaligned head/tail bytes go through a one-block buffer.
         while done < n {
             let pos = off + done;
-            let blk = e.start + (pos / BLOCK) as u32;
+            let blk = e.start + ((pos / BLOCK) as u64) as u32;
             let in_blk = pos % BLOCK;
             let take = n - done;
             if in_blk == 0 && take >= BLOCK {
@@ -599,17 +665,17 @@ impl ContentStore {
         Ok(done)
     }
 
-    /// List entries as 12-byte records `(hash le64, len le32)` into `out`.
+    /// List entries as 16-byte records `(hash le64, len le64)` into `out`.
     /// Returns the number of entries written (bounded by `out`).
     pub fn list(&self, dev: &mut dyn BlockDev, out: &mut [u8]) -> usize {
-        let max = out.len() / 12;
+        let max = out.len() / 16;
         let mut n = 0usize;
         for i in 0..INDEX_ENTRIES {
             if n >= max { break; }
             if let Some(e) = self.load_entry(dev, i) {
                 if e.used {
-                    put64(out, n * 12, e.hash);
-                    put32(out, n * 12 + 8, e.len);
+                    put64(out, n * 16, e.hash);
+                    put64(out, n * 16 + 8, e.len);
                     n += 1;
                 }
             }
@@ -653,7 +719,7 @@ impl ContentStore {
             let e = entries[idx];
             let keep_it = keep.iter().any(|&k| k == e.hash);
             if !keep_it { removed += 1; continue; }
-            let nb = (e.len + BLOCK as u32 - 1) / BLOCK as u32;
+            let nb = ((e.len + BLOCK as u64 - 1) / BLOCK as u64) as u32;
             if nb > 0 && next != e.start {
                 // Move blocks forward (dest <= src).
                 for i in 0..nb {

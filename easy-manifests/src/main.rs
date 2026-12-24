@@ -311,6 +311,8 @@ fn main() {
     let mut disk_path: Option<String> = None;
     let mut want_switch = false;
     let mut disk_blocks: u32 = 3072;
+    let mut rootfs_path: Option<String> = None;
+    let mut rootfs_service: String = "fs-image".to_string();
     let mut extra_ncl: Vec<String> = Vec::new();
     let mut check_only = false;
     let mut rest: Vec<String> = Vec::new();
@@ -328,6 +330,12 @@ fn main() {
         } else if args[i] == "--disk-blocks" && i + 1 < args.len() {
             disk_blocks = args[i + 1].parse().unwrap_or(3072);
             i += 2;
+        } else if args[i] == "--rootfs" && i + 1 < args.len() {
+            rootfs_path = Some(args[i + 1].clone());
+            i += 2;
+        } else if args[i] == "--rootfs-service" && i + 1 < args.len() {
+            rootfs_service = args[i + 1].clone();
+            i += 2;
         } else if args[i] == "--payload" {
             eprintln!("easy-manifests: --payload is removed; boot from a disk image (--disk)");
             std::process::exit(2);
@@ -342,6 +350,42 @@ fn main() {
             i += 2; // alias handled by positional OUT anyway
         } else { rest.push(args[i].clone()); i += 1; }
     }
+    // Optional external rootfs blob (disk-backed, never embedded in an ELF):
+    // hash + length are recorded in the manifest v3 record of `rootfs_service`;
+    // the bytes go into the disk content store, and the service reads them on
+    // demand through the store server (IF_STORE).
+    let rootfs_info: Option<(String, u64, u64)> = match &rootfs_path {
+        Some(p) => match std::fs::File::open(p) {
+            Ok(mut f) => {
+                use std::io::Read;
+                let mut h: u64 = 0xcbf29ce484222325;
+                let mut len: u64 = 0;
+                let mut buf = vec![0u8; 1 << 20];
+                loop {
+                    match f.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            for &b in &buf[..n] { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
+                            len += n as u64;
+                        }
+                        Err(_) => { eprintln!("easy-manifests: rootfs read failed"); std::process::exit(1); }
+                    }
+                }
+                eprintln!("easy-manifests: rootfs {} ({} bytes, hash=0x{:016x}) for service '{}'",
+                    p, len, h, rootfs_service);
+                Some((rootfs_service.clone(), h, len))
+            }
+            Err(e) => { eprintln!("easy-manifests: rootfs open failed: {}", e); std::process::exit(1); }
+        },
+        None => None,
+    };
+    let rootfs_hash_for = |name: &[u8]| -> (u64, u64) {
+        match &rootfs_info {
+            Some((svc, h, l)) if svc.as_bytes() == name => (*h, *l),
+            _ => (0, 0),
+        }
+    };
+
     // 1b) Auto-pull repository `service.ncl` declarations from the input
     //     directories (and any explicit --service files).
     let mut declared: std::collections::BTreeMap<String, SvcOverride> = std::collections::BTreeMap::new();
@@ -551,7 +595,8 @@ fn main() {
             name: &o.name, version: &o.version, deps: &o.deps, flags: o.flags, entry: o.entry,
             argv: &o.argv, env: &o.env, caps: &o.caps, provides: o.provides, sc_budget: o.sc_budget,
             sc_period: o.sc_period, priority: o.priority, restart: o.restart, image_hash: o.hash,
-            image_len: o.image.len() as u32,
+            image_len: o.image.len() as u64,
+            rootfs_hash: rootfs_hash_for(&o.name).0, rootfs_len: rootfs_hash_for(&o.name).1,
         }
     }).collect();
     // 3b) Dependency + capability validation (before encoding).
@@ -603,7 +648,7 @@ fn main() {
     //    the images are still embedded after the manifest.
     let n = specs.len();
     let mut buf = vec![0u8; 64 << 20];
-    let mut end = easy_svc::manifest::build_v2(&mut buf, &specs, cfg.generation).expect("manifest build");
+    let mut end = easy_svc::manifest::build_v3(&mut buf, &specs, cfg.generation).expect("manifest build");
     if disk_path.is_none() {
         for i in 0..n {
             if owned[i].image.is_empty() { continue; }
@@ -626,63 +671,110 @@ fn main() {
     //    writable data region. With `--next-nickel CFG2.ncl`, the next
     //    generation's manifest is staged into the inactive slot (not current).
     if let Some(dp) = &disk_path {
-        let image_blocks: u32 = owned.iter()
-            .map(|o| ((o.image.len() + easy_svc::store::BLOCK - 1) / easy_svc::store::BLOCK) as u32)
-            .sum();
+        // Disk image written directly to the file (no in-RAM copy of the whole
+        // disk): supports multi-GB rootfs blobs limited only by the filesystem.
+        let rootfs_blocks: u64 = match &rootfs_info {
+            Some((_, _, len)) => (*len + easy_svc::store::BLOCK as u64 - 1) / easy_svc::store::BLOCK as u64,
+            None => 0,
+        };
+        let image_blocks: u64 = owned.iter()
+            .map(|o| ((o.image.len() as u64) + easy_svc::store::BLOCK as u64 - 1) / easy_svc::store::BLOCK as u64)
+            .sum::<u64>() + rootfs_blocks;
+        if image_blocks + 1024 > u32::MAX as u64 {
+            eprintln!("easy-manifests: disk too large for the 32-bit block layout");
+            std::process::exit(1);
+        }
         let boot_blocks = 512u32;
-        let store_blocks = 1 + easy_svc::store::INDEX_BLOCKS as u32 + image_blocks + 64;
+        let store_blocks = 1 + easy_svc::store::INDEX_BLOCKS as u32 + image_blocks as u32 + 64;
         let total_blocks = disk_blocks.max(1 + boot_blocks + store_blocks + 64);
         let layout = easy_svc::store::Layout::compute(total_blocks, boot_blocks, store_blocks)
             .expect("disk layout");
-        let mut disk = vec![0u8; total_blocks as usize * easy_svc::store::BLOCK];
-        {
-            let mut dev = MemDisk { data: &mut disk };
-            layout.write(&mut dev);
-            let cs = easy_svc::store::ContentStore::new(&layout);
-            cs.format(&mut dev);
-            // Store every ELF in the content-addressed region.
-            for o in &owned {
-                if o.image.is_empty() { continue; }
-                if let Err(e) = cs.put(&mut dev, o.hash, &o.image) {
-                    eprintln!("easy-manifests: store put failed for {}: errno {}", String::from_utf8_lossy(&o.name), e);
-                    std::process::exit(1);
-                }
-            }
-            let boot = easy_svc::store::Boot::new(&layout);
-            // Active generation goes in slot 1 (slot 0 is free for the next).
-            if want_switch {
-                let mut hdr = buf[..end].to_vec();
-                easy_svc::manifest::set_boot_flags(&mut hdr, easy_svc::manifest::PFLAG_SWITCH);
-                buf[..end].copy_from_slice(&hdr);
-            }
-            if !boot.stage(&mut dev, 1, cfg.generation, &buf[..end]) {
-                eprintln!("easy-manifests: boot slot stage failed (manifest too large for a slot?)");
+        let mut dev = FileDisk::create(dp, layout.total_blocks as usize * easy_svc::store::BLOCK)
+            .unwrap_or_else(|e| { eprintln!("easy-manifests: create {}: {}", dp, e); std::process::exit(1); });
+        layout.write(&mut dev);
+        let cs = easy_svc::store::ContentStore::new(&layout);
+        cs.format(&mut dev);
+        // Store every ELF in the content-addressed region.
+        for o in &owned {
+            if o.image.is_empty() { continue; }
+            if let Err(e) = cs.put(&mut dev, o.hash, &o.image) {
+                eprintln!("easy-manifests: store put failed for {}: errno {}", String::from_utf8_lossy(&o.name), e);
                 std::process::exit(1);
-            }
-            if !boot.commit(&mut dev, cfg.generation, 1) {
-                eprintln!("easy-manifests: boot current commit failed");
-                std::process::exit(1);
-            }
-            if let Some(np) = &next_nickel {
-                let ncfg: SystemCfg = match nickel_lang_core::deserialize::from_path(np) {
-                    Ok(c) => c,
-                    Err(e) => { eprintln!("easy-manifests: next nickel config error: {:?}", e); std::process::exit(1); }
-                };
-                // Build the next generation manifest from the discovered ELFs
-                // and the next config, reusing `owned` when the service list
-                // matches by name, otherwise re-evaluating.
-                let nbuf = build_generation(&ncfg, &owned);
-                if !boot.stage(&mut dev, 0, ncfg.generation, &nbuf) {
-                    eprintln!("easy-manifests: next generation stage failed");
-                    std::process::exit(1);
-                }
-                eprintln!("easy-manifests: staged next generation {} in slot 0 ({} bytes)",
-                    ncfg.generation, nbuf.len());
             }
         }
-        std::fs::write(dp, &disk).unwrap();
+        // Store the rootfs blob by streaming from its file in block chunks.
+        if let (Some((_, h, len)), Some(rp)) = (&rootfs_info, &rootfs_path) {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut rf = std::fs::File::open(rp).unwrap_or_else(|e| { eprintln!("easy-manifests: rootfs open: {}", e); std::process::exit(1); });
+            let mut cur_off: u64 = u64::MAX;
+            let mut blk = [0u8; easy_svc::store::BLOCK];
+            let res = cs.put_blocks(&mut dev, *h, *len, |off, out| {
+                if off != cur_off {
+                    if rf.seek(SeekFrom::Start(off)).is_err() { return false; }
+                    cur_off = off;
+                }
+                blk = [0u8; easy_svc::store::BLOCK];
+                let want = ((*len - off).min(easy_svc::store::BLOCK as u64)) as usize;
+                if rf.read_exact(&mut blk[..want]).is_err() { return false; }
+                cur_off += want as u64;
+                *out = blk;
+                true
+            });
+            if let Err(e) = res {
+                eprintln!("easy-manifests: rootfs store put failed: errno {}", e);
+                std::process::exit(1);
+            }
+        }
+        let boot = easy_svc::store::Boot::new(&layout);
+        if want_switch {
+            let mut hdr = buf[..end].to_vec();
+            easy_svc::manifest::set_boot_flags(&mut hdr, easy_svc::manifest::PFLAG_SWITCH);
+            buf[..end].copy_from_slice(&hdr);
+        }
+        if !boot.stage(&mut dev, 1, cfg.generation, &buf[..end]) {
+            eprintln!("easy-manifests: boot slot stage failed (manifest too large for a slot?)");
+            std::process::exit(1);
+        }
+        if !boot.commit(&mut dev, cfg.generation, 1) {
+            eprintln!("easy-manifests: boot current commit failed");
+            std::process::exit(1);
+        }
+        if let Some(np) = &next_nickel {
+            let ncfg: SystemCfg = match nickel_lang_core::deserialize::from_path(np) {
+                Ok(c) => c,
+                Err(e) => { eprintln!("easy-manifests: next nickel config error: {:?}", e); std::process::exit(1); }
+            };
+            let nbuf = build_generation(&ncfg, &owned);
+            if !boot.stage(&mut dev, 0, ncfg.generation, &nbuf) {
+                eprintln!("easy-manifests: next generation stage failed");
+                std::process::exit(1);
+            }
+            eprintln!("easy-manifests: staged next generation {} in slot 0 ({} bytes)",
+                ncfg.generation, nbuf.len());
+        }
         eprintln!("easy-manifests: disk image {} ({} blocks, boot/store/data = {}/{}/{})",
             dp, layout.total_blocks, layout.boot_blocks, layout.store_blocks, layout.data_blocks);
+    }
+}
+
+/// Block device backed by a file (sparse-capable; no whole-disk RAM copy).
+struct FileDisk { f: std::fs::File }
+impl FileDisk {
+    fn create(path: &str, bytes: usize) -> std::io::Result<FileDisk> {
+        let f = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(true).open(path)?;
+        f.set_len(bytes as u64)?;
+        Ok(FileDisk { f })
+    }
+}
+impl easy_svc::store::BlockDev for FileDisk {
+    fn blocks(&self) -> usize { (self.f.metadata().map(|m| m.len()).unwrap_or(0) / easy_svc::store::BLOCK as u64) as usize }
+    fn read(&mut self, blk: usize, out: &mut [u8; easy_svc::store::BLOCK]) -> bool {
+        use std::os::unix::fs::FileExt;
+        self.f.read_exact_at(out, (blk * easy_svc::store::BLOCK) as u64).is_ok()
+    }
+    fn write(&mut self, blk: usize, data: &[u8; easy_svc::store::BLOCK]) -> bool {
+        use std::os::unix::fs::FileExt;
+        self.f.write_all_at(data, (blk * easy_svc::store::BLOCK) as u64).is_ok()
     }
 }
 
@@ -738,10 +830,11 @@ fn build_generation(cfg: &SystemCfg, owned: &[OwnedSpec]) -> Vec<u8> {
         name: &g.name, version: &g.version, deps: &g.deps, flags: g.flags, entry: g.entry,
         argv: &g.argv, env: &g.env, caps: &g.caps, provides: g.provides,
         sc_budget: g.sc_budget, sc_period: g.sc_period, priority: g.priority,
-        restart: g.restart, image_hash: g.hash, image_len: g.image.len() as u32,
+        restart: g.restart, image_hash: g.hash, image_len: g.image.len() as u64,
+        rootfs_hash: 0, rootfs_len: 0,
     }).collect();
     let mut buf = vec![0u8; 4 << 20];
-    let end = easy_svc::manifest::build_v2(&mut buf, &wire, cfg.generation).expect("next manifest build");
+    let end = easy_svc::manifest::build_v3(&mut buf, &wire, cfg.generation).expect("next manifest build");
     buf.truncate(end);
     buf
 }

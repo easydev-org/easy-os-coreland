@@ -35,14 +35,46 @@ cargo build --release -p capcheck -p bigsvc --target "$TGT" >/dev/null
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer displayd virtio-gpu capcheck bigsvc; do
+for b in init store console timer displayd virtio-gpu capcheck bigsvc fs-image; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" --check "$OUT/elfs" \
   2>&1 | sed 's/^/[qemu] /'
+# Build a small CUBEIMG1 rootfs blob (a disk content-store object, not
+# embedded in any ELF) and register it with the fs-image service.
+python3 - "$OUT/rootfs.img" <<'PYEOF'
+import struct, sys
+files = {b"/hello.txt": b"hello rootfs from the disk store\n", b"/dir/a.bin": bytes(range(256)) * 4}
+ents = [(b"/", 1, 0o040755, b"")]
+for p, d in files.items():
+    ents.append((p, 0, 0o100644, d))
+# ensure parent dir entries exist
+paths = sorted(set([b"/", b"/dir"] + list(files.keys())))
+ents = []
+for p in paths:
+    if p == b"/" or p in (b"/dir",):
+        ents.append((p, 1, 0o040755, b""))
+    else:
+        ents.append((p, 0, 0o100644, files[p]))
+n = len(ents); table_off = 32
+path_off = (table_off + n * 24 + 7) & ~7
+paths_blob = bytearray(); poffs = []
+for (p, k, m, d) in ents:
+    poffs.append((path_off + len(paths_blob), len(p))); paths_blob += p
+data_off = (path_off + len(paths_blob) + 7) & ~7
+blob = bytearray(); doffs = []
+for (p, k, m, d) in ents:
+    doffs.append(data_off + len(blob)); blob += d
+img = bytearray(struct.pack("<8sIIIIQ", b"CUBEIMG1", n, table_off, data_off, 0, 0))
+for i, (p, k, m, d) in enumerate(ents):
+    img += struct.pack("<IIBBBBIII", poffs[i][0], poffs[i][1], k, 0, 0, 0, m, len(d), doffs[i])
+img += b"\0" * (path_off - len(img)); img += paths_blob
+img += b"\0" * (data_off - len(img)); img += blob
+open(sys.argv[1], "wb").write(img)
+PYEOF
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" \
-  --disk "$OUT/disk.img" --disk-blocks 65536 "$OUT/elfs" \
+  --disk "$OUT/disk.img" --disk-blocks 65536 --rootfs "$OUT/rootfs.img" --rootfs-service fs-image "$OUT/elfs" \
   2>&1 | sed 's/^/[qemu] /'
 
 # Run script executed either locally or in a KVM pod (paths relative to OUT).

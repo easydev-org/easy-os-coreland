@@ -61,7 +61,7 @@ fn content_store_put_read_list_gc() {
     assert_eq!(cs.put(&mut dev, ha, &b), Err(E_EXIST));
     assert_eq!(cs.count(&mut dev), 2);
     // Direct read at offset.
-    assert_eq!(cs.len(&mut dev, ha), Some(a.len() as u32));
+    assert_eq!(cs.len(&mut dev, ha), Some(a.len() as u64));
     let mut out = vec![0u8; a.len()];
     assert_eq!(cs.read(&mut dev, ha, 0, &mut out), Ok(a.len()));
     assert_eq!(out, a);
@@ -74,7 +74,7 @@ fn content_store_put_read_list_gc() {
     let mut list = [0u8; 256];
     let n = cs.list(&mut dev, &mut list);
     assert_eq!(n, 2);
-    let l0 = get64(&list, 0); let l1 = get64(&list, 12);
+    let l0 = get64(&list, 0); let l1 = get64(&list, 16);
     assert!((l0 == ha && l1 == hb) || (l0 == hb && l1 == ha));
     // GC keeping only b removes a and compacts b to the data start.
     let removed = cs.gc(&mut dev, &[hb]).unwrap();
