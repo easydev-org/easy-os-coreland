@@ -205,3 +205,36 @@ fn fs_session_protocol_ops() {
     assert_eq!(r.errno(), easy_svc::errno::EROFS);
 }
 
+
+/// Slice-backed BlobReader: models the store server's OP_GET path and lets the
+/// disk-backed BlobFs be tested on the host (manifest v3 rootfs regression).
+struct SliceBlob<'a> { img: &'a [u8], reads: usize }
+impl<'a> BlobReader for SliceBlob<'a> {
+    fn read_blob(&mut self, off: u64, out: &mut [u8]) -> usize {
+        self.reads += 1;
+        let o = off as usize;
+        if o >= self.img.len() { return 0; }
+        let n = core::cmp::min(out.len(), self.img.len() - o);
+        out[..n].copy_from_slice(&self.img[o..o + n]);
+        n
+    }
+}
+
+#[test]
+fn blobfs_reads_rootfs_on_demand() {
+    let img = test_image();
+    let mut fs = BlobFs::new(SliceBlob { img: &img, reads: 0 }, img.len() as u64).unwrap();
+    assert_eq!(fs.stat(b"/etc/hosts").unwrap(), (KIND_FILE, 20));
+    let mut buf = [0u8; 64];
+    assert_eq!(fs.read_at(b"/etc/hosts", 0, &mut buf).unwrap(), 20);
+    assert_eq!(&buf[..20], b"127.0.0.1 localhost\n");
+    // Symlink resolution also goes through the blob reader.
+    let mut b = [0u8; 9];
+    assert_eq!(fs.read_at(b"/etc/link", 0, &mut b).unwrap(), 9);
+    assert_eq!(&b[..9], b"127.0.0.1");
+    assert_eq!(fs.stat(b"/missing").unwrap_err(), easy_svc::errno::ENOENT);
+    // A blob length shorter than the entry table is rejected.
+    assert!(BlobFs::new(SliceBlob { img: &img, reads: 0 }, 32).is_none());
+    // Garbage header is rejected.
+    assert!(BlobFs::new(SliceBlob { img: b"not a cube image", reads: 0 }, 16).is_none());
+}

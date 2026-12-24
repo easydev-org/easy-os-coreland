@@ -9,8 +9,9 @@ lib.mkService {
   provides = [ { kind = 2, name = "vfsd" } ],
   options = {
     shm_bits | default = 12,     # 4 KiB shared session frame
-    arena_bits | default = 22,   # 4 MiB overlay arena
-    paths_bits | default = 16,   # 64 KiB path storage
+    arena_bits | default = 21,   # 2 MiB per overlay arena Frame
+    arena_frames | default = 2,  # 2 x 2 MiB = 4 MiB overlay arena
+    paths_bits | default = 12,   # 4 KiB path storage
     lower_fs | default = 2,      # interface kind of the lower fs server
   },
   requires_of = fun opts => [
@@ -19,7 +20,7 @@ lib.mkService {
     { kind = "interface", kind_id = opts.lower_fs },
     { kind = "own_reply" },
     { kind = "alloc_frame", bits = opts.shm_bits },
-    { kind = "alloc_frame", bits = opts.arena_bits },
-    { kind = "alloc_frame", bits = opts.paths_bits },
-  ],
+  ]
+  @ std.array.generate (fun _i => { kind = "alloc_frame", bits = opts.arena_bits }) opts.arena_frames
+  @ [ { kind = "alloc_frame", bits = opts.paths_bits } ],
 }

@@ -8,8 +8,9 @@ pub const REQUIRES: &[CapDecl] = &[
     CapDecl::Interface(IF_FS_OPEN), // lower fs request endpoint
     CapDecl::OwnReply,              // lower fs Reply object
     CapDecl::AllocFrame(12),        // 4 KiB shared session frame
-    CapDecl::AllocFrame(22),        // 4 MiB overlay arena
-    CapDecl::AllocFrame(16),        // 64 KiB path storage
+    CapDecl::AllocFrame(21),        // 2 MiB overlay arena frame 0
+    CapDecl::AllocFrame(21),        // 2 MiB overlay arena frame 1
+    CapDecl::AllocFrame(12),        // 4 KiB path storage
 
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"vfsd", PROVIDES, REQUIRES);

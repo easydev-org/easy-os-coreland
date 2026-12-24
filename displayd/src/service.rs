@@ -7,7 +7,7 @@ pub const PROVIDES: &[InterfaceDecl] = &[
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,
-    CapDecl::AllocFrame(22),        // 4 MiB framebuffer arena
+    CapDecl::AllocFrame(21),        // 2 MiB framebuffer arena frame (multi-frame for larger geometry)
     CapDecl::Interface(IF_DISPLAY), // virtio-gpu flush endpoint (optional at runtime)
 
 ];

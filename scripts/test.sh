@@ -38,7 +38,7 @@ done
 cargo build --manifest-path easy-manifests/Cargo.toml --target x86_64-unknown-linux-gnu >/dev/null 2>&1
 # Auto-discovery: pass ELF binaries built for the current target (if any).
 ELFDIR="$FIX/elfs"; rm -rf "$ELFDIR"; mkdir -p "$ELFDIR"
-for b in store console timer nameserver displayd virtio-gpu virtio-net netstack; do
+for b in init store console timer nameserver displayd virtio-gpu virtio-net netstack fs-image capcheck bigsvc; do
   if cargo build --release -p "$b" --target x86_64-unknown-none >/dev/null 2>&1; then
     cp "target/x86_64-unknown-none/release/$b" "$ELFDIR/$b"
   fi
@@ -52,6 +52,73 @@ done
   --nickel examples/system.ncl "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
 strings "$FIX/nickel-sys.bin" > "$FIX/nickel-sys.strings"
 grep -q 'DISPLAY_GEO=128:96:32' "$FIX/nickel-sys.strings"
+# Every ELF that will be spawned must have a non-zero entry point (a service
+# without easy_entry! links at 0x0 and faults on its first instruction).
+for b in init store console timer nameserver displayd virtio-gpu virtio-net netstack fs-image capcheck bigsvc; do
+  [ -f "$ELFDIR/$b" ] || continue
+  ent=$(readelf -h "$ELFDIR/$b" | awk '/Entry point address:/ { print $4 }')
+  test "$ent" != "0x0" || { echo "ELF $b has entry point 0x0 (missing easy_entry!)" >&2; exit 1; }
+done
+# Every server's embedded `.easy_svc_meta` requires list must match its
+# repository `service.ncl` declaration (--check exits non-zero on mismatch).
+./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests "$FIX/nickel-sys.bin" \
+  --nickel examples/system.ncl --check "$ELFDIR" --service displayd/service.ncl \
+  --service store/service.ncl --service console/service.ncl --service timer/service.ncl \
+  --service virtio-gpu/service.ncl --service fs-image/service.ncl 2>&1 | sed 's/^/[easy-manifests] /'
+# Manifest v3 with a disk rootfs blob: fs-image's record carries rootfs_hash /
+# rootfs_len and the blob is stored in the disk content store (not embedded in
+# the service ELF). Check the record fields and that the image is not huge.
+python3 - "$FIX/rootfs.img" <<'PYEOF'
+import struct, sys
+files = {b"/hello.txt": b"hello rootfs from the disk store\n", b"/dir/a.bin": bytes(range(256)) * 4}
+paths = sorted(set([b"/", b"/dir"] + list(files.keys())))
+ents = []
+for p in paths:
+    if p in (b"/", b"/dir"):
+        ents.append((p, 1, 0o040755, b""))
+    else:
+        ents.append((p, 0, 0o100644, files[p]))
+n = len(ents); table_off = 32
+path_off = (table_off + n * 24 + 7) & ~7
+paths_blob = bytearray(); poffs = []
+for (p, k, m, d) in ents:
+    poffs.append((path_off + len(paths_blob), len(p))); paths_blob += p
+data_off = (path_off + len(paths_blob) + 7) & ~7
+blob = bytearray(); doffs = []
+for (p, k, m, d) in ents:
+    doffs.append(data_off + len(blob)); blob += d
+img = bytearray(struct.pack("<8sIIIIQ", b"CUBEIMG1", n, table_off, data_off, 0, 0))
+for i, (p, k, m, d) in enumerate(ents):
+    img += struct.pack("<IIBBBBIII", poffs[i][0], poffs[i][1], k, 0, 0, 0, m, len(d), doffs[i])
+img += b"\0" * (path_off - len(img)); img += paths_blob
+img += b"\0" * (data_off - len(img)); img += blob
+open(sys.argv[1], "wb").write(img)
+PYEOF
+if [ -f "$ELFDIR/fs-image" ]; then
+  ./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests "$FIX/v3.bin" \
+    --nickel tests/qemu_system.ncl --disk "$FIX/v3-disk.img" --disk-blocks 32768 \
+    --rootfs "$FIX/rootfs.img" --rootfs-service fs-image "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
+  python3 - "$FIX/v3.bin" "$FIX/v3-disk.img" <<'PYEOF'
+import struct, sys
+m = open(sys.argv[1], "rb").read()
+assert m[:8] == b"EASYSVM3", "manifest is not v3"
+n = struct.unpack_from("<Q", m, 8)[0]
+found = False
+for i in range(n):
+    b = 32 + i * 128
+    nl = struct.unpack_from("<I", m, b + 4)[0]
+    no = struct.unpack_from("<I", m, b)[0]
+    name = m[no:no + nl]
+    if name == b"fs-image":
+        rh, rl = struct.unpack_from("<QQ", m, b + 112)
+        assert rh != 0 and rl > 0, "fs-image rootfs blob fields missing"
+        found = True
+assert found, "fs-image record missing"
+# The rootfs blob is a disk object: the disk image must contain its bytes.
+disk = open(sys.argv[2], "rb").read()
+assert b"hello rootfs from the disk store" in disk, "rootfs bytes not in disk store"
+PYEOF
+fi
 # Persistent store disk: three-region disk image with generation 1 active and
 # generation 2 staged in the inactive A/B slot. The disk is the only boot
 # medium for the manifest and service ELF images (no boot payload).

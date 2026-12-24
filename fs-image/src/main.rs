@@ -67,6 +67,15 @@ impl<F: easy_svc::fs::Lower> Server for ImageSrv<F> {
     }
 }
 
+fn parse_dec64(b: &[u8]) -> u64 {
+    let mut v = 0u64;
+    for &c in b {
+        if c < b'0' || c > b'9' { break; }
+        v = v.saturating_mul(10).saturating_add((c - b'0') as u64);
+    }
+    v
+}
+
 fn parse_hex64(b: &[u8]) -> u64 {
     let mut v = 0u64;
     for &c in b {
@@ -94,7 +103,11 @@ fn main() -> ! {
                 let mut j = 0usize;
                 while j < rest.len() && rest[j] != 0 { j += 1; }
                 ROOTFS_HASH = parse_hex64(&rest[..j]);
-                break;
+            }
+            if let Some(rest) = buf[..n].strip_prefix(b"ROOTFS_LEN=") {
+                let mut j = 0usize;
+                while j < rest.len() && rest[j] != 0 { j += 1; }
+                ROOTFS_LEN = parse_dec64(&rest[..j]);
             }
         }
         if ep == 0 || reply == 0 {
@@ -104,7 +117,8 @@ fn main() -> ! {
         if ROOTFS_HASH != 0 && store_ep != 0 {
             // Disk-backed rootfs: read the CUBEIMG1 blob on demand from the
             // content store (no whole-image frame).
-            let mut fs = match fs_image::BlobFs::new(StoreBlob { ep: store_ep }, u64::MAX) {
+            let len = if ROOTFS_LEN != 0 { ROOTFS_LEN } else { u64::MAX };
+            let mut fs = match fs_image::BlobFs::new(StoreBlob { ep: store_ep }, len) {
                 Some(f) => f,
                 None => { e::console_write(b"[fs-image] bad disk rootfs\n"); e::exit(1); }
             };
@@ -123,6 +137,8 @@ fn main() -> ! {
         session::serve(ep, reply, ImageSrv { fs, sess: fsd::FsSession::new() })
     }
 }
+
+e::easy_entry!(main);
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

@@ -21,6 +21,28 @@ fn geometry_stride_arena() {
 }
 
 #[test]
+fn arena_frames_match_geometry() {
+    // Default 64x48x32: 3 * 12288 = 36864 B -> one 2 MiB Frame.
+    let d = Display::new(64, 48, 32);
+    assert_eq!(d.arena_bytes(), 36864);
+    assert_eq!(d.arena_frames(), 1);
+    // 128x96x32: 3 * 49152 = 147456 B -> still one Frame.
+    let d = Display::new(128, 96, 32);
+    assert_eq!(d.arena_frames(), 1);
+    // 1024x768x32: 3 * 3 MiB = 9 MiB -> ceil(9/2) = 5 x 2 MiB Frames.
+    let d = Display::new(1024, 768, 32);
+    assert_eq!(d.arena_bytes(), 9 * 1024 * 1024);
+    assert_eq!(d.arena_frames(), 5);
+    // Exactly 2 MiB fits in one Frame.
+    let d = Display::new(512, 512, 32);
+    assert_eq!(d.arena_bytes(), 3 * 1024 * 1024);
+    assert_eq!(d.arena_frames(), 2);
+    // 1920x1080x32: 3 * 8294400 = 24883200 B -> 12 Frames.
+    let d = Display::new(1920, 1080, 32);
+    assert_eq!(d.arena_frames(), 12);
+}
+
+#[test]
 fn acquire_release_ownership() {
     let mut d = disp();
     let b0 = d.acquire(7).unwrap();
@@ -123,6 +145,7 @@ fn dispatch_protocol() {
     assert_eq!(id, 0);
     assert_eq!(dispatch(&mut d, OP_STRIDE, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 64 * 4);
     assert_eq!(dispatch(&mut d, OP_ARENA, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 64 * 4 * 48 * MAX_BUFFERS as u64);
+    assert_eq!(dispatch(&mut d, OP_FRAME_COUNT, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 1);
     // present + presented
     dispatch(&mut d, OP_PRESENT, 0, 0, 1, core::ptr::null_mut(), 0).unwrap();
     assert_eq!(dispatch(&mut d, OP_PRESENTED, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 0);

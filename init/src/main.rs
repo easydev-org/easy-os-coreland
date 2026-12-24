@@ -257,21 +257,25 @@ unsafe fn virtio_device_frame(did: u8) -> Option<u64> {
 /// Allocate a Frame of `size_bits` from the RAM untyped into a free init CNode
 /// slot; returns the slot.
 fn alloc_init_frame(size_bits: u64) -> Option<u64> {
-    unsafe {
+    {
+        // seL4 has only 4 KiB (12), 2 MiB (21) and 1 GiB (30) Frame objects.
+        // Larger arenas (e.g. displayd's 9 MiB for 1024x768x32 x3) are built
+        // from several 2 MiB Frames declared as repeated `alloc_frame` caps.
+        // Never silently hand out a 4 KiB Frame for an unsupported size.
         #[cfg(target_arch = "x86_64")]
-        let ty = match size_bits { 21 => e::OT_X86_LARGE_PAGE, 30 => e::OT_X64_HUGE_PAGE, _ => e::OT_X86_4K };
+        let ty = match size_bits { 12 => e::OT_X86_4K, 21 => e::OT_X86_LARGE_PAGE, 30 => e::OT_X64_HUGE_PAGE, _ => return None };
         #[cfg(target_arch = "aarch64")]
-        let ty = match size_bits { 21 => e::OT_ARM_LARGE_PAGE, 30 => e::OT_ARM_HUGE_PAGE, _ => e::OT_ARM_SMALL_PAGE };
+        let ty = match size_bits { 12 => e::OT_ARM_SMALL_PAGE, 21 => e::OT_ARM_LARGE_PAGE, 30 => e::OT_ARM_HUGE_PAGE, _ => return None };
         #[cfg(target_arch = "riscv64")]
-        let ty = match size_bits { 21 | 30 => e::OT_RISCV_MEGA_PAGE, _ => e::OT_RISCV_4K_PAGE };
-        let ut = ram_untyped_slot()?;
+        let ty = match size_bits { 12 => e::OT_RISCV_4K_PAGE, 21 => e::OT_RISCV_MEGA_PAGE, 30 => e::OT_RISCV_GIGA_PAGE, _ => return None };
         let slot = caps::alloc_slot();
-        e::untyped_retype(ut, ty, size_bits, e::SELF_CNODE, 0, 0, slot, 1).ok()?;
+        if !ram_retype(ty, size_bits, slot) { return None; }
         Some(slot)
     }
 }
 
-/// Boot RAM untyped slot (largest non-device untyped) for allocating objects.
+/// Boot RAM untyped slot (largest non-device untyped), kept for callers that
+/// only need a source cap.
 fn ram_untyped_slot() -> Option<u64> {
     unsafe {
         let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
@@ -283,6 +287,34 @@ fn ram_untyped_slot() -> Option<u64> {
             if !dev && bits > best_bits { best_bits = bits; best = Some(start + i); }
         }
         best
+    }
+}
+
+/// Retype one object from the first boot RAM untyped with enough free space.
+/// seL4 tracks the used prefix (free_index) per untyped capability, so a
+/// retype into an exhausted untyped fails with NotEnoughMemory; try the other
+/// RAM untypeds in descending size order instead of failing the service.
+fn ram_retype(ty: u64, size_bits: u64, dest_slot: u64) -> bool {
+    unsafe {
+        let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
+        let cnt = end.saturating_sub(start).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64);
+        let mut tried = [false; 64];
+        loop {
+            let mut pick = 0u64;
+            let mut pick_bits = 0u64;
+            for i in 0..cnt.min(64) {
+                if tried[i as usize] { continue; }
+                let (_, bits, dev) = e::bootinfo_untyped_desc(i as usize);
+                if dev || bits < size_bits || bits <= pick_bits { continue; }
+                pick_bits = bits; pick = i;
+            }
+            if pick_bits == 0 { return false; }
+            tried[pick as usize] = true;
+            let ut = start + pick;
+            if e::untyped_retype(ut, ty, size_bits, e::SELF_CNODE, 0, 0, dest_slot, 1).is_ok() {
+                return true;
+            }
+        }
     }
 }
 
@@ -524,7 +556,7 @@ fn fail_at(tag: u8) -> Option<u64> {
     None
 }
 
-fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides: u32, init_eps: &mut [IfaceEp; 32], init_ep_n: &mut usize) -> Option<u64> {
+fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, own_ep_hint: u64) -> Option<u64> {
     unsafe {
         // New VSpace root (per-arch object type).
         #[cfg(target_arch = "x86_64")]
@@ -573,7 +605,11 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         // PT_LOAD segments need, map it into the child VSpace at
         // IMAGE_BASE + i*2MiB, and read each segment's file bytes straight
         // from the disk into the frame (temporarily mapped in init's VSpace).
-        let stack = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'4') };
+        let alloc_frame = |ty: u64, bits: u64| -> Option<u64> {
+            let slot = caps::alloc_slot();
+            if ram_retype(ty, bits, slot) { Some(slot) } else { None }
+        };
+        let stack = match alloc_frame(fty, fsize) { Some(v) => v, None => return fail_at(b'4') };
         if caps::frame_map(stack, vspace, loader::STACK_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'6'); }
         let hash = svc.image_hash;
         let ilen = svc.image_len64 as usize;
@@ -586,7 +622,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         if frames > loader::IMAGE_MAX_FRAMES { return fail_at(b'k'); }
         let mut img_caps = [0u64; loader::IMAGE_MAX_FRAMES];
         for i in 0..frames {
-            let img = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'3') };
+            let img = match alloc_frame(fty, fsize) { Some(v) => v, None => return fail_at(b'3') };
             if caps::frame_map(img, vspace, loader::IMAGE_BASE + (i as u64) * fsz, e::CAP_READ_WRITE, 0).is_err() {
                 return fail_at(b'5');
             }
@@ -681,10 +717,8 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         let mut child_ut_bits: u64 = 0;
         {
             let bits = 20u64; // 1 MiB
-            let ut = ram_untyped_slot()?;
             let uslot = caps::alloc_slot();
-            if e::untyped_retype(ut, e::OT_UNTYPED, bits,
-                                 e::SELF_CNODE, 0, 0, uslot, 1).is_ok() {
+            if ram_retype(e::OT_UNTYPED, bits, uslot) {
                 let _ = e::cnode_copy(15, CHILD_CNODE_DEPTH, e::SELF_CNODE, uslot,
                                       e::ROOT_DEPTH as u64,
                                       e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
@@ -699,20 +733,10 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         // slots 16.. . Manifest cap entries are init slots, except entries with
         // CAP_DEV_UNTYPED set: the low bits select the n-th device untyped from
         // BootInfo (seL4 device untyped for a virtio-mmio window).
-        // For each provided interface, create the service's request endpoint
-        // in init's CNode and publish it, so services started later (or the
-        // same service's own endpoint) can reference it by interface kind.
-        let mut own_ep: u64 = 0;
-        for k in 0..32u32 {
-            if provides & (1 << k) == 0 { continue; }
-            if let Ok(ep) = caps::create_endpoint() {
-                if *init_ep_n < 32 {
-                    init_eps[*init_ep_n] = IfaceEp { kind: k as u16, ep_slot: ep };
-                    *init_ep_n += 1;
-                }
-                if own_ep == 0 { own_ep = ep; }
-            }
-        }
+        // The provider endpoint was created in the pre-pass in main() so all
+        // interface capabilities resolve regardless of spawn order. Services
+        // that provide no interface still get one lazily if they require it.
+        let mut own_ep: u64 = own_ep_hint;
         for (i, &cap) in svc.caps.iter().enumerate() {
             let src = if cap & CAP_OWN_EP != 0 {
                 if own_ep == 0 { own_ep = caps::create_endpoint().ok()?; }
@@ -740,10 +764,8 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
                 match alloc_init_frame(bits) { Some(s) => s, None => continue }
             } else if cap & CAP_UNTYPED != 0 {
                 let bits = cap & 0xff;
-                let ut = ram_untyped_slot()?;
                 let uslot = caps::alloc_slot();
-                if e::untyped_retype(ut, e::OT_UNTYPED, bits,
-                                     e::SELF_CNODE, 0, 0, uslot, 1).is_err() {
+                if !ram_retype(e::OT_UNTYPED, bits, uslot) {
                     e::console_write(b"[init] untyped retype failed for "); e::console_write(svc.name); e::console_write(b"\n");
                     continue;
                 }
@@ -791,6 +813,8 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         // the fs service reads it on demand through the store server.
         let mut rfs_buf = [0u8; 96];
         let mut rfs_len = 0usize;
+        let mut rlen_buf = [0u8; 48];
+        let mut rlen_len = 0usize;
         if svc.rootfs_hash != 0 {
             let mut put = |s: &[u8]| { for &b in s { if rfs_len < rfs_buf.len() { rfs_buf[rfs_len] = b; rfs_len += 1; } } };
             put(b"ROOTFS_HASH=");
@@ -798,6 +822,17 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
             for i in 0..16 { let n = ((svc.rootfs_hash >> (60 - i * 4)) & 0xf) as u8; hex[i] = if n < 10 { b'0' + n } else { b'a' + n - 10 }; }
             put(&hex); put(b"\0");
             if nenv < 32 { envs[nenv] = &rfs_buf[..rfs_len]; nenv += 1; }
+            // ROOTFS_LEN=<decimal> bounds the BlobFs so malformed offsets are
+            // rejected against the real blob length.
+            for &b in b"ROOTFS_LEN=" { rlen_buf[rlen_len] = b; rlen_len += 1; }
+            let mut digits = [0u8; 20];
+            let mut nd = 0usize;
+            let mut v = svc.rootfs_len;
+            if v == 0 { digits[0] = b'0'; nd = 1; }
+            while v > 0 { digits[nd] = b'0' + (v % 10) as u8; nd += 1; v /= 10; }
+            while nd > 0 { nd -= 1; rlen_buf[rlen_len] = digits[nd]; rlen_len += 1; }
+            rlen_buf[rlen_len] = 0; rlen_len += 1;
+            if nenv < 32 { envs[nenv] = &rlen_buf[..rlen_len]; nenv += 1; }
         }
         let mut slots = [0u64; 8];
         for (i, _cap) in svc.caps.iter().enumerate().take(8) { slots[i] = 16 + i as u64; }
@@ -960,9 +995,28 @@ fn main() -> ! {
         // takes ownership of the virtio-blk device after init's last disk
         // read). Each service ELF is loaded from the disk content store
         // straight into its child image frames (no whole-image staging copy).
+        // Create every provider's request endpoint up front so services spawned
+        // earlier (e.g. fs-image needing IF_STORE) can resolve interface caps
+        // regardless of the manifest's spawn order (store is spawned last).
+        // One endpoint per service is shared by all interfaces it provides, and
+        // the same endpoint is handed to spawn() as the service's own_ep.
+        let mut svc_eps: [u64; 64] = [0; 64];
+        for i in 0..n.min(64) {
+            let (_svc, provides) = service(va, i, v2);
+            if provides == 0 { continue; }
+            if let Ok(ep) = caps::create_endpoint() {
+                svc_eps[i] = ep;
+                for k in 0..32u32 {
+                    if provides & (1 << k) == 0 { continue; }
+                    if nifaces >= 32 { break; }
+                    ifaces[nifaces] = IfaceEp { kind: k as u16, ep_slot: ep };
+                    nifaces += 1;
+                }
+            }
+        }
         let mut store_idx: Option<usize> = None;
         for i in 0..n.min(64) {
-            let (svc, provides) = service(va, i, v2);
+            let (svc, _provides) = service(va, i, v2);
             if svc.name == b"store" {
                 // Check the store image exists now; spawn it after the loop.
                 let _ = cs.entry(&mut dev, svc.image_hash);
@@ -971,30 +1025,20 @@ fn main() -> ! {
             }
             let snap = ifaces;
             let nsnap = nifaces;
-            let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
-            let mut new_n = 0usize;
-            if spawn(&mut dev, &cs, &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
+            if spawn(&mut dev, &cs, &svc, &snap, nsnap, svc_eps[i]).is_none() {
                 e::console_write(b"[init] spawn failed\n");
             } else {
                 e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
-                for k in 0..new_n {
-                    if nifaces < 32 { ifaces[nifaces] = new_eps[k]; nifaces += 1; }
-                }
             }
         }
         if let Some(i) = store_idx {
-            let (svc, provides) = service(va, i, v2);
+            let (svc, _provides) = service(va, i, v2);
             let snap = ifaces;
             let nsnap = nifaces;
-            let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
-            let mut new_n = 0usize;
-            if spawn(&mut dev, &cs, &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
+            if spawn(&mut dev, &cs, &svc, &snap, nsnap, svc_eps[i]).is_none() {
                 e::console_write(b"[init] spawn failed\n");
             } else {
                 e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
-                for k in 0..new_n {
-                    if nifaces < 32 { ifaces[nifaces] = new_eps[k]; nifaces += 1; }
-                }
             }
         }
         e::console_write(b"[init] spawning done, nifaces="); put_num(nifaces as u64); e::console_write(b"\n");

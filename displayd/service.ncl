@@ -15,14 +15,26 @@ lib.mkService {
     width | default = 64,
     height | default = 48,
     bpp | default = 32,
-    arena_bits | default = 22, # 4 MiB framebuffer arena
+    frame_bits | default = 21, # 2 MiB per arena Frame (seL4 frame size)
   },
-  requires_of = fun opts => [
-    { kind = "own_ep" },
-    { kind = "own_reply" },
-    { kind = "alloc_frame", bits = opts.arena_bits },
-    { kind = "interface", kind_id = 8 },
-  ],
+  # seL4 only has 4 KiB / 2 MiB / 1 GiB Frames, so the arena is N x 2 MiB
+  # Frames: N = ceil(3 * width * height * (bpp/8) / 2 MiB), at least 1.
+  # displayd maps frame i at ARENA_VA + i*2MiB and hands it out via
+  # OP_GET_FRAME with arg = i (OP_FRAME_COUNT reports N).
+  requires_of = fun opts =>
+    let arena_bytes = 3 * opts.width * opts.height * (opts.bpp / 8) in
+    let frames =
+      if arena_bytes <= 0 then
+        1
+      else
+        std.number.ceil (arena_bytes / (std.number.pow 2 opts.frame_bits))
+    in
+    [
+      { kind = "own_ep" },
+      { kind = "own_reply" },
+    ]
+    @ std.array.generate (fun _i => { kind = "alloc_frame", bits = opts.frame_bits }) frames
+    @ [ { kind = "interface", kind_id = 8 } ],
   env_of = fun opts => [
     "DISPLAY_GEO=%{std.string.from_number opts.width}:%{std.string.from_number opts.height}:%{std.string.from_number opts.bpp}",
   ],

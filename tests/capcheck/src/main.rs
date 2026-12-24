@@ -3,10 +3,13 @@
 //! Exercises the shared mechanism paths end to end on the real kernel:
 //!   * startup page argv/env/caps (granted by init from the manifest);
 //!   * Call/Reply on the timer service;
-//!   * displayd INFO/ACQUIRE/GET_FRAME: the arena Frame is returned as an
-//!     seL4 extra capability, installed into this task's receive slot
-//!     (`easy_svc::ipc::RECV_SLOT`); we map it with Page_Map, write a pixel
-//!     and unmap it again (no server-side VA assumption).
+//!   * displayd INFO/ACQUIRE/GET_FRAME/OP_FRAME_COUNT: the arena Frames are
+//!     returned as seL4 extra capabilities, installed into this task's receive
+//!     slot (`easy_svc::ipc::RECV_SLOT`); we map each with Page_Map, write a
+//!     pixel and unmap it again (no server-side VA assumption);
+//!   * fs-image FsSession: read `/hello.txt` from the disk-backed CUBEIMG1
+//!     rootfs blob via the store server (`ROOTFS_HASH` + IF_STORE), proving
+//!     the manifest v3 rootfs path works end to end.
 //!
 //! Prints `[capcheck] ...` lines and the final `CAPCHECK_OK` / `CAPCHECK_FAIL`.
 
@@ -23,6 +26,8 @@ const TIMER_NOW_NS: u32 = 1;
 const DISPLAY_INFO: u32 = 1;
 const DISPLAY_ACQUIRE: u32 = 2;
 const DISPLAY_GET_FRAME: u32 = 10;
+const DISPLAY_FRAME_COUNT: u32 = 11;
+const FRAME_BYTES: u64 = 2 << 20;
 
 const FRAME_VA: u64 = 0x7000_7000_0000;
 
@@ -45,10 +50,11 @@ fn main() -> ! {
     unsafe {
         // Startup caps (see service.rs): [0] OwnEndpoint, [1] OwnReply,
         // [2] IF_DISPLAY_MGR (displayd), [3] IF_TIMER (timer),
-        // [4] RAM untyped (20 bits).
+        // [4] RAM untyped (20 bits), [5] IF_FS_OPEN (fs-image).
         let display_ep = startup::cap_slot(2).unwrap_or(0);
         let timer_ep = startup::cap_slot(3).unwrap_or(0);
-        if display_ep == 0 || timer_ep == 0 { fail(b"missing interface caps"); }
+        let fs_ep = startup::cap_slot(5).unwrap_or(0);
+        if display_ep == 0 || timer_ep == 0 || fs_ep == 0 { fail(b"missing interface caps"); }
 
         let mut argv0 = [0u8; 32];
         let an = startup::argv(0, &mut argv0);
@@ -69,6 +75,15 @@ fn main() -> ! {
         let info = ir.value();
         e::console_write(b"[capcheck] display info w="); put_num(info & 0xffff);
         e::console_write(b" h="); put_num((info >> 16) & 0xffff);
+        e::console_write(b"\n");
+
+        // Multi-frame arena contract: OP_FRAME_COUNT reports how many 2 MiB
+        // Frames back the arena for the manifest geometry (128x96x32 -> 3
+        // buffers = 147456 B -> 1 frame; 1024x768x32 -> 9 MiB -> 5 frames).
+        let cm = ipc::call(display_ep, DISPLAY_FRAME_COUNT as u64, &[], &[]);
+        let cr = session::Reply(cm.get(0));
+        if cr.is_err() || cr.value() == 0 { fail(b"display FRAME_COUNT"); }
+        e::console_write(b"[capcheck] display arena frames="); put_num(cr.value());
         e::console_write(b"\n");
 
         // Acquire a buffer.
@@ -92,12 +107,30 @@ fn main() -> ! {
         let p = va as *mut u32;
         core::ptr::write_volatile(p, 0x00ff_00aa);
         let readback = core::ptr::read_volatile(p);
-        let pa = e::frame_get_address(cap).unwrap_or(0);
+        let _pa = e::frame_get_address(cap).unwrap_or(0);
         e::console_write(b"[capcheck] frame readback ok\n");
         if readback != 0x00ff_00aa { fail(b"Frame mapping readback mismatch"); }
         // Unmap and release the receive slot before returning.
         let _ = e::frame_unmap(cap);
         session::release_recv_slot();
+        // Every advertised arena frame must be a real 2 MiB Frame reachable by
+        // OP_GET_FRAME arg = index; map the last one and write its first pixel.
+        let last = cr.value() - 1;
+        if last > 0 {
+            let fm2 = ipc::call(display_ep, DISPLAY_GET_FRAME as u64, &[last], &[]);
+            let fr2 = session::Reply(fm2.get(0));
+            if fr2.is_err() || fm2.ncaps == 0 { fail(b"display GET_FRAME last frame"); }
+            let va2 = match ipc::map_recv_frame(fm2.caps[0], FRAME_VA + FRAME_BYTES, ipc::CAP_RW()) {
+                Some(q) => q,
+                None => fail(b"Page_Map of last arena frame failed"),
+            };
+            let q = va2 as *mut u32;
+            core::ptr::write_volatile(q, 0x0012_3456);
+            if core::ptr::read_volatile(q) != 0x0012_3456 { fail(b"last arena frame readback"); }
+            let _ = e::frame_unmap(fm2.caps[0]);
+            session::release_recv_slot();
+            e::console_write(b"[capcheck] multi-frame arena ok\n");
+        }
 
         // Release the buffer and present one.
         let _ = ipc::call(display_ep, 3, &[ar.value() as u64], &[]); // OP_RELEASE
@@ -120,6 +153,33 @@ fn main() -> ! {
         let _ = e::frame_unmap(frame);
         let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
         e::console_write(b"[capcheck] untyped self-allocation ok\n");
+
+        // Disk-backed rootfs via fs-image -> store (IF_STORE): read the
+        // CUBEIMG1 blob on demand (manifest v3 rootfs_hash/rootfs_len).
+        {
+            let mut fs = match easy_svc::fs::FsClient::open(fs_ep) {
+                Some(f) => f,
+                None => fail(b"FsClient::open(fs-image)"),
+            };
+            let (kind, size) = match fs.stat(b"/hello.txt") {
+                Ok(v) => v,
+                Err(_) => fail(b"fs-image stat /hello.txt"),
+            };
+            if kind != easy_svc::fs::KIND_FILE { fail(b"/hello.txt not a file"); }
+            let mut buf = [0u8; 64];
+            let n = match fs.read(b"/hello.txt", &mut buf) {
+                Ok(n) => n,
+                Err(_) => fail(b"fs-image read /hello.txt"),
+            };
+            let want: &[u8] = b"hello rootfs from the disk store\n";
+            if size != want.len() as u64 || n != want.len() || &buf[..n] != want {
+                fail(b"rootfs blob content mismatch");
+            }
+            // The rootfs table/data are read through the store; a missing path
+            // must be ENOENT (proves the table, not a fallback, answered).
+            if fs.stat(b"/no-such-file").is_ok() { fail(b"rootfs missing path resolved"); }
+            e::console_write(b"[capcheck] rootfs disk blob ok\n");
+        }
 
         e::console_write(b"[capcheck] CAPCHECK_OK\n");
     }

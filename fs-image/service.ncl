@@ -11,6 +11,7 @@ lib.mkService {
   requires_of = fun opts => [
     { kind = "own_ep" },
     { kind = "own_reply" },
+    { kind = "interface", kind_id = 15 }, # IF_STORE: read disk rootfs on demand
     { kind = "alloc_frame", bits = opts.image_bits },
   ],
 }

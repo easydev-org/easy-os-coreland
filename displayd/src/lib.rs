@@ -4,7 +4,8 @@
 //! `displayd` owns the buffer lifecycle shared by every display client
 //! (unixulator's `/dev/fb0`, andrulator, darwulator, cube's compositor):
 //!
-//!   * a framebuffer arena (one Frame granted at startup) split into
+//!   * a framebuffer arena made of one or more 2 MiB Frames granted at
+//!     startup (seL4 has only 4 KiB / 2 MiB / 1 GiB Frames), split into
 //!     `MAX_BUFFERS` scanout buffers of `w*h*4` bytes (XRGB8888);
 //!   * acquire / release / present (which buffer is on screen) with strict
 //!     ownership (a buffer is either free, owned by a client, or presented);
@@ -40,6 +41,15 @@ pub const OP_ARENA: u32 = 9;
 /// same physical pages via Page_Map and writes pixels zero-copy at the buffer
 /// offsets reported by `buffer_offset`).
 pub const OP_GET_FRAME: u32 = 10;
+/// Number of 2 MiB arena Frames backing `OP_ARENA` bytes.
+pub const OP_FRAME_COUNT: u32 = 11;
+
+/// seL4 has no 4/8 MiB Frame type; an arena larger than 2 MiB is built from
+/// N x 2 MiB Frames (`OP_GET_FRAME` arg = frame index).
+pub const ARENA_FRAME_BITS: u32 = 21;
+pub const ARENA_FRAME_BYTES: u64 = 1u64 << ARENA_FRAME_BITS;
+/// Maximum number of arena Frames a single displayd instance can hold.
+pub const MAX_ARENA_FRAMES: usize = 32;
 
 pub const MAX_BUFFERS: usize = 3;
 pub const MAX_DAMAGE: usize = 16;
@@ -105,6 +115,12 @@ impl Display {
     pub fn buffer_bytes(&self) -> u32 { self.stride() * self.height }
     /// Total arena size for all buffers.
     pub fn arena_bytes(&self) -> u32 { self.buffer_bytes() * MAX_BUFFERS as u32 }
+    /// Number of 2 MiB Frames needed to back the whole arena (at least 1).
+    pub fn arena_frames(&self) -> u32 {
+        let bytes = self.arena_bytes() as u64;
+        let n = (bytes + ARENA_FRAME_BYTES - 1) / ARENA_FRAME_BYTES;
+        if n == 0 { 1 } else { n as u32 }
+    }
     /// Byte offset of buffer `id` inside the arena.
     pub fn buffer_offset(&self, id: u8) -> Option<u32> {
         if (id as usize) < MAX_BUFFERS { Some(id as u32 * self.buffer_bytes()) } else { None }
@@ -251,6 +267,7 @@ pub fn dispatch(d: &mut Display, op: u32, arg: u32, word0: u64, owner: u64,
         OP_PRESENTED => d.presented().map(|id| id as u64).ok_or(errno::ENOENT),
         OP_STRIDE => Ok(d.stride() as u64),
         OP_ARENA => Ok(d.arena_bytes() as u64),
+        OP_FRAME_COUNT => Ok(d.arena_frames() as u64),
         OP_GET_FRAME => Ok(1),
         OP_DAMAGE => {
             // arg = buffer id; word0 = rect packed x|y<<16|w<<32|h<<48 (u16 each)

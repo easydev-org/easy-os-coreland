@@ -82,13 +82,36 @@ pub fn boot_untyped() -> u64 {
     }
 }
 
-/// Retype one object of `ty` (seL4 object type) with `size_bits` from the boot
+/// Retype one object of `ty` (seL4 object type) with `size_bits` from a boot
 /// untyped into a fresh slot in our root CNode. Returns the slot.
+///
+/// seL4 tracks the used prefix per untyped capability (`freeIndex`), so once
+/// the largest untyped is exhausted `Untyped_Retype` returns
+/// `NotEnoughMemory`; try the remaining RAM untypeds in descending size order
+/// before giving up (a service with a small declared untyped still gets its
+/// objects from whichever untyped has room).
 pub unsafe fn create(ty: u64, size_bits: u64) -> Result<u64, e::Error> {
     let slot = alloc_slot();
-    let ut = boot_untyped();
-    e::untyped_retype(ut, ty, size_bits, e::SELF_CNODE, 0, 0, slot, 1)?;
-    Ok(slot)
+    let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
+    let n = (end.saturating_sub(start)).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64) as usize;
+    let mut tried = [false; 64];
+    let mut last = e::Error::NotEnoughMemory;
+    loop {
+        let mut pick = usize::MAX;
+        let mut pick_bits = 0u64;
+        for i in 0..n.min(64) {
+            if tried[i] { continue; }
+            let (_, bits, dev) = e::bootinfo_untyped_desc(i);
+            if dev || bits < size_bits || bits <= pick_bits { continue; }
+            pick_bits = bits; pick = i;
+        }
+        if pick == usize::MAX { return Err(last); }
+        tried[pick] = true;
+        match e::untyped_retype(start + pick as u64, ty, size_bits, e::SELF_CNODE, 0, 0, slot, 1) {
+            Ok(()) => return Ok(slot),
+            Err(er) => last = er,
+        }
+    }
 }
 
 pub unsafe fn create_endpoint() -> Result<u64, e::Error> { create(e::OT_ENDPOINT, e::ENDPOINT_BITS as u64) }

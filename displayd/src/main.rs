@@ -6,11 +6,11 @@
 //! On present it calls the `virtio-gpu` flush endpoint (cap[4], optional).
 //!
 //! Startup caps: cap[0] = request endpoint, cap[1] = Reply object,
-//!   cap[2] = framebuffer arena Frame (mapped RW at ARENA_VA; clients receive
-//!            the same Frame capability by Page_Map/copy and see identical
-//!            offsets), cap[3] = width | height<<16 | bpp<<32,
-//!   cap[4] = optional virtio-gpu request endpoint (present -> OP_FLUSH 0x22),
-//!   cap[5] = virtio-gpu Reply object (for the optional flush call).
+//!   cap[2 .. 2+N] = framebuffer arena Frames (N = arena_frames() for the
+//!            manifest geometry; each is a 2 MiB Frame mapped RW contiguously
+//!            at ARENA_VA + i*2MiB; clients get frame i via OP_GET_FRAME
+//!            arg = i), cap[2+N] = optional virtio-gpu request endpoint
+//!            (present -> OP_FLUSH 0x22).
 
 #![no_std]
 #![no_main]
@@ -44,10 +44,11 @@ struct DisplaySrv {
     d: displayd::Display,
     /// Scratch frame for OP_DAMAGE_TAKE (the caller data buffer).
     data: [u8; 128],
-    /// Startup framebuffer arena Frame cap (granted by init/manifest). It is
-    /// transferred by capability (seL4 reply extra cap) to OP_GET_FRAME
-    /// callers, which Page_Map the same physical frame into their VSpace.
-    arena_cap: u64,
+    /// Startup framebuffer arena Frame caps (granted by init/manifest). The
+    /// frame selected by OP_GET_FRAME's arg is transferred by capability
+    /// (seL4 reply extra cap) to callers, which Page_Map it into their VSpace.
+    arena_caps: [u64; displayd::MAX_ARENA_FRAMES],
+    arena_n: usize,
 }
 
 impl Server for DisplaySrv {
@@ -71,8 +72,12 @@ impl Server for DisplaySrv {
                                self.data.as_mut_ptr(), self.data.len())
         };
         if req.op == displayd::OP_GET_FRAME && !r.is_err() {
+            let idx = req.arg as usize;
+            if idx >= self.arena_n {
+                return session::Action::Reply(session::reply_result(Err(easy_svc::errno::EINVAL)));
+            }
             let mut caps = [0u64; e::MSG_MAX_EXTRA_CAPS];
-            caps[0] = self.arena_cap;
+            caps[0] = self.arena_caps[idx];
             return session::Action::ReplyCaps(session::reply_result(r), caps, 1);
         }
         session::Action::Reply(session::reply_result(r))
@@ -81,21 +86,9 @@ impl Server for DisplaySrv {
 
 fn main() -> ! {
     unsafe {
-        // Startup cap convention declared in service.rs:
-        //   cap[0] = OwnEndpoint, cap[1] = OwnReply,
-        //   cap[2] = AllocFrame(22) framebuffer arena,
-        //   cap[3] = Interface(IF_DISPLAY) = virtio-gpu endpoint.
-        let ep = startup::cap_slot(0).unwrap_or(0);
-        let rep = startup::cap_slot(1).unwrap_or(0);
-        let arena_cap = startup::cap_slot(2).unwrap_or(0);
-        let gpu_ep = startup::cap_slot(3).unwrap_or(0);
-        if ep == 0 || rep == 0 || arena_cap == 0 {
-            e::console_write(b"[displayd] missing caps\n");
-            e::exit(1);
-        }
-        let _ = easy_svc::caps::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
         // Geometry from the startup env `DISPLAY_GEO=<w>:<h>:<bpp>` (manifest
-        // env); default 64x48x32 when absent.
+        // env); default 64x48x32 when absent. Needed before reading caps: the
+        // number of 2 MiB arena Frames depends on the geometry.
         let mut w = 64u32;
         let mut h = 48u32;
         let mut bpp = 32u32;
@@ -117,9 +110,35 @@ fn main() -> ! {
             }
         }
         let mut d = displayd::Display::new(if w == 0 { 64 } else { w }, if h == 0 { 48 } else { h }, if bpp == 0 { 32 } else { bpp });
+        let nframes = (d.arena_frames() as usize).min(displayd::MAX_ARENA_FRAMES);
+        // Startup cap convention declared in service.rs / service.ncl:
+        //   cap[0] = OwnEndpoint, cap[1] = OwnReply,
+        //   cap[2..2+N] = N x AllocFrame(21) arena Frames,
+        //   cap[2+N] = Interface(IF_DISPLAY) = virtio-gpu endpoint.
+        let ep = startup::cap_slot(0).unwrap_or(0);
+        let rep = startup::cap_slot(1).unwrap_or(0);
+        if ep == 0 || rep == 0 {
+            e::console_write(b"[displayd] missing caps\n");
+            e::exit(1);
+        }
+        let mut arena_caps = [0u64; displayd::MAX_ARENA_FRAMES];
+        for i in 0..nframes {
+            let c = startup::cap_slot(2 + i).unwrap_or(0);
+            if c == 0 {
+                e::console_write(b"[displayd] missing arena frame\n");
+                e::exit(1);
+            }
+            arena_caps[i] = c;
+            let va = ARENA_VA + (i as u64) * displayd::ARENA_FRAME_BYTES;
+            if easy_svc::caps::frame_map(c, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
+                e::console_write(b"[displayd] arena map failed\n");
+                e::exit(1);
+            }
+        }
+        let gpu_ep = startup::cap_slot(2 + nframes).unwrap_or(0);
         GPU_EP = gpu_ep;
         if gpu_ep != 0 { d.flush_hook = Some(gpu_flush); }
-        session::serve(ep, rep, DisplaySrv { d, data: [0; 128], arena_cap })
+        session::serve(ep, rep, DisplaySrv { d, data: [0; 128], arena_caps, arena_n: nframes })
     }
 }
 

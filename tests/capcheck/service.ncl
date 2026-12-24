@@ -11,5 +11,6 @@ lib.mkService {
     { kind = "interface", kind_id = 14 }, # IF_DISPLAY_MGR
     { kind = "interface", kind_id = 6 },  # IF_TIMER
     { kind = "untyped", bits = 20 },      # RAM untyped for self-allocation
+    { kind = "interface", kind_id = 2 },  # IF_FS_OPEN (fs-image, disk rootfs)
   ],
 }

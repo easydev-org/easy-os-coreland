@@ -14,15 +14,16 @@ let fs-image = import "../fs-image/service.ncl" in
     console.apply {},
     timer.apply {},
     virtio-gpu.apply {},
+    # 1024x768x32 x3 buffers = 9 MiB -> 5 x 2 MiB arena Frames (issue #2 item 4).
     displayd.apply {
-      options = { width = 128, height = 96, bpp = 32 },
+      options = { width = 1024, height = 768, bpp = 32 },
       deps = ["virtio-gpu"],
       sc_budget = 200,
       sc_period = 1000,
       priority = 180,
     },
-    capcheck.apply { deps = ["displayd", "timer"] },
-    bigsvc.apply {},
     fs-image.apply { deps = ["store"] },
+    capcheck.apply { deps = ["displayd", "timer", "fs-image"] },
+    bigsvc.apply {},
   ],
 }

@@ -1,0 +1,49 @@
+# coreland CTest regression suite
+
+CTest is the single entry point that guards coreland against regressions.
+It wraps the two existing suites so CI, developers and release checks all run
+the same assertions:
+
+```sh
+cmake -S tests/ctest -B build/ctest
+ctest --test-dir build/ctest --output-on-failure
+```
+
+`tests/ctest/CMakeLists.txt` registers:
+
+| test | what it runs | pass marker | covers |
+|---|---|---|---|
+| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `store`, `fs-image`, `displayd`, `fs-minix`, `fs-sqfs`, `vfsd`, `console`, `timer`, `nameserver`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
+| `coreland_qemu` | `tests/run_qemu.sh` | `QEMU_INTEGRATION_PASS` | real kernel + `init` + coreland services in QEMU/KVM: `CAPCHECK_OK` (startup page, timer Call/Reply, displayd multi-frame arena for 1024x768x32, disk rootfs read through `fs-image` -> `IF_STORE`), `BIGSVC_OK` (>2 MiB ELF loaded straight from the disk store) |
+
+`coreland_qemu` is enabled automatically when `/dev/kvm` exists or
+`KVM_HOST=kubectl:<ns>:<pod>` is set, and can be forced with
+`-DCORELAND_ENABLE_QEMU=ON`. With `KVM_HOST`, set `EASY_KERNEL` to the kernel
+repo root and export `KVM_HOST` in the environment before `ctest`.
+
+## What regressions it catches
+
+These are the concrete failures from issue #2 and the seL4 Page_Table
+migration, now guarded:
+
+* **missing `easy_entry!`** — `scripts/test.sh` checks every built ELF's entry
+  point is not `0x0` (the original `fs-image` linked at `0x0`).
+* **`service.ncl` vs `.easy_svc_meta` cap mismatch** — `easy-manifests --check`
+  compares the `requires` words derived from `service.ncl` against the ELF's
+  embedded declaration and exits non-zero on any difference (e.g. a missing
+  `interface kind_id = 15` for `IF_STORE`).
+* **interface ordering (`store` spawned last)** — `init` pre-creates every
+  provider's endpoint before spawning, so `fs-image` resolves `IF_STORE` and
+  the `capcheck` probe reads `/hello.txt` from the disk rootfs blob via the
+  store server at runtime.
+* **displayd arena size** — the manifest geometry is 1024x768x32 (3 buffers =
+  9 MiB) and `displayd/service.ncl` expands it into 5 x 2 MiB `alloc_frame`
+  caps; `capcheck` verifies `OP_FRAME_COUNT == 5` and maps the last frame with
+  `Page_Map`.
+* **explicit PageTable objects** — every service maps Frames through
+  `easy_svc::caps::frame_map`, which retypes PageTable objects on
+  `FailedLookup`; the QEMU probe exercises this for displayd, fs-image, store
+  and capcheck's own untyped-allocated Frame.
+* **manifest v3 disk rootfs** — the host check asserts the `fs-image` record
+  has non-zero `rootfs_hash`/`rootfs_len` and that the rootfs bytes live in the
+  disk content store (not in the ELF); the QEMU probe reads them back over IPC.

@@ -36,7 +36,7 @@ This repository replaces the retired `easy-os-servers` repository on branch
 | `console` | server | serialised console output (`DebugPutChar`) |
 | `timer` | server | monotonic time / sleep service (read-only clock page) |
 | `nameserver` | server | name → endpoint capability registry |
-| `displayd` | server | framebuffer buffer manager (mechanism only): arena of scanout buffers, acquire/release/present with ownership, damage rectangles, flush hook to `virtio-gpu`, `OP_GET_FRAME` hands the arena Frame cap to clients; no compositing/window policy |
+| `displayd` | server | framebuffer buffer manager (mechanism only): arena of scanout buffers (N x 2 MiB Frames for the configured geometry), acquire/release/present with ownership, damage rectangles, flush hook to `virtio-gpu`, `OP_FRAME_COUNT`/`OP_GET_FRAME` (arg = frame index) hand arena Frame caps to clients; no compositing/window policy |
 
 ## Layering (coreland vs userland)
 
@@ -66,8 +66,14 @@ that can restrict a driver's DMA window.
 ## Tests
 
 ```sh
-bash scripts/test.sh
+bash scripts/test.sh                      # host unit tests + 3-arch builds + manifest checks
+cmake -S tests/ctest -B build/ctest       # CTest wrapper (host + QEMU integration)
+ctest --test-dir build/ctest --output-on-failure
 ```
+
+See [`docs/ctest.md`](docs/ctest.md) for what `coreland_host` and
+`coreland_qemu` assert (issue #2 regressions: ELF entry point, ncl/meta cap
+mismatch, IF_STORE ordering, displayd multi-frame arena, disk rootfs).
 
 Runs the host unit tests (28 cases) for `easy-svc`, `console`, `timer`,
 `nameserver`, `fs-image`, `fs-minix`, `fs-sqfs` and `vfsd`, then builds the

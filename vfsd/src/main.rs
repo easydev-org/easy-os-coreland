@@ -12,8 +12,9 @@
 //!   cap[3] = lower fs Reply object
 //!   cap[4] = a 4 KiB frame mapped at `SHM_VA` in BOTH vfsd and the lower
 //!            server (shared session data frame for forwarded requests)
-//!   cap[5] = a 32 MiB frame: overlay data arena
-//!   cap[6] = a 32 KiB frame: overlay path storage
+//!   cap[5..7] = two 2 MiB Frames: 4 MiB overlay data arena (mapped
+//!               contiguously at ARENA_VA)
+//!   cap[7] = a 4 KiB frame: overlay path storage
 
 #![no_std]
 #![no_main]
@@ -25,9 +26,11 @@ use easy_svc::{fs, fsd, session, startup, Request, Server};
 
 const SHM_VA: u64 = 0x7000_0000_2000;
 const ARENA_VA: u64 = 0x7000_1000_0000;
-const ARENA_LEN: usize = 32 << 20;
+const ARENA_FRAME_BYTES: u64 = 2 << 20;
+const ARENA_FRAMES: usize = 2;
+const ARENA_LEN: usize = 4 << 20;
 const PATHS_VA: u64 = 0x7000_2000_0000;
-const PATHS_LEN: usize = 32 << 10;
+const PATHS_LEN: usize = 4 << 10;
 
 /// Lower filesystem reached by IPC to a lower fs server.
 struct IpcLower { ep: u64, rep: u64, shm: *mut u8, shm_cap: u64 }
@@ -125,13 +128,23 @@ fn main() -> ! {
         let lower_ep = startup::cap_slot(2).unwrap_or(0);
         let lower_rep = startup::cap_slot(3).unwrap_or(0);
         let shm_cap = startup::cap_slot(4).unwrap_or(0);
-        let arena_cap = startup::cap_slot(5).unwrap_or(0);
-        let paths_cap = startup::cap_slot(6).unwrap_or(0);
-        if ep == 0 || reply == 0 || arena_cap == 0 || paths_cap == 0 {
+        let paths_cap = startup::cap_slot(5 + ARENA_FRAMES).unwrap_or(0);
+        if ep == 0 || reply == 0 || paths_cap == 0 {
             e::console_write(b"[vfsd] missing caps\n");
             e::exit(1);
         }
-        let _ = easy_svc::caps::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
+        for i in 0..ARENA_FRAMES {
+            let arena_cap = startup::cap_slot(5 + i).unwrap_or(0);
+            if arena_cap == 0 {
+                e::console_write(b"[vfsd] missing arena cap\n");
+                e::exit(1);
+            }
+            let va = ARENA_VA + (i as u64) * ARENA_FRAME_BYTES;
+            if easy_svc::caps::frame_map(arena_cap, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
+                e::console_write(b"[vfsd] arena map failed\n");
+                e::exit(1);
+            }
+        }
         let _ = easy_svc::caps::frame_map(paths_cap, e::SELF_VSPACE, PATHS_VA, e::CAP_READ_WRITE, 0);
         if shm_cap != 0 {
             let _ = easy_svc::caps::frame_map(shm_cap, e::SELF_VSPACE, SHM_VA, e::CAP_READ_WRITE, 0);

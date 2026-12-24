@@ -52,7 +52,11 @@ ring 5   userland                           ABI servers (linuxserver/darwinserve
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 bash scripts/test.sh          # host unit tests + 3 bare-metal targets + manifest tool
+cmake -S tests/ctest -B build/ctest && ctest --test-dir build/ctest --output-on-failure
 ```
+
+`tests/ctest` registers `coreland_host` (`scripts/test.sh`) and `coreland_qemu`
+(`tests/run_qemu.sh`, KVM) — see `docs/ctest.md`.
 
 ## Known remaining work
 
