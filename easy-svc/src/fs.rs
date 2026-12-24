@@ -226,7 +226,7 @@ impl FsClient {
     /// owned by the caller for the lifetime of the client).
     pub unsafe fn with_frame(ep: u64, frame_cap: u64, va: u64, frame_len: usize) -> Option<FsClient> {
         if frame_len < SESS_HDR { return None; }
-        if easyrt::frame_map(frame_cap, easyrt::SELF_VSPACE, va, easyrt::CAP_READ_WRITE, 0).is_err() {
+        if crate::caps::frame_map(frame_cap, easyrt::SELF_VSPACE, va, easyrt::CAP_READ_WRITE, 0).is_err() {
             return None;
         }
         Some(FsClient { ep, frame_cap, va: va as *mut u8, frame_len })

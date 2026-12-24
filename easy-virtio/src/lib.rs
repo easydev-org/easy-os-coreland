@@ -89,14 +89,14 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
             // 2 = untyped_cap (device untyped): retype one Frame and Page_Map it.
             2 => {
                 if let Ok(frame) = easy_svc::caps::create_frame_from(cap0) {
-                    if e::frame_map(frame, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
+                    if easy_svc::caps::frame_map(frame, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
                         page_va = MMIO_VA;
                     }
                 }
             }
             // 1 = frame_cap (retyped from the device untyped by init).
             1 => {
-                if e::frame_map(cap0, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
+                if easy_svc::caps::frame_map(cap0, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
                     page_va = MMIO_VA;
                 }
             }
@@ -105,10 +105,11 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
         }
     }
     let mmio_va = if page_va != 0 { find_window(page_va, did) } else { 0 };
+
     MMIO_BASE.store(mmio_va, Ordering::Relaxed);
     if cap1 != 0 {
         let va = DMA_VA_FIXED;
-        let _ = e::frame_map(cap1, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
+        let _ = easy_svc::caps::frame_map(cap1, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
         let pa = e::frame_get_address(cap1).unwrap_or(0);
         let sz = 2u64 << 20;
         DMA_VA.store(va, Ordering::Relaxed);

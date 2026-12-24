@@ -109,6 +109,102 @@ pub unsafe fn assign_asid(vspace_slot: u64) -> Result<(), e::Error> {
     e::asid_pool_assign(e::ASIDPOOL_SLOT, vspace_slot)
 }
 
+/// seL4 `PageTable_Map` for the architecture's page-table object type.
+/// `level` (x86_64 only) selects PDPT (1), PageDirectory (2) or PageTable (3);
+/// aarch64/riscv use the architecture's single PageTable object type and the
+/// kernel's lookupPTSlot auto-level install.
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn pt_map(table: u64, vspace: u64, va: u64, level: u8) -> Result<(), e::Error> {
+    let label = match level {
+        1 => e::arch_labels::INV_X86PDPTMAP,
+        2 => e::arch_labels::INV_X86PAGEDIRECTORYMAP,
+        _ => e::arch_labels::INV_X86PAGETABLEMAP,
+    };
+    e::invoke(table, label, &[va, 0], &[vspace])
+}
+#[cfg(target_arch = "aarch64")]
+pub unsafe fn pt_map(table: u64, vspace: u64, va: u64, _level: u8) -> Result<(), e::Error> {
+    e::invoke(table, e::arch_labels::INV_ARMPAGETABLEMAP, &[va, 0], &[vspace])
+}
+#[cfg(target_arch = "riscv64")]
+pub unsafe fn pt_map(table: u64, vspace: u64, va: u64, _level: u8) -> Result<(), e::Error> {
+    e::invoke(table, e::arch_labels::INV_RISCVPAGETABLEMAP, &[va, 0], &[vspace])
+}
+
+/// Create one PageTable object at the given x86 level (ignored on aarch64 /
+/// riscv64, whose PageTable object has no fixed level).
+pub unsafe fn create_pagetable(level: u8) -> Result<u64, e::Error> {
+    #[cfg(target_arch = "x86_64")]
+    let ty = match level {
+        1 => e::OT_X86_PDPT,
+        2 => e::OT_X86_PAGE_DIRECTORY,
+        _ => e::OT_X86_PAGE_TABLE,
+    };
+    #[cfg(target_arch = "aarch64")]
+    let ty = { let _ = level; e::OT_ARM_PAGE_TABLE };
+    #[cfg(target_arch = "riscv64")]
+    let ty = { let _ = level; e::OT_RISCV_PAGE_TABLE };
+    create(ty, 12)
+}
+
+/// Ensure the leaf page-table path for `va` exists in `vspace` (seL4 explicit
+/// PageTable model: `Page_Map` never allocates intermediate tables). Existing
+/// tables at a level answer DeleteFirst, meaning that level is already
+/// present; only freshly created objects that are still unmapped are deleted.
+pub unsafe fn ensure_leaf_tables(vspace: u64, va: u64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        for level in 1u8..=3 {
+            if let Ok(pt) = create_pagetable(level) {
+                if pt_map(pt, vspace, va, level).is_err() { let _ = delete(pt); }
+            }
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // auto-level: first free level along L0 -> L1 -> L2 -> L3
+        for _ in 0..3 {
+            if let Ok(pt) = create_pagetable(3) {
+                if pt_map(pt, vspace, va, 3).is_err() { let _ = delete(pt); }
+            }
+        }
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        // auto-level: L1 in root, L0 in an existing L1
+        for _ in 0..2 {
+            if let Ok(pt) = create_pagetable(3) {
+                if pt_map(pt, vspace, va, 3).is_err() { let _ = delete(pt); }
+            }
+        }
+    }
+}
+
+/// seL4 `Page_Map` with explicit PageTable creation: create the leaf path
+/// one level at a time (PDPT/PD/PT on x86_64; auto-level on aarch64/riscv64)
+/// until the kernel's lookupPTSlot reaches the frame's own page size. The
+/// kernel never allocates intermediate page tables implicitly on Page_Map.
+pub unsafe fn frame_map(frame: u64, vspace: u64, vaddr: u64, rights: u64, attrs: u64) -> Result<(), e::Error> {
+    let mut last = Ok(());
+    for attempt in 0..4u8 {
+        match e::frame_map(frame, vspace, vaddr, rights, attrs) {
+            Ok(()) => return Ok(()),
+            Err(e::Error::FailedLookup) => {
+                last = Err(e::Error::FailedLookup);
+                #[cfg(target_arch = "x86_64")]
+                let level = (attempt + 1).min(3);
+                #[cfg(not(target_arch = "x86_64"))]
+                let level = 3u8;
+                if let Ok(pt) = create_pagetable(level) {
+                    if pt_map(pt, vspace, vaddr, level).is_err() { let _ = delete(pt); }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    last
+}
+
 /// Create a fresh VSpace root and assign it an ASID from the initial pool.
 pub unsafe fn create_vspace(vty: u64, vsize: u64) -> Result<u64, e::Error> {
     let v = create(vty, vsize)?;

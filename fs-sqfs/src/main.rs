@@ -54,7 +54,7 @@ fn main() -> ! {
         }
         // Map the image frame and bound all reads by the superblock's
         // bytes_used (offset 40), so the server never touches unmapped pages.
-        let _ = e::frame_map(img, e::SELF_VSPACE, IMAGE_VA, e::CAP_READ_WRITE, 0);
+        let _ = easy_svc::caps::frame_map(img, e::SELF_VSPACE, IMAGE_VA, e::CAP_READ_WRITE, 0);
         let base = IMAGE_VA as *const u8;
         let magic = core::slice::from_raw_parts(base, 4);
         if magic != b"hsqs" {

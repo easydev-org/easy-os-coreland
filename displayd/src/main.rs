@@ -93,7 +93,7 @@ fn main() -> ! {
             e::console_write(b"[displayd] missing caps\n");
             e::exit(1);
         }
-        let _ = e::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
+        let _ = easy_svc::caps::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
         // Geometry from the startup env `DISPLAY_GEO=<w>:<h>:<bpp>` (manifest
         // env); default 64x48x32 when absent.
         let mut w = 64u32;

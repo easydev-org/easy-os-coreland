@@ -143,7 +143,7 @@ unsafe fn scan_virtio_untyped(slot: u64, base: u64, size: u64, want_base: u64) {
         // once mapped, and scanning many 4 KiB pages at one VA would fail with
         // DeleteFirst when a new frame is mapped over an old, still-live one.
         let page_va = VIRTIO_SCAN_VA + ((p - want_base) & 0x3fff) * 0x1000;
-        if e::frame_map(frame, e::SELF_VSPACE, page_va, e::CAP_READ_WRITE, 0).is_ok() {
+        if caps::frame_map(frame, e::SELF_VSPACE, page_va, e::CAP_READ_WRITE, 0).is_ok() {
             let w = page_va as *const u32;
             let mut off = 0u64;
             let mut any = false;
@@ -197,7 +197,7 @@ unsafe fn scan_virtio_devices() {
                 let frame = match caps::create_frame_from(slot) { Ok(f) => f, Err(_) => break };
                 let paddr = e::frame_get_address(frame).unwrap_or(0);
                 let page_va = VIRTIO_SCAN_VA + ((paddr >> 12) & 0x3f) * 0x1000;
-                if e::frame_map(frame, e::SELF_VSPACE, page_va, e::CAP_READ_WRITE, 0).is_err() {
+                if caps::frame_map(frame, e::SELF_VSPACE, page_va, e::CAP_READ_WRITE, 0).is_err() {
                     let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
                     continue;
                 }
@@ -404,7 +404,7 @@ unsafe fn with_frame_map(cap: u64, va: u64, write: bool, f: impl FnOnce(u64)) ->
     if e::cnode_copy(copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, cap, e::ROOT_DEPTH as u64,
                      rights, e::SELF_CNODE).is_err() { return false; }
     let map_rights = if write { e::CAP_READ_WRITE } else { e::CAP_READ };
-    if e::frame_map(copy, e::SELF_VSPACE, va, map_rights, 0).is_err() {
+    if caps::frame_map(copy, e::SELF_VSPACE, va, map_rights, 0).is_err() {
         let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
         return false;
     }
@@ -565,7 +565,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         // IMAGE_BASE + i*2MiB, and read each segment's file bytes straight
         // from the disk into the frame (temporarily mapped in init's VSpace).
         let stack = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'4') };
-        if e::frame_map(stack, vspace, loader::STACK_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'6'); }
+        if caps::frame_map(stack, vspace, loader::STACK_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'6'); }
         let hash = svc.image_hash;
         let ilen = svc.image_len;
         let mut hdr = [0u8; 64];
@@ -575,22 +575,19 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         let fsz = loader::IMAGE_FRAME_SIZE;
         let frames = ((span + fsz as usize - 1) / fsz as usize).max(1);
         if frames > loader::IMAGE_MAX_FRAMES { return fail_at(b'k'); }
-        let mut img_caps = [0u64; 64];
-        let mut img_maps = [0u64; 64];
-        if frames > img_caps.len() { return fail_at(b'k'); }
+        let mut img_caps = [0u64; loader::IMAGE_MAX_FRAMES];
         for i in 0..frames {
             let img = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'3') };
-            if e::frame_map(img, vspace, loader::IMAGE_BASE + (i as u64) * fsz, e::CAP_READ_WRITE, 0).is_err() {
+            if caps::frame_map(img, vspace, loader::IMAGE_BASE + (i as u64) * fsz, e::CAP_READ_WRITE, 0).is_err() {
                 return fail_at(b'5');
             }
             let img_copy = caps::alloc_slot();
             if e::cnode_copy(img_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, img, e::ROOT_DEPTH as u64,
                              e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'j'); }
             let va = IMG_LOAD_VA + (i as u64) * fsz;
-            if e::frame_map(img_copy, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'k'); }
+            if caps::frame_map(img_copy, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'k'); }
             core::ptr::write_bytes(va as *mut u8, 0, fsz as usize);
             img_caps[i] = img_copy;
-            img_maps[i] = va;
         }
         // Load every PT_LOAD segment: copy its filesz bytes from the disk
         // content store directly into the child's image frames (which init
@@ -666,13 +663,28 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
                                   e::ROOT_DEPTH as u64,
                                   e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
         }
-        // A service that declares `CapDecl::Untyped(bits)` gets a RAM untyped
-        // carved from init's boot untyped; its slot is recorded here and
-        // published in the child's BootInfo `untyped` range below.
+        // Every child needs a RAM untyped: seL4 Page_Map no longer allocates
+        // intermediate page tables implicitly, so the service must retype
+        // PageTable objects itself (`easy_svc::caps::frame_map`). Default to a
+        // 1 MiB untyped at slot 15; a service declaring `CapDecl::Untyped(bits)`
+        // gets its declared size at slot 16+i instead (recorded below).
         let mut child_ut_slot: u64 = 0;
         let mut child_ut_bits: u64 = 0;
+        {
+            let bits = 20u64; // 1 MiB
+            let ut = ram_untyped_slot()?;
+            let uslot = caps::alloc_slot();
+            if e::untyped_retype(ut, e::OT_UNTYPED, bits,
+                                 e::SELF_CNODE, 0, 0, uslot, 1).is_ok() {
+                let _ = e::cnode_copy(15, CHILD_CNODE_DEPTH, e::SELF_CNODE, uslot,
+                                      e::ROOT_DEPTH as u64,
+                                      e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+                child_ut_slot = 15;
+                child_ut_bits = bits;
+            }
+        }
         let ipb_va = 0x80_3000_0000u64;
-        if e::frame_map(ipb, vspace, ipb_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'B'); }
+        if caps::frame_map(ipb, vspace, ipb_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'B'); }
 
         // Grant the service its declared capability list into its CNode at
         // slots 16.. . Manifest cap entries are init slots, except entries with
@@ -726,7 +738,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
                     e::console_write(b"[init] untyped retype failed for "); e::console_write(svc.name); e::console_write(b"\n");
                     continue;
                 }
-                if child_ut_slot == 0 { child_ut_slot = 16 + i as u64; child_ut_bits = bits; }
+                if child_ut_slot == 15 { child_ut_slot = 16 + i as u64; child_ut_bits = bits; }
                 uslot
             } else { cap };
             // The child CNode has radix 12 and no guard: seL4 depth = 12.
@@ -745,7 +757,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         let sp_copy = caps::alloc_slot();
         if e::cnode_copy(sp_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, sp, e::ROOT_DEPTH as u64,
                          e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'D'); }
-        if e::frame_map(sp_copy, e::SELF_VSPACE, sp_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'D'); }
+        if caps::frame_map(sp_copy, e::SELF_VSPACE, sp_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'D'); }
         let page = core::slice::from_raw_parts_mut(sp_va as *mut u8, 4096);
         let mut args: [&[u8]; 33] = [&[]; 33];
         args[0] = svc.name;
@@ -770,7 +782,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         for (i, _cap) in svc.caps.iter().enumerate().take(8) { slots[i] = 16 + i as u64; }
         startup::build(page, &args[..nargs], &envs[..nenv], &slots);
         let _ = e::frame_unmap(sp_copy);
-        match e::frame_map(sp, vspace, startup::STARTUP_VA, e::CAP_READ, 0) {
+        match caps::frame_map(sp, vspace, startup::STARTUP_VA, e::CAP_READ, 0) {
             Ok(()) => {}
             Err(er) => {
                 e::console_write(b"[init] sp map err "); put_num(er as u64);
@@ -790,7 +802,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         let bi_copy = caps::alloc_slot();
         if e::cnode_copy(bi_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, bi_frame, e::ROOT_DEPTH as u64,
                          e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'K'); }
-        if e::frame_map(bi_copy, e::SELF_VSPACE, STORE_BUF_VA + 0x1000, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'L'); }
+        if caps::frame_map(bi_copy, e::SELF_VSPACE, STORE_BUF_VA + 0x1000, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'L'); }
         {
             let page = core::slice::from_raw_parts_mut((STORE_BUF_VA + 0x1000) as *mut u8, 4096);
             for b in page.iter_mut() { *b = 0; }
@@ -814,7 +826,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         }
         let _ = e::frame_unmap(bi_copy);
         let _ = e::cnode_delete(bi_copy, e::ROOT_DEPTH as u64);
-        if e::frame_map(bi_frame, vspace, CHILD_BOOTINFO_VA, e::CAP_READ, 0).is_err() { return fail_at(b'M'); }
+        if caps::frame_map(bi_frame, vspace, CHILD_BOOTINFO_VA, e::CAP_READ, 0).is_err() { return fail_at(b'M'); }
 
         // Configure TCB: CSpace, VSpace, IPC buffer, scheduling params. The
         // CSpace data encodes the root CNode guard: guard_size = 64 - radix
@@ -885,7 +897,8 @@ fn main() -> ! {
         let mc = caps::alloc_slot();
         let mapped = e::cnode_copy(mc, e::ROOT_DEPTH as u64, e::SELF_CNODE, mframe, e::ROOT_DEPTH as u64,
                                    e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
-            && e::frame_map(mc, e::SELF_VSPACE, DISK_MANIFEST_VA, e::CAP_READ_WRITE, 0).is_ok();
+            && caps::frame_map(mc, e::SELF_VSPACE, DISK_MANIFEST_VA, e::CAP_READ_WRITE, 0).is_ok();
+
         if !mapped { e::console_write(b"[init] manifest frame map failed\n"); e::exit(1); }
         let mbuf = core::slice::from_raw_parts_mut(DISK_MANIFEST_VA as *mut u8, 2 << 20);
         let (gen, mlen) = match boot.read_payload(&mut dev, cur_slot, mbuf) {

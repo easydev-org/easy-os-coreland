@@ -41,7 +41,7 @@ fn main() -> ! {
             e::console_write(b"[fs-image] missing caps\n");
             e::exit(1);
         }
-        let _ = e::frame_map(img, e::SELF_VSPACE, IMAGE_VA, e::CAP_READ_WRITE, 0);
+        let _ = easy_svc::caps::frame_map(img, e::SELF_VSPACE, IMAGE_VA, e::CAP_READ_WRITE, 0);
         let slice: &'static [u8] = core::slice::from_raw_parts(IMAGE_VA as *const u8, IMAGE_MAX);
         let fs = match fs_image::ImageFs::new(slice) {
             Some(f) => f,

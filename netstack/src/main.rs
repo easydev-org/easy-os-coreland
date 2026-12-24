@@ -276,7 +276,7 @@ fn main() -> ! {
             e::console_write(b"[netstack] missing caps\n");
             e::exit(1);
         }
-        if e::frame_map(scratch_cap, e::SELF_VSPACE, SCRATCH_VA, e::CAP_READ_WRITE, 0).is_err() {
+        if easy_svc::caps::frame_map(scratch_cap, e::SELF_VSPACE, SCRATCH_VA, e::CAP_READ_WRITE, 0).is_err() {
             e::console_write(b"[netstack] scratch map failed\n");
             e::exit(1);
         }

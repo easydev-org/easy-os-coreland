@@ -131,10 +131,10 @@ fn main() -> ! {
             e::console_write(b"[vfsd] missing caps\n");
             e::exit(1);
         }
-        let _ = e::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
-        let _ = e::frame_map(paths_cap, e::SELF_VSPACE, PATHS_VA, e::CAP_READ_WRITE, 0);
+        let _ = easy_svc::caps::frame_map(arena_cap, e::SELF_VSPACE, ARENA_VA, e::CAP_READ_WRITE, 0);
+        let _ = easy_svc::caps::frame_map(paths_cap, e::SELF_VSPACE, PATHS_VA, e::CAP_READ_WRITE, 0);
         if shm_cap != 0 {
-            let _ = e::frame_map(shm_cap, e::SELF_VSPACE, SHM_VA, e::CAP_READ_WRITE, 0);
+            let _ = easy_svc::caps::frame_map(shm_cap, e::SELF_VSPACE, SHM_VA, e::CAP_READ_WRITE, 0);
         }
         let arena = core::slice::from_raw_parts_mut(ARENA_VA as *mut u8, ARENA_LEN);
         let paths = core::slice::from_raw_parts_mut(PATHS_VA as *mut u8, PATHS_LEN);

@@ -111,7 +111,7 @@ fn main() -> ! {
             Err(_) => fail(b"retype Frame from boot untyped"),
         };
         let self_va = 0x7000_8000_0000u64;
-        if e::frame_map(frame, e::SELF_VSPACE, self_va, e::CAP_READ_WRITE, 0).is_err() {
+        if easy_svc::caps::frame_map(frame, e::SELF_VSPACE, self_va, e::CAP_READ_WRITE, 0).is_err() {
             fail(b"Page_Map self retyped Frame");
         }
         let q = self_va as *mut u64;

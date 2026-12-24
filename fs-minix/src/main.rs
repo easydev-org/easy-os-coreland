@@ -66,7 +66,7 @@ fn main() -> ! {
             e::console_write(b"[fs-minix] missing caps\n");
             e::exit(1);
         }
-        let _ = e::frame_map(img, e::SELF_VSPACE, IMAGE_VA, e::CAP_READ_WRITE, 0);
+        let _ = easy_svc::caps::frame_map(img, e::SELF_VSPACE, IMAGE_VA, e::CAP_READ_WRITE, 0);
         let dev = FrameDev { base: IMAGE_VA as *mut u8, nblocks: IMAGE_SIZE / fs_minix::BS };
         let fs = match fs_minix::MinixFs::new(dev) {
             Some(f) => f,

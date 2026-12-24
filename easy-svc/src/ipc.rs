@@ -143,7 +143,7 @@ pub unsafe fn map_recv_frame(cap: u64, va: u64, rights: u64) -> Option<*mut u8> 
     if cap == 0 { return None; }
     // seL4 cap_tag: 1 = frame_cap (the only capability kind Page_Map accepts).
     if e::debug_cap_identify(cap) != 1 { return None; }
-    if e::frame_map(cap, e::SELF_VSPACE, va, rights, 0).is_err() { return None; }
+    if crate::caps::frame_map(cap, e::SELF_VSPACE, va, rights, 0).is_err() { return None; }
     Some(va as *mut u8)
 }
 
