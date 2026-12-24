@@ -52,7 +52,7 @@ impl Server for InputSrv {
 #[no_mangle]
 pub extern "C" fn _start(_bi: u64) -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(18);
         if base == 0 { e::console_write(b"[virtio-input] no mmio window\n"); e::exit(1); }
         if virtio_core::input_dev::virtio_input_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-input] init failed\n"); e::exit(1);

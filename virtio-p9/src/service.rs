@@ -3,7 +3,7 @@ use easy_svc::proto::IF_FS_OPEN;
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
 pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_FS_OPEN, name: b"virtio-p9" }];
 pub const REQUIRES: &[CapDecl] = &[
-    CapDecl::DeviceUntyped(0),
+    CapDecl::VirtioDevice { device_id: 9, base: 0xfeb0_0000 },
     CapDecl::AllocFrame(21),
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

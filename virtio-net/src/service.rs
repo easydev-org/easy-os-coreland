@@ -1,9 +1,9 @@
 // Declarative manifest for this server (see easy_svc::service).
-use easy_svc::proto::IF_NET_REQ;
+use easy_svc::proto::IF_NET_DEV;
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
-pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_NET_REQ, name: b"virtio-net" }];
+pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_NET_DEV, name: b"virtio-net" }];
 pub const REQUIRES: &[CapDecl] = &[
-    CapDecl::DeviceUntyped(0),
+    CapDecl::VirtioDevice { device_id: 1, base: 0xfeb0_0000 },
     CapDecl::AllocFrame(21), // 2 MiB DMA arena
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

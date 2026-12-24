@@ -44,13 +44,20 @@ pub unsafe fn slot_occupied(slot: u64) -> bool { e::debug_cap_identify(slot) != 
 pub fn alloc_slot() -> u64 {
     loop {
         let s = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
+        if s == crate::ipc::RECV_SLOT { continue; }
         if !unsafe { slot_occupied(s) } { return s; }
     }
 }
 /// Allocate `n` contiguous free slots; returns the first.
 pub fn alloc_slots(n: u64) -> u64 {
+    let n = n.max(1);
     loop {
         let s = NEXT_SLOT.fetch_add(n, Ordering::Relaxed);
+        if s <= crate::ipc::RECV_SLOT && crate::ipc::RECV_SLOT < s + n {
+            // Never let a contiguous run swallow the reserved receive slot.
+            NEXT_SLOT.store(crate::ipc::RECV_SLOT + 1, Ordering::Relaxed);
+            continue;
+        }
         let mut ok = true;
         for i in 0..n {
             if unsafe { slot_occupied(s + i) } { ok = false; break; }

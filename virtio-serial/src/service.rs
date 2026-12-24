@@ -1,9 +1,9 @@
 // Declarative manifest for this server (see easy_svc::service).
-use easy_svc::proto::IF_CONSOLE;
+use easy_svc::proto::IF_SERIAL;
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
-pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_CONSOLE, name: b"virtio-serial" }];
+pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_SERIAL, name: b"virtio-serial" }];
 pub const REQUIRES: &[CapDecl] = &[
-    CapDecl::DeviceUntyped(0),
+    CapDecl::VirtioDevice { device_id: 3, base: 0xfeb0_0000 },
     CapDecl::AllocFrame(21),
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

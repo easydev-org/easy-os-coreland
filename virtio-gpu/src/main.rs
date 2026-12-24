@@ -36,16 +36,20 @@ impl Server for GpuSrv {
                     if rc >= 0 { Ok(0) } else { Err(easy_svc::errno::EIO) }
                 }
                 OP_FB => {
-                    let dst = req.cap(0) as *mut u8;
                     let src = virtio_core::gpu_dev::virtio_gpu_framebuffer();
                     let w = virtio_core::gpu_dev::virtio_gpu_width() as usize;
                     let h = virtio_core::gpu_dev::virtio_gpu_height() as usize;
                     let stride = virtio_core::gpu_dev::virtio_gpu_stride() as usize;
-                    if dst.is_null() || src.is_null() { Err(easy_svc::errno::EINVAL) }
+                    if src.is_null() { Err(easy_svc::errno::EINVAL) }
                     else {
-                        let n = h * stride;
-                        for i in 0..n.min(w * 4 * h) { *dst.add(i) = *src.add(i); }
-                        Ok(n as u64)
+                        match easy_svc::ipc::with_recv_frame(&req, true, |dst| {
+                            let n = h * stride;
+                            for i in 0..n.min(w * 4 * h) { *dst.add(i) = *src.add(i); }
+                            n as u64
+                        }) {
+                            Some(n) => Ok(n),
+                            None => Err(easy_svc::errno::EINVAL),
+                        }
                     }
                 }
                 _ => Err(easy_svc::errno::ENOSYS),
@@ -58,7 +62,7 @@ impl Server for GpuSrv {
 #[no_mangle]
 pub extern "C" fn _start(_bi: u64) -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(16);
         if base == 0 { e::console_write(b"[virtio-gpu] no mmio window\n"); e::exit(1); }
         if virtio_core::gpu_dev::virtio_gpu_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-gpu] init failed\n"); e::exit(1);

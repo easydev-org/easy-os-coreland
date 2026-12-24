@@ -13,7 +13,11 @@
 //!   * `CAP_OWN_REPLY`          — init creates a Reply object for the server.
 //!   * `CAP_IF_KIND | kind`     — init installs the endpoint of the server that
 //!                                *provides* interface `kind` (IF_* constant).
-//!   * `CAP_DEV_UNTYPED | n`    — the n-th seL4 device untyped from BootInfo.
+//!   * `CAP_DEV_UNTYPED | n`    — the n-th seL4 device untyped from BootInfo
+//!                                (legacy; slot order is not a seL4 guarantee).
+//!   * `CAP_DEV_BASE | paddr`   — the seL4 device untyped whose physical range
+//!                                covers `paddr` (selected by BootInfo
+//!                                `{paddr, sizeBits, isDevice}`).
 //!   * `CAP_ALLOC_FRAME | bits` — init allocates a Frame of 2^bits from RAM.
 //!   * otherwise                — a raw slot in init's CNode (tests).
 
@@ -26,6 +30,20 @@ pub const CAP_ALLOC_FRAME: u64 = 1 << 62;
 /// carried in the boot payload (initial contents of the persistent store's
 /// device region). Low byte = size bits.
 pub const CAP_BOOT_DISK: u64 = 1 << 58;
+/// A device untyped selected by physical address: payload = base address
+/// (low 52 bits). Matches the BootInfo device untyped whose range covers it.
+pub const CAP_DEV_BASE: u64 = 1 << 57;
+/// Mask for the physical base address payload of `CAP_DEV_BASE`.
+pub const CAP_DEV_BASE_MASK: u64 = (1u64 << 52) - 1;
+/// A virtio-mmio device selected by its virtio `DeviceID`: payload =
+/// (device_id << 48) | base (low 48 bits). init scans the platform's
+/// virtio-mmio device untypeds, maps each window temporarily and reads the
+/// virtio DeviceID register (offset 0x008), then grants the matching one.
+pub const CAP_DEV_VIRTIO: u64 = 1 << 56;
+/// Mask for the virtio device id payload of `CAP_DEV_VIRTIO`.
+pub const CAP_DEV_VIRTIO_ID_MASK: u64 = 0xff;
+/// Mask for the physical base payload of `CAP_DEV_VIRTIO`.
+pub const CAP_DEV_VIRTIO_BASE_MASK: u64 = (1u64 << 48) - 1;
 
 /// A capability requirement declared by a server.
 #[derive(Clone, Copy)]
@@ -36,8 +54,15 @@ pub enum CapDecl {
     OwnReply,
     /// Endpoint of the server providing this interface kind (`IF_*`).
     Interface(u16),
-    /// The n-th device untyped discovered by the platform (MMIO window).
+    /// The n-th device untyped discovered by the platform (legacy; BootInfo
+    /// order is not an ABI guarantee).
     DeviceUntyped(u32),
+    /// The platform device untyped covering this physical address (MMIO base),
+    /// selected by init from BootInfo's `{paddr, sizeBits, isDevice}` list.
+    DeviceUntypedAt(u64),
+    /// A virtio-mmio device selected by virtio DeviceID (plus MMIO base start
+    /// to scan from, e.g. `0xfeb00000` on the x86 microvm).
+    VirtioDevice { device_id: u8, base: u64 },
     /// A Frame of `1 << size_bits` bytes allocated by init (2 MiB DMA arena,
     /// framebuffer arena, ...).
     AllocFrame(u8),
@@ -53,6 +78,10 @@ impl CapDecl {
             CapDecl::OwnReply => CAP_OWN_REPLY,
             CapDecl::Interface(k) => CAP_IF_KIND | k as u64,
             CapDecl::DeviceUntyped(n) => CAP_DEV_UNTYPED | n as u64,
+            CapDecl::DeviceUntypedAt(base) => CAP_DEV_BASE | (base & CAP_DEV_BASE_MASK),
+            CapDecl::VirtioDevice { device_id, base } =>
+                CAP_DEV_VIRTIO | (((device_id as u64) & CAP_DEV_VIRTIO_ID_MASK) << 48)
+                    | (base & CAP_DEV_VIRTIO_BASE_MASK),
             CapDecl::AllocFrame(bits) => CAP_ALLOC_FRAME | bits as u64,
             CapDecl::BootDisk(bits) => CAP_BOOT_DISK | bits as u64,
         }
@@ -62,6 +91,13 @@ impl CapDecl {
         else if w & CAP_OWN_REPLY != 0 { CapDecl::OwnReply }
         else if w & CAP_IF_KIND != 0 { CapDecl::Interface((w & 0xffff) as u16) }
         else if w & CAP_DEV_UNTYPED != 0 { CapDecl::DeviceUntyped((w & 0xffff_ffff) as u32) }
+        else if w & CAP_DEV_BASE != 0 { CapDecl::DeviceUntypedAt(w & CAP_DEV_BASE_MASK) }
+        else if w & CAP_DEV_VIRTIO != 0 {
+            CapDecl::VirtioDevice {
+                device_id: ((w >> 48) & CAP_DEV_VIRTIO_ID_MASK) as u8,
+                base: w & CAP_DEV_VIRTIO_BASE_MASK,
+            }
+        }
         else if w & CAP_ALLOC_FRAME != 0 { CapDecl::AllocFrame((w & 0xff) as u8) }
         else if w & CAP_BOOT_DISK != 0 { CapDecl::BootDisk((w & 0xff) as u8) }
         else { CapDecl::Interface((w & 0xffff) as u16) }
@@ -183,6 +219,11 @@ mod tests {
         assert!(matches!(CapDecl::decode(words[2]), CapDecl::Interface(5)));
         assert!(matches!(CapDecl::decode(words[3]), CapDecl::DeviceUntyped(2)));
         assert!(matches!(CapDecl::decode(words[4]), CapDecl::AllocFrame(21)));
+        // Device untyped by physical base round-trips too.
+        let at = CapDecl::DeviceUntypedAt(0xfeb0_1000).encode();
+        assert!(matches!(CapDecl::decode(at), CapDecl::DeviceUntypedAt(0xfeb0_1000)));
+        let vd = CapDecl::VirtioDevice { device_id: 16, base: 0xfeb0_0000 }.encode();
+        assert!(matches!(CapDecl::decode(vd), CapDecl::VirtioDevice { device_id: 16, base: 0xfeb0_0000 }));
         assert_eq!(words[0], CAP_OWN_EP);
         assert_eq!(words[1], CAP_OWN_REPLY);
         assert_eq!(words[2], CAP_IF_KIND | 5);

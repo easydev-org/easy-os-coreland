@@ -10,7 +10,6 @@ lib.mkService {
   kind = "server",
   provides = [
     { kind = 14, name = "displayd" },
-    { kind = 8, name = "fb" },
   ],
   options = {
     width | default = 64,

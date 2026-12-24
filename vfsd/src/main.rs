@@ -21,7 +21,7 @@
 
 use easyrt as e;
 use easy_svc::fs::Lower;
-use easy_svc::{errno, fs, fsd, session, startup, Request, Server};
+use easy_svc::{fs, fsd, session, startup, Request, Server};
 
 const SHM_VA: u64 = 0x7000_0000_2000;
 const ARENA_VA: u64 = 0x7000_1000_0000;
@@ -30,7 +30,7 @@ const PATHS_VA: u64 = 0x7000_2000_0000;
 const PATHS_LEN: usize = 32 << 10;
 
 /// Lower filesystem reached by IPC to a lower fs server.
-struct IpcLower { ep: u64, rep: u64, shm: *mut u8 }
+struct IpcLower { ep: u64, rep: u64, shm: *mut u8, shm_cap: u64 }
 
 // The IpcLower above needs the reply word from the Call; easyrt's Call puts
 // the reply into this thread's IPC buffer (read with ipc_get_msg). Rebuild a
@@ -41,14 +41,18 @@ unsafe fn put_path(frame: *mut u8, path: &[u8]) {
     *frame.add(copy) = 0;
 }
 
-/// One FsSession Call to the lower fs server. The request/response data frame
-/// is `args[2]` bytes at the fixed shared VA `SHM_VA` (mapped in both
-/// processes). Returns the raw one-word reply envelope.
-unsafe fn ipc_call(ep: u64, op: u32, args: [u64; 4], frame: *mut u8, frame_len: usize) -> u64 {
+/// One FsSession Call to the lower fs server. The data Frame is transferred as
+/// an seL4 extra capability (its CPtr in vfsd's CSpace); the lower server maps
+/// it into its own VSpace and uses its own VA. The two mappings refer to the
+/// same physical pages, so replies are read back through `frame` (vfsd's VA
+/// `SHM_VA`).
+unsafe fn ipc_call(ep: u64, op: u32, args: [u64; 4], _frame: *mut u8, frame_len: usize, frame_cap: u64) -> u64 {
     let mut base = args;
     base[2] = frame_len as u64;
     let info = e::mi_new(op as u64, 0, 1, 4);
-    e::call(ep, info, &base, &[frame as u64]);
+    // Configure our receive slot in case the reply carries a capability.
+    e::ipc_set_receive_slot(e::SELF_CNODE, easy_svc::ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
+    e::call(ep, info, &base, &[frame_cap]);
     let mut out = [0u64; 4];
     let _ = e::ipc_get_msg(&mut out);
     out[0]
@@ -62,7 +66,7 @@ impl Lower for IpcLower {
     fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
         unsafe {
             put_path(self.shm, path);
-            let r = check(ipc_call(self.ep, fs::OP_STAT, [0; 4], self.shm, fs::SESS_HDR))?;
+            let r = check(ipc_call(self.ep, fs::OP_STAT, [0; 4], self.shm, fs::SESS_HDR, self.shm_cap))?;
             Ok(fs::decode_stat(r))
         }
     }
@@ -71,7 +75,7 @@ impl Lower for IpcLower {
             let frame = self.shm;
             put_path(frame, path);
             let n = core::cmp::min(out.len(), 4096);
-            let r = check(ipc_call(self.ep, fs::OP_READ_AT, [off as u64, n as u64, 0, 0], frame, fs::SESS_HDR + n))?;
+            let r = check(ipc_call(self.ep, fs::OP_READ_AT, [off as u64, n as u64, 0, 0], frame, fs::SESS_HDR + n, self.shm_cap))?;
             let got = core::cmp::min(r as usize, out.len());
             core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
             Ok(got)
@@ -82,7 +86,7 @@ impl Lower for IpcLower {
             let frame = self.shm;
             put_path(frame, path);
             let n = core::cmp::min(out.len(), 4096);
-            let r = check(ipc_call(self.ep, fs::OP_READLINK, [n as u64, 0, 0, 0], frame, fs::SESS_HDR + n))?;
+            let r = check(ipc_call(self.ep, fs::OP_READLINK, [n as u64, 0, 0, 0], frame, fs::SESS_HDR + n, self.shm_cap))?;
             let got = core::cmp::min(r as usize, out.len());
             core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
             Ok(got)
@@ -93,7 +97,7 @@ impl Lower for IpcLower {
             let frame = self.shm;
             put_path(frame, path);
             let n = core::cmp::min(out.len(), 4096);
-            let r = check(ipc_call(self.ep, fs::OP_READDIR, [n as u64, 0, 0, 0], frame, fs::SESS_HDR + n))?;
+            let r = check(ipc_call(self.ep, fs::OP_READDIR, [n as u64, 0, 0, 0], frame, fs::SESS_HDR + n, self.shm_cap))?;
             let got = core::cmp::min(r as usize, out.len());
             core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
             Ok(got)
@@ -108,9 +112,8 @@ struct VfsSrv {
 
 impl Server for VfsSrv {
     fn handle(&mut self, req: Request) -> session::Action {
-        let va = req.cap(0);
         let len = req.word(2) as usize;
-        let rep = unsafe { self.sess.handle(&mut self.ov, &req, va as *mut u8, len) };
+        let rep = unsafe { self.sess.handle_frame(&mut self.ov, &req, len) };
         session::Action::Reply(rep)
     }
 }
@@ -136,7 +139,7 @@ fn main() -> ! {
         let arena = core::slice::from_raw_parts_mut(ARENA_VA as *mut u8, ARENA_LEN);
         let paths = core::slice::from_raw_parts_mut(PATHS_VA as *mut u8, PATHS_LEN);
         let shm = if shm_cap != 0 { SHM_VA as *mut u8 } else { core::ptr::null_mut() };
-        let lower = IpcLower { ep: lower_ep, rep: lower_rep, shm };
+        let lower = IpcLower { ep: lower_ep, rep: lower_rep, shm, shm_cap };
         let srv = VfsSrv { ov: vfsd::Overlay::new(lower, arena, paths), sess: fsd::FsSession::new() };
         let _ = shm;
         session::serve(ep, reply, srv)

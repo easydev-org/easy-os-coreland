@@ -8,11 +8,13 @@
 //! Startup capability convention (granted by init / the zone manager,
 //! described in the startup page from `easy-svc::startup`):
 //!
-//!   * cap[0] — the **device untyped** (seL4 device untyped, BootInfo
-//!     `isDevice=1`) covering the virtio-mmio window. The driver retypes a
-//!     4 KiB Frame from it and maps it read/write with `Page_Map` at
+//!   * cap[0] — the device MMIO capability: either a 4 KiB Frame cap retyped
+//!     by init from the seL4 device untyped covering the virtio-mmio window
+//!     (selected by virtio DeviceID), or a device untyped (isDevice=1) from
+//!     which the driver retypes one Frame. It is mapped read/write at
 //!     [`MMIO_VA`]; the kernel maps device Frames with device attributes
-//!     (PCD / Device-attr, NX). A pre-mapped VA is also accepted (tests).
+//!     (PCD / Device-attr, NX). The matching 0x200-aligned virtio-mmio window
+//!     inside the mapped page is located by magic/version/DeviceID.
 //!   * cap[1] — a contiguous DMA arena Frame cap; mapped read/write at
 //!     [`DMA_VA`], its physical base read with `Page_GetAddress`. All queues
 //!     and data buffers are bump-allocated inside it.
@@ -42,31 +44,52 @@ static DMA_LEN: AtomicU64 = AtomicU64::new(0);
 static DMA_OFF: AtomicU64 = AtomicU64::new(0);
 static DMA_FRAME: AtomicU64 = AtomicU64::new(0);
 
-/// Initialise the platform glue from the startup capabilities. Returns the
-/// MMIO VA base, or 0 when the window was not granted.
-pub unsafe fn init() -> u64 {
+/// Locate the virtio-mmio window with device id `did` inside the mapped page
+/// at `page_va` (the 4 KiB Frame covers one or more 0x200-spaced windows).
+unsafe fn find_window(page_va: u64, did: u32) -> u64 {
+    let p = page_va as *const u32;
+    let mut off = 0u64;
+    while off < 0x1000 {
+        let w = p.add((off / 4) as usize);
+        if core::ptr::read_volatile(w) == 0x7472_6976
+            && core::ptr::read_volatile(w.add(1)) >= 2
+            && core::ptr::read_volatile(w.add(2)) == did
+        {
+            return page_va + off;
+        }
+        off += 0x200;
+    }
+    0
+}
+
+/// Initialise the platform glue from the startup capabilities for the virtio
+/// device `did` (virtio DeviceID: 1 net, 2 blk, 3 console, 4 rng, 5 balloon,
+/// 8 scsi, 9 p9, 16 gpu, 18 input, 19 vsock, 25 snd). Returns the MMIO window
+/// VA, or 0 when no matching window was granted.
+pub unsafe fn init(did: u32) -> u64 {
     let cap0 = startup::cap_slot(0).unwrap_or(0);
-    let mut mmio_va = 0u64;
+    let mut page_va = 0u64;
     if cap0 != 0 {
         match e::debug_cap_identify(cap0) {
             // 2 = untyped_cap (device untyped): retype one Frame and Page_Map it.
             2 => {
                 if let Ok(frame) = easy_svc::caps::create_frame_from(cap0) {
                     if e::frame_map(frame, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
-                        mmio_va = MMIO_VA;
+                        page_va = MMIO_VA;
                     }
                 }
             }
-            // 1 = frame_cap already mapped by the parent (tests / legacy).
+            // 1 = frame_cap (retyped from the device untyped by init).
             1 => {
                 if e::frame_map(cap0, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
-                    mmio_va = MMIO_VA;
+                    page_va = MMIO_VA;
                 }
             }
             // Any other non-zero value is treated as a ready-mapped VA.
-            _ => mmio_va = cap0,
+            _ => page_va = cap0,
         }
     }
+    let mmio_va = if page_va != 0 { find_window(page_va, did) } else { 0 };
     MMIO_BASE.store(mmio_va, Ordering::Relaxed);
     if let Some(cap) = startup::cap_slot(1) {
         if cap != 0 {

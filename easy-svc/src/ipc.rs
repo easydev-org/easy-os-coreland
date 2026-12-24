@@ -9,6 +9,14 @@ use easyrt as e;
 /// Maximum inline words carried in a request (beyond that, use shared frames).
 pub const MSG_WORDS: usize = 16;
 
+/// The single receive-slot index every easy-svc server installs transferred
+/// capabilities into (seL4 IPC buffer receiveIndex). It is reserved: the
+/// dynamic slot allocator never hands it out for ordinary objects.
+pub const RECV_SLOT: u64 = 128;
+
+/// seL4 Page_Map rights word for read/write mappings.
+pub const fn CAP_RW() -> u64 { easyrt::CAP_READ_WRITE }
+
 /// A decoded service message.
 #[derive(Clone, Copy)]
 pub struct Msg {
@@ -28,6 +36,16 @@ impl Msg {
     pub fn label(&self) -> u64 { e::mi_label(self.info) }
     pub fn get(&self, i: usize) -> u64 { if i < self.len { self.words[i] } else { 0 } }
     pub fn arg(&self) -> u32 { self.get(0) as u32 }
+    /// Badge of extra cap `i` when the sender passed a badged capability to
+    /// the invoked endpoint itself (seL4 capsUnwrapped bit i). In that case
+    /// the kernel writes the badge into the receiver's `caps_or_badges[i]`
+    /// and does NOT install a capability into the receive slot.
+    pub unsafe fn unwrapped_badge(&self, i: usize) -> u64 {
+        let unwrapped = e::mi_caps_unwrapped(self.info);
+        if i < e::MSG_MAX_EXTRA_CAPS && (unwrapped >> i) & 1 != 0 {
+            e::ipc_buf_get(e::IPC_W_CAPS + i)
+        } else { 0 }
+    }
 }
 
 /// Send a message (Send) on `ep`.
@@ -45,6 +63,9 @@ pub unsafe fn nbsend(ep: u64, label: u64, words: &[u64], caps: &[u64]) {
 /// Call `ep` and decode the reply into a `Msg`. `reply_cap` is the Reply object
 /// capability (0 when using the implicit reply path is not supported on MCS).
 pub unsafe fn call(ep: u64, label: u64, words: &[u64], caps: &[u64]) -> Msg {
+    // A reply may carry a capability back; seL4 installs it into our single
+    // receive slot, so make sure that slot is configured before the Call.
+    set_recv_slot(e::SELF_CNODE, RECV_SLOT, e::ROOT_DEPTH as u64);
     let info = e::mi_new(label, 0, caps.len() as u64, words.len() as u64);
     let _ = e::call(ep, info, words, caps);
     collect()
@@ -54,6 +75,14 @@ pub unsafe fn call(ep: u64, label: u64, words: &[u64], caps: &[u64]) -> Msg {
 pub unsafe fn reply(reply_cap: u64, label: u64, words: &[u64]) {
     let info = e::mi_new(label, 0, 0, words.len() as u64);
     e::reply_send(reply_cap, info, words, &[]);
+}
+
+/// Send a reply carrying extra capability CPtrs (seL4 capability transfer
+/// through the Reply object: the sender lists its own CPtrs, the receiver
+/// gets them installed into its receive slot).
+pub unsafe fn reply_caps(reply_cap: u64, label: u64, words: &[u64], caps: &[u64]) {
+    let info = e::mi_new(label, 0, caps.len() as u64, words.len() as u64);
+    e::reply_send(reply_cap, info, words, caps);
 }
 
 /// Receive a message on `ep`, providing `reply_cap` for the reply phase.
@@ -82,10 +111,22 @@ pub unsafe fn collect() -> Msg {
     m.info = info;
     m.len = n;
     m.badge = e::last_badge();
-    // Extra caps: on receive the kernel placed CPtrs in caps_or_badges[0..n].
-    let nc = (e::mi_extra_caps(info) as usize).min(e::MSG_MAX_EXTRA_CAPS);
-    for i in 0..nc { m.caps[i] = e::ipc_buf_get(e::IPC_W_CAPS + i); }
-    m.ncaps = nc;
+    // seL4 capability transfer semantics (kernel transferCaps/getReceiveSlots):
+    //   * caps_or_badges[i] is written ONLY when extra cap i was unwrapped
+    //     (a badged cap to the invoked endpoint) -> badge, not a CPtr.
+    //   * every other transferred cap is installed into the receiver's single
+    //     receive slot (receiveCNode/receiveIndex/receiveDepth). Because our
+    //     protocol uses at most one installed cap per message, it is always at
+    //     RECV_SLOT. The kernel does not write a CPtr back to the IPC buffer.
+    let n = (e::mi_extra_caps(info) as usize).min(e::MSG_MAX_EXTRA_CAPS);
+    let unwrapped = e::mi_caps_unwrapped(info);
+    for i in 0..n {
+        if (unwrapped >> i) & 1 == 0 {
+            m.caps[0] = RECV_SLOT;
+            m.ncaps = 1;
+            break;
+        }
+    }
     m
 }
 
@@ -94,6 +135,41 @@ pub unsafe fn collect() -> Msg {
 pub unsafe fn set_recv_slot(cnode: u64, index: u64, depth: u64) {
     e::ipc_set_receive_slot(cnode, index, depth);
 }
+
+/// Map a capability received in the receive slot into this server's VSpace
+/// at `va` with `rights` (CAP_READ / CAP_READ_WRITE). Returns the mapped VA.
+/// `session::serve` unmaps and deletes RECV_SLOT after the request.
+pub unsafe fn map_recv_frame(cap: u64, va: u64, rights: u64) -> Option<*mut u8> {
+    if cap == 0 { return None; }
+    // seL4 cap_tag: 1 = frame_cap (the only capability kind Page_Map accepts).
+    if e::debug_cap_identify(cap) != 1 { return None; }
+    if e::frame_map(cap, e::SELF_VSPACE, va, rights, 0).is_err() { return None; }
+    Some(va as *mut u8)
+}
+
+/// Run `f` with the request's transferred Frame cap mapped at `RECV_FRAME_VA`
+/// (read/write when `write`, else read-only). The mapping is removed after `f`
+/// returns; the cap itself is released by `session::serve`. Returns `None`
+/// when no capability was delivered.
+pub unsafe fn with_recv_frame<R>(
+    req: &crate::session::Request, write: bool, f: impl FnOnce(*mut u8) -> R,
+) -> Option<R> {
+    let cap = req.cap(0);
+    if cap == 0 { return None; }
+    let rights = if write { easyrt::CAP_READ_WRITE } else { easyrt::CAP_READ };
+    let va = map_recv_frame(cap, RECV_FRAME_VA, rights)?;
+    let r = f(va);
+    let _ = easyrt::frame_unmap(cap);
+    Some(r)
+}
+
+/// Fixed per-request VA every easy-svc server maps a received Frame cap at
+/// (Page_Map needs the same VA for any re-map; each request unmaps it before
+/// the next receive installs a new cap into RECV_SLOT).
+#[cfg(target_arch = "riscv64")]
+pub const RECV_FRAME_VA: u64 = 0x2D_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+pub const RECV_FRAME_VA: u64 = 0x7000_6000_0000;
 
 /// Try to look up an interface capability granted at `slot`.
 pub unsafe fn has_cap(slot: u64) -> bool {

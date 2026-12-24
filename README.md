@@ -25,11 +25,11 @@ protocols (Wayland, IDL codegen, manifests) stay in `easy-os-userland`.
 | `virtio-gpu` | driver | GPU/2D framebuffer server on `virtio-core::gpu_dev` |
 | `virtio-input` | driver | input device server on `virtio-core::input_dev` |
 | `virtio-rng` | driver | RNG server on `virtio-core::rng_dev` |
-| `netstack` | server | TCP/IP stack over `virtio-net` (smoltcp) |
+| `netstack` | server | TCP/IP gateway over `virtio-net` (smoltcp); currently an ENOSYS stub on `sel4-align` (multi-session TCP/ACL gateway from `main` not yet ported) |
 | `console` | server | serialised console output (`DebugPutChar`) |
 | `timer` | server | monotonic time / sleep service (read-only clock page) |
 | `nameserver` | server | name → endpoint capability registry |
-| `displayd` | server | framebuffer buffer manager (mechanism only): arena of scanout buffers, acquire/release/present with ownership, damage rectangles, flush hook to `virtio-gpu`; no compositing/window policy |
+| `displayd` | server | framebuffer buffer manager (mechanism only): arena of scanout buffers, acquire/release/present with ownership, damage rectangles, flush hook to `virtio-gpu`, `OP_GET_FRAME` hands the arena Frame cap to clients; no compositing/window policy |
 
 ## Dependencies
 

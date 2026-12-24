@@ -35,15 +35,21 @@ impl Server for BalloonSrv {
                 OP_ACTUAL => Ok(virtio_core::balloon_dev::virtio_balloon_actual() as u64),
                 OP_INFLATE | OP_DEFLATE => {
                     let count = req.arg as usize;
-                    let pfns = req.cap(0) as *const u32;
-                    if pfns.is_null() || count == 0 { Err(errno::EINVAL) }
+                    if count == 0 { Err(errno::EINVAL) }
                     else {
-                        let rc = if req.op == OP_INFLATE {
-                            virtio_core::balloon_dev::virtio_balloon_inflate(pfns, count)
-                        } else {
-                            virtio_core::balloon_dev::virtio_balloon_deflate(pfns, count)
-                        };
-                        if rc >= 0 { Ok(rc as u64) } else { Err(errno::EIO) }
+                        let rc = easy_svc::ipc::with_recv_frame(&req, false, |va| {
+                            let pfns = va as *const u32;
+                            if req.op == OP_INFLATE {
+                                virtio_core::balloon_dev::virtio_balloon_inflate(pfns, count)
+                            } else {
+                                virtio_core::balloon_dev::virtio_balloon_deflate(pfns, count)
+                            }
+                        });
+                        match rc {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(errno::EIO),
+                            None => Err(errno::EINVAL),
+                        }
                     }
                 }
                 _ => Err(errno::ENOSYS),
@@ -55,7 +61,7 @@ impl Server for BalloonSrv {
 
 fn main() -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(5);
         if base == 0 { e::console_write(b"[virtio-balloon] no mmio window\n"); e::exit(1); }
         if virtio_core::balloon_dev::virtio_balloon_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-balloon] init failed\n"); e::exit(1);

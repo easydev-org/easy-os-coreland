@@ -81,6 +81,14 @@ struct RequireDecl {
     kind_id: Option<u16>,
     #[serde(default)]
     index: Option<u32>,
+    /// Physical base address of a device untyped (MMIO window). Preferred over
+    /// `index`: seL4 BootInfo device untyped order is not an ABI guarantee.
+    #[serde(default)]
+    base: Option<u64>,
+    /// Virtio device id: select the virtio-mmio device untyped by scanning
+    /// from `base` for this DeviceID.
+    #[serde(default)]
+    device_id: Option<u8>,
     #[serde(default)]
     bits: Option<u8>,
     #[serde(default)]
@@ -100,7 +108,16 @@ fn require_word(d: &RequireDecl) -> Result<u64, String> {
         "own_reply" => Ok(CAP_OWN_REPLY),
         "interface" => d.kind_id.map(|k| CAP_IF_KIND | k as u64)
             .ok_or_else(|| "require 'interface' needs kind_id".to_string()),
-        "device_untyped" => Ok(CAP_DEV_UNTYPED | d.index.unwrap_or(0) as u64),
+        "device_untyped" => {
+            if let Some(id) = d.device_id {
+                let base = d.base.unwrap_or(0xfeb0_0000) & CAP_DEV_VIRTIO_BASE_MASK;
+                Ok(CAP_DEV_VIRTIO | (((id as u64) & CAP_DEV_VIRTIO_ID_MASK) << 48) | base)
+            } else if let Some(base) = d.base {
+                Ok(CAP_DEV_BASE | (base & CAP_DEV_BASE_MASK))
+            } else {
+                Ok(CAP_DEV_UNTYPED | d.index.unwrap_or(0) as u64)
+            }
+        }
         "alloc_frame" => d.bits.map(|b| CAP_ALLOC_FRAME | b as u64)
             .ok_or_else(|| "require 'alloc_frame' needs bits".to_string()),
         "boot_disk" => d.bits.map(|b| CAP_BOOT_DISK | b as u64)

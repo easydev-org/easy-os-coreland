@@ -37,11 +37,13 @@ impl Server for SndSrv {
                 }
                 OP_PLAY => {
                     let len = req.word(1) as usize;
-                    let va = req.cap(0) as *const u8;
-                    if va.is_null() || len == 0 { Err(errno::EINVAL) }
+                    if len == 0 { Err(errno::EINVAL) }
                     else {
-                        let rc = virtio_core::snd_dev::virtio_snd_pcm_write(req.arg, va, len);
-                        if rc >= 0 { Ok(rc as u64) } else { Err(errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, false, |va| virtio_core::snd_dev::virtio_snd_pcm_write(req.arg, va, len)) {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(errno::EIO),
+                            None => Err(errno::EINVAL),
+                        }
                     }
                 }
                 OP_START => {
@@ -65,7 +67,7 @@ impl Server for SndSrv {
 
 fn main() -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(25);
         if base == 0 { e::console_write(b"[virtio-snd] no mmio window\n"); e::exit(1); }
         if virtio_core::snd_dev::virtio_snd_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-snd] init failed\n"); e::exit(1);

@@ -59,21 +59,25 @@ impl Server for SerialSrv {
                 }
                 OP_READ => {
                     let len = req.arg as usize;
-                    let va = req.cap(0) as *mut u8;
-                    if va.is_null() || len == 0 { Err(errno::EINVAL) }
+                    if len == 0 { Err(errno::EINVAL) }
                     else {
                         virtio_core::serial_dev::virtio_serial_poll();
-                        let rc = virtio_core::serial_dev::virtio_serial_read(va, len);
-                        if rc >= 0 { Ok(rc as u64) } else { Err(errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, true, |va| virtio_core::serial_dev::virtio_serial_read(va, len)) {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(errno::EIO),
+                            None => Err(errno::EINVAL),
+                        }
                     }
                 }
                 OP_WRITE => {
                     let len = req.arg as usize;
-                    let va = req.cap(0) as *const u8;
-                    if va.is_null() || len == 0 { Err(errno::EINVAL) }
+                    if len == 0 { Err(errno::EINVAL) }
                     else {
-                        let rc = virtio_core::serial_dev::virtio_serial_write(va, len);
-                        if rc >= 0 { Ok(rc as u64) } else { Err(errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, false, |va| virtio_core::serial_dev::virtio_serial_write(va, len)) {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(errno::EIO),
+                            None => Err(errno::EINVAL),
+                        }
                     }
                 }
                 _ => Err(errno::ENOSYS),
@@ -85,7 +89,7 @@ impl Server for SerialSrv {
 
 fn main() -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(3);
         if base == 0 { e::console_write(b"[virtio-serial] no mmio window\n"); e::exit(1); }
         if virtio_core::serial_dev::virtio_serial_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-serial] init failed\n"); e::exit(1);

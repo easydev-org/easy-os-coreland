@@ -3,7 +3,7 @@ use easy_svc::proto::IF_INPUT;
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
 pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_INPUT, name: b"virtio-input" }];
 pub const REQUIRES: &[CapDecl] = &[
-    CapDecl::DeviceUntyped(0),
+    CapDecl::VirtioDevice { device_id: 18, base: 0xfeb0_0000 },
     CapDecl::AllocFrame(21), // 2 MiB DMA arena
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

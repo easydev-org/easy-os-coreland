@@ -26,7 +26,7 @@
 
 use easyrt as e;
 use easy_svc::{caps, loader, manifest, startup};
-use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND};
+use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK};
 
 /// VA where the boot payload (manifest/archive) Frame caps are mapped.
 const PAYLOAD_VA: u64 = loader::PAYLOAD_VA;
@@ -57,6 +57,100 @@ fn device_untyped_slot(n: u64) -> Option<u64> {
         }
         None
     }
+}
+
+/// Slot of the seL4 device untyped from BootInfo whose physical range covers
+/// `paddr` (BootInfo descriptor: paddr, sizeBits, isDevice). Selecting by
+/// physical base is the seL4 mechanism (`create_untypeds_for_region`); the
+/// slot order of device untypeds is not part of the ABI.
+fn device_untyped_slot_at(paddr: u64) -> Option<u64> {
+    unsafe {
+        let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
+        let cnt = end.saturating_sub(start).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64);
+        for i in 0..cnt {
+            let (base, bits, dev) = e::bootinfo_untyped_desc(i as usize);
+            if !dev || bits >= 64 { continue; }
+            let size = 1u64.checked_shl(bits as u32).unwrap_or(0);
+            if paddr >= base && paddr < base.saturating_add(size) {
+                return Some(start + i);
+            }
+        }
+        None
+    }
+}
+
+/// A scanned virtio-mmio device: the virtio DeviceID and the 4 KiB Frame cap
+/// retyped from the seL4 device untyped that covers its MMIO window. init
+/// keeps these Frames in its own CNode and copies one to each driver that
+/// declares `VirtioDevice { device_id, .. }`.
+#[derive(Clone, Copy)]
+struct VirtioDev { did: u8, frame: u64, window_off: u64 }
+static mut VIRTIO_DEVS: [VirtioDev; 32] = [VirtioDev { did: 0, frame: 0, window_off: 0 }; 32];
+static mut VIRTIO_N: usize = 0;
+
+/// Scan the seL4 device untypeds for virtio-mmio windows: retype one 4 KiB
+/// Frame per device untyped page, Page_Map it temporarily with device
+/// attributes in init's VSpace, and read the virtio magic/version/deviceid
+/// registers at every 0x200-aligned window offset in the page. This selects
+/// devices by the virtio DeviceID (a hardware fact), not by BootInfo slot
+/// order (which is not part of the seL4 ABI).
+const VIRTIO_SCAN_VA: u64 = 0x7600_1000_0000;
+
+unsafe fn scan_virtio_devices() {
+    let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
+    let cnt = end.saturating_sub(start).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64);
+    for i in 0..cnt {
+        if VIRTIO_N >= 32 { break; }
+        let (_, bits, dev) = e::bootinfo_untyped_desc(i as usize);
+        if !dev || bits < 12 || bits > 16 { continue; }
+        let slot = start + i;
+        let pages = (1u64 << bits) / 0x1000;
+        for _pg in 0..pages.min(16) {
+            if VIRTIO_N >= 32 { break; }
+            // Retype the next 4 KiB Frame from this device untyped. The untyped
+            // cap's free_index advances in init's CNode slot; the Frame covers
+            // the next MMIO page of the window.
+            let frame = match caps::create_frame_from(slot) {
+                Ok(f) => f,
+                Err(_) => break,
+            };
+            if e::frame_map(frame, e::SELF_VSPACE, VIRTIO_SCAN_VA, e::CAP_READ_WRITE, 0).is_err() {
+                let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+                continue;
+            }
+            let p = VIRTIO_SCAN_VA as *const u32;
+            let mut off = 0u64;
+            while off < 0x1000 {
+                let w = p.add((off / 4) as usize);
+                let magic = core::ptr::read_volatile(w);
+                let version = core::ptr::read_volatile(w.add(1));
+                let did = core::ptr::read_volatile(w.add(2));
+                if magic == 0x7472_6976 && version >= 2 && did != 0 {
+                    let copy = caps::alloc_slot();
+                    if e::cnode_copy(copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, frame,
+                                     e::ROOT_DEPTH as u64, e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
+                        && VIRTIO_N < 32
+                    {
+                        VIRTIO_DEVS[VIRTIO_N] = VirtioDev { did: did as u8, frame: copy, window_off: off };
+                        VIRTIO_N += 1;
+                    } else if VIRTIO_N >= 32 {
+                        let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
+                    }
+                }
+                off += 0x200;
+            }
+            let _ = e::frame_unmap(frame);
+            let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+        }
+    }
+}
+
+/// Frame cap for the virtio-mmio device with this virtio DeviceID.
+unsafe fn virtio_device_frame(did: u8) -> Option<u64> {
+    for i in 0..VIRTIO_N {
+        if VIRTIO_DEVS[i].did == did { return Some(VIRTIO_DEVS[i].frame); }
+    }
+    None
 }
 
 /// Allocate a Frame of `size_bits` from the RAM untyped into a free init CNode
@@ -403,7 +497,7 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         // in init's CNode and publish it, so services started later (or the
         // same service's own endpoint) can reference it by interface kind.
         let mut own_ep: u64 = 0;
-        for k in 0..16u32 {
+        for k in 0..32u32 {
             if provides & (1 << k) == 0 { continue; }
             if let Ok(ep) = caps::create_endpoint() {
                 if *init_ep_n < 32 {
@@ -425,7 +519,15 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
                 for j in 0..nifaces { if ifaces[j].kind == kind { found = ifaces[j].ep_slot; } }
                 if found == 0 { continue; }
                 found
-            } else if cap & startup::CAP_DEV_UNTYPED != 0 {
+            } else if cap & CAP_DEV_VIRTIO != 0 {
+                let did = ((cap >> 48) & CAP_DEV_VIRTIO_ID_MASK) as u8;
+                match virtio_device_frame(did) { Some(s) => s, None => {
+                    e::console_write(b"[init] no virtio device "); put_num(did as u64); e::console_write(b" for "); e::console_write(svc.name); e::console_write(b"\n");
+                    continue;
+                } }
+            } else if cap & CAP_DEV_BASE != 0 {
+                match device_untyped_slot_at(cap & CAP_DEV_BASE_MASK) { Some(s) => s, None => continue }
+            } else if cap & CAP_DEV_UNTYPED != 0 {
                 match device_untyped_slot(cap & 0xffff_ffff) { Some(s) => s, None => continue }
             } else if cap & startup::CAP_ALLOC_FRAME != 0 {
                 let bits = cap & 0xff;
@@ -571,6 +673,7 @@ fn main() -> ! {
         // Frame for the `store` service, which owns the three-region disk
         // (boot A/B generations, content-addressed store, data).
         let disk_manifest = manifest::payload_flags(&core::slice::from_raw_parts(va as *const u8, 32));
+        scan_virtio_devices();
         let mut store_spawned = false;
         for i in 0..n {
             let (svc, provides) = service(va as usize, i, v2);

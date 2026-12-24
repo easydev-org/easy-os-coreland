@@ -76,6 +76,16 @@ pub mod proto {
     pub const IF_ZONE_ADMIN: u16 = 13;
     /// Persistent content-addressed store + boot generation manager.
     pub const IF_STORE: u16 = 15;
+    /// Audio output stream server (virtio-snd).
+    pub const IF_AUDIO: u16 = 16;
+    /// Memory balloon control server (virtio-balloon).
+    pub const IF_BALLOON: u16 = 17;
+    /// Raw Ethernet frame device server (virtio-net).
+    pub const IF_NET_DEV: u16 = 18;
+    /// Host/guest socket device server (virtio-vsock).
+    pub const IF_VSOCK: u16 = 19;
+    /// Character serial port server (virtio-serial).
+    pub const IF_SERIAL: u16 = 20;
 }
 
 /// Service manifest (archive of ELF images + launch descriptors) consumed by
@@ -92,7 +102,7 @@ pub mod manifest {
     pub const MAGIC_V1: u64 = u64::from_le_bytes(*b"EASYSVM1");
     pub const FLAG_PERSIST: u32 = 1 << 0;
     // Re-export the declarative service-declaration cap flags (single source).
-    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_ALLOC_FRAME, CAP_BOOT_DISK};
+    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_BOOT_DISK};
     pub const HEADER_WORDS: usize = 2;
     /// Version-2 record: 104 bytes. Layout (little-endian):
     ///   u32 name_off, u32 name_len, u32 flags, u32 argc,

@@ -44,20 +44,37 @@ struct DisplaySrv {
     d: displayd::Display,
     /// Scratch frame for OP_DAMAGE_TAKE (the caller data buffer).
     data: [u8; 128],
+    /// Startup framebuffer arena Frame cap (granted by init/manifest). It is
+    /// transferred by capability (seL4 reply extra cap) to OP_GET_FRAME
+    /// callers, which Page_Map the same physical frame into their VSpace.
+    arena_cap: u64,
 }
 
 impl Server for DisplaySrv {
     fn handle(&mut self, req: Request) -> session::Action {
         let owner = req.badge;
         let len = req.word(2) as usize;
-        let va = req.cap(0) as *mut u8;
-        let out = if va.is_null() || len == 0 || len > self.data.len() {
-            self.data.as_mut_ptr()
+        let cap = req.cap(0);
+        let r = if cap != 0 && len > 0 && len <= self.data.len() && req.op == displayd::OP_DAMAGE_TAKE {
+            // The data buffer arrived as a Frame capability: map it in our
+            // VSpace and hand our VA to the dispatcher.
+            unsafe {
+                match easy_svc::ipc::with_recv_frame(&req, true, |va| {
+                    displayd::dispatch(&mut self.d, req.op, req.arg, req.word(0), owner, va, len)
+                }) {
+                    Some(x) => x,
+                    None => Err(easy_svc::errno::EINVAL),
+                }
+            }
         } else {
-            va
+            displayd::dispatch(&mut self.d, req.op, req.arg, req.word(0), owner,
+                               self.data.as_mut_ptr(), self.data.len())
         };
-        let out_len = if va.is_null() || len == 0 || len > self.data.len() { self.data.len() } else { len };
-        let r = displayd::dispatch(&mut self.d, req.op, req.arg, req.word(0), owner, out, out_len);
+        if req.op == displayd::OP_GET_FRAME && !r.is_err() {
+            let mut caps = [0u64; e::MSG_MAX_EXTRA_CAPS];
+            caps[0] = self.arena_cap;
+            return session::Action::ReplyCaps(session::reply_result(r), caps, 1);
+        }
         session::Action::Reply(session::reply_result(r))
     }
 }
@@ -102,7 +119,7 @@ fn main() -> ! {
         let mut d = displayd::Display::new(if w == 0 { 64 } else { w }, if h == 0 { 48 } else { h }, if bpp == 0 { 32 } else { bpp });
         GPU_EP = gpu_ep;
         if gpu_ep != 0 { d.flush_hook = Some(gpu_flush); }
-        session::serve(ep, rep, DisplaySrv { d, data: [0; 128] })
+        session::serve(ep, rep, DisplaySrv { d, data: [0; 128], arena_cap })
     }
 }
 

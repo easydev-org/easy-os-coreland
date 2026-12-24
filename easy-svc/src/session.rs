@@ -37,7 +37,9 @@ pub struct Request {
     pub arg: u32,
     pub words: [u64; ipc::MSG_WORDS],
     pub nwords: usize,
-    /// Extra capability slots delivered with the request (up to 3).
+    /// Installed capability CPtrs delivered with the request. seL4 installs
+    /// transferred caps into the single receive slot, so `cap(0)` is
+    /// [`ipc::RECV_SLOT`] when the message carried a non-unwrapped cap.
     pub caps: [u64; e::MSG_MAX_EXTRA_CAPS],
     pub ncaps: usize,
     /// Badge of the sending capability (for per-client demux).
@@ -51,6 +53,10 @@ impl Request {
 /// What the server wants after handling a request.
 pub enum Action {
     Reply(Reply),
+    /// Reply and transfer capability CPtrs (from this server's own CSpace)
+    /// back to the caller through the Reply object. The receiver's kernel
+    /// receive slot (ipc::RECV_SLOT) will hold at most the first one.
+    ReplyCaps(Reply, [u64; e::MSG_MAX_EXTRA_CAPS], usize),
     Stop,
 }
 
@@ -64,16 +70,39 @@ pub trait Server {
 /// Returns only if `Action::Stop` is returned (or the endpoint is closed).
 pub fn serve<S: Server>(ep: u64, reply_cap: u64, mut srv: S) -> ! {
     unsafe {
-        // Capabilities sent by a client are installed into slot 128.
-        ipc::set_recv_slot(e::SELF_CNODE, 128, e::ROOT_DEPTH as u64);
+        // Capabilities sent by a client are installed into RECV_SLOT.
+        ipc::set_recv_slot(e::SELF_CNODE, ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
     }
     loop {
         let m = unsafe { ipc::recv(ep, reply_cap) };
         let req = decode(&m);
-        match srv.handle(req) {
+        let action = srv.handle(req);
+        // The kernel installs one transferred capability into RECV_SLOT. It
+        // must be empty before the next receive can install another one, so
+        // release any capability the handler left behind (unmap + delete).
+        if m.ncaps > 0 {
+            unsafe { release_recv_slot(); }
+        }
+        match action {
             Action::Reply(r) => unsafe { ipc::reply(reply_cap, 0, &[r.word()]) },
+            Action::ReplyCaps(r, caps, n) => unsafe {
+                ipc::reply_caps(reply_cap, 0, &[r.word()], &caps[..n.min(e::MSG_MAX_EXTRA_CAPS)])
+            },
             Action::Stop => e::exit(0),
         }
+    }
+}
+
+/// Unmap and delete whatever capability the kernel installed into RECV_SLOT
+/// (a transferred Frame that the handler mapped at `ipc::RECV_FRAME_VA`).
+pub unsafe fn release_recv_slot() {
+    if crate::caps::slot_occupied(ipc::RECV_SLOT) {
+        // Only Frame caps can be mapped; never invoke Page_Unmap on another
+        // cap kind (an Endpoint cap would interpret the invocation as Send).
+        if e::debug_cap_identify(ipc::RECV_SLOT) == 1 {
+            let _ = e::frame_unmap(ipc::RECV_SLOT);
+        }
+        let _ = e::cnode_delete(ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
     }
 }
 

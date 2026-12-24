@@ -31,23 +31,27 @@ impl Server for ScsiSrv {
                 OP_READ => {
                     let lba = req.arg;
                     let len = req.word(1) as usize;
-                    let va = req.cap(0) as *mut u8;
-                    if va.is_null() || len == 0 { Err(errno::EINVAL) }
+                    if len == 0 { Err(errno::EINVAL) }
                     else {
                         let blocks = ((len + 511) / 512) as u16;
-                        let rc = virtio_core::scsi_dev::virtio_scsi_read10(lba, blocks, va, len);
-                        if rc >= 0 { Ok(rc as u64) } else { Err(errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, true, |va| virtio_core::scsi_dev::virtio_scsi_read10(lba, blocks, va, len)) {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(errno::EIO),
+                            None => Err(errno::EINVAL),
+                        }
                     }
                 }
                 OP_WRITE => {
                     let lba = req.arg;
                     let len = req.word(1) as usize;
-                    let va = req.cap(0) as *const u8;
-                    if va.is_null() || len == 0 { Err(errno::EINVAL) }
+                    if len == 0 { Err(errno::EINVAL) }
                     else {
                         let blocks = ((len + 511) / 512) as u16;
-                        let rc = virtio_core::scsi_dev::virtio_scsi_write10(lba, blocks, va, len);
-                        if rc >= 0 { Ok(rc as u64) } else { Err(errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, false, |va| virtio_core::scsi_dev::virtio_scsi_write10(lba, blocks, va, len)) {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(errno::EIO),
+                            None => Err(errno::EINVAL),
+                        }
                     }
                 }
                 OP_FLUSH => {
@@ -69,7 +73,7 @@ impl Server for ScsiSrv {
 
 fn main() -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(8);
         if base == 0 { e::console_write(b"[virtio-scsi] no mmio window\n"); e::exit(1); }
         if virtio_core::scsi_dev::virtio_scsi_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-scsi] init failed\n"); e::exit(1);

@@ -18,17 +18,30 @@ seL4 ABI. The plan for every other repository:
 4. **Filesystem** — clients talk to `vfsd` (shared FsSession protocol); lower
    layers are `fs-image`/`fs-minix`/`fs-sqfs`. Local `imagefs_rs` and
    `linuxserver` VFS lower should become `vfsd` clients.
-5. **Spawning/startup** — `init` is the single root task and service manager.
+5. **Capability transfer (seL4 extra caps)** — a client sends a capability by
+   putting its own CPtr in the IPC buffer `caps[i]` and setting `extraCaps`.
+   The kernel installs it into the receiver's single receive slot
+   (`receiveCNode`/`receiveIndex`/`receiveDepth`); the server convention is
+   `easy_svc::ipc::RECV_SLOT` (128), and `session::serve` releases it after
+   each request. The server maps received Frame caps with `Page_Map` into its
+   own VSpace (`easy_svc::ipc::with_recv_frame`) and sends its own Frame caps
+   with `Action::ReplyCaps`. Do **not** write a CPtr into `caps_or_badges`:
+   seL4 only writes unwrapped endpoint badges there, and the kernel must not
+   be changed to accommodate a server protocol.
+6. **Spawning/startup** — `init` is the single root task and service manager.
    Every other server (including andrulator, unixulator, compositors, cube
    components) is an **ordinary user-space task** started by `init` from the
    manifest with the shared startup page; none of them is loaded by the kernel
    as a root task. The kernel only loads `init` (from the boot archive/payload)
    and hands it the manifest/payload Frames.
-6. **Kernel device access** — MMIO windows are seL4 device untypeds in BootInfo
-   (`isDevice=1`): a driver retypes a Frame from its device untyped and calls
-   `Page_Map` (device attributes). virtio servers should therefore receive the
-   device untyped cap (or a pre-mapped Frame) from init, not a raw VA.
-7. **Display** — `virtio-gpu` owns the device/scanout; `displayd` (core server)
+7. **Kernel device access** — MMIO windows are seL4 device untypeds in BootInfo
+   (`isDevice=1`): a driver receives a Frame cap retyped from the matching
+   device untyped and calls `Page_Map` (device attributes). Device untyped
+   selection must use the hardware fact (`device_untyped { device_id = .. }`
+   for virtio-mmio: init scans for the virtio DeviceID; or `base = ..` for a
+   physical-MMIO window). Do not rely on BootInfo slot order / a `device_index`:
+   seL4 `create_untypeds_for_region` does not order device untypeds by slot.
+8. **Display** — `virtio-gpu` owns the device/scanout; `displayd` (core server)
    owns the shared framebuffer arena, buffer acquire/release/present ownership
    and damage tracking. Linux `/dev/fb0`, Android `SurfaceFlinger`-like
    compositors and Wayland/X11 compositors stay in userland and talk to

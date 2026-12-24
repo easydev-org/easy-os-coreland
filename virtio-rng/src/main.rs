@@ -19,11 +19,13 @@ impl Server for RngSrv {
     fn handle(&mut self, req: Request) -> session::Action {
         let r: Result<u64, u32> = unsafe {
             let len = req.arg as usize;
-            let va = req.cap(0) as *mut u8;
-            if va.is_null() || len == 0 { Err(easy_svc::errno::EINVAL) }
+            if len == 0 { Err(easy_svc::errno::EINVAL) }
             else {
-                let rc = virtio_core::rng_dev::virtio_rng_read(va, len);
-                if rc >= 0 { Ok(rc as u64) } else { Err(easy_svc::errno::EIO) }
+                match easy_svc::ipc::with_recv_frame(&req, true, |va| virtio_core::rng_dev::virtio_rng_read(va, len)) {
+                    Some(rc) if rc >= 0 => Ok(rc as u64),
+                    Some(_) => Err(easy_svc::errno::EIO),
+                    None => Err(easy_svc::errno::EINVAL),
+                }
             }
         };
         session::Action::Reply(session::reply_result(r))
@@ -33,7 +35,7 @@ impl Server for RngSrv {
 #[no_mangle]
 pub extern "C" fn _start(_bi: u64) -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(4);
         if base == 0 { e::console_write(b"[virtio-rng] no mmio window\n"); e::exit(1); }
         if virtio_core::rng_dev::virtio_rng_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-rng] init failed\n"); e::exit(1);

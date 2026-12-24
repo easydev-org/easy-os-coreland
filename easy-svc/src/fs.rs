@@ -5,18 +5,22 @@
 //! `init`, and `cube_rs`. One protocol, one set of opcodes; implementations
 //! only differ in their backing store.
 //!
-//! Requests are `Call(open_ep)` with a session-request message:
-//!   MessageInfo.label = opcode, MR0 = arg, MR1.. = request words;
-//!   bulk data travels in a shared frame capability attached as extra cap 0
-//!   (the "dataspace"), whose first `SESS_HDR` bytes are the path/filename.
+//! Requests are `Call(ep)` with a session-request message:
+//!   MessageInfo.label = opcode, MR0 = arg, MR2 = data frame length;
+//!   bulk data travels as an seL4 extra capability: the sender puts the CPtr
+//!   of its Frame cap in its IPC buffer `caps[0]` with `extraCaps=1`, and the
+//!   kernel installs the cap into the server's single receive slot
+//!   (`easy_svc::ipc::RECV_SLOT`). The server maps the Frame with `Page_Map`
+//!   into its own VSpace and reads/writes its own mapping; the first
+//!   `SESS_HDR` bytes are the path/filename. On reply the server unmaps the
+//!   Frame and `session::serve` releases the receive slot.
 //!
 //! Reply: one word (Reply envelope):
 //!   ok:  bit63=0, low 63 bits = value (size / count / handle / stat)
 //!   err: bit63=1, low 32 bits = errno
 //!
-//! OP_OPEN_SESSION (0xF000) opens a per-client session: the request carries a
-//! Reply-object/extra endpoint capability slot in `caps_or_badges` and on
-//! success the server mints a session endpoint capability back.
+//! Capability transfer follows seL4: `caps_or_badges[i]` only carries a badge
+//! for an unwrapped endpoint cap, never a CPtr for an installed cap.
 
 use crate::proto;
 

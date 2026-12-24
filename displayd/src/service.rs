@@ -3,7 +3,6 @@ use easy_svc::proto::{IF_DISPLAY_MGR, IF_DISPLAY};
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
 pub const PROVIDES: &[InterfaceDecl] = &[
     InterfaceDecl { kind: IF_DISPLAY_MGR, name: b"displayd" },
-    InterfaceDecl { kind: IF_DISPLAY, name: b"fb" },
 ];
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnEndpoint,

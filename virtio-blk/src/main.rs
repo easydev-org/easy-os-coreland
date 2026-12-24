@@ -33,15 +33,21 @@ impl Server for BlkSrv {
                 OP_READ | OP_WRITE => {
                     let sector = req.word(0);
                     let len = req.word(1) as usize;
-                    let va = req.cap(0);
-                    if va == 0 || len == 0 { Err(easy_svc::errno::EINVAL) }
+                    if len == 0 { Err(easy_svc::errno::EINVAL) }
                     else {
-                        let rc = if req.op == OP_READ {
-                            virtio_core::blk_dev::virtio_blk_read(sector, va as *mut u8, len)
-                        } else {
-                            virtio_core::blk_dev::virtio_blk_write(sector, va as *const u8, len)
-                        };
-                        if rc == 0 { Ok(len as u64) } else { Err(easy_svc::errno::EIO) }
+                        let write = req.op == OP_WRITE;
+                        let rc = easy_svc::ipc::with_recv_frame(&req, !write, |va| {
+                            if req.op == OP_READ {
+                                virtio_core::blk_dev::virtio_blk_read(sector, va, len)
+                            } else {
+                                virtio_core::blk_dev::virtio_blk_write(sector, va, len)
+                            }
+                        });
+                        match rc {
+                            Some(0) => Ok(len as u64),
+                            Some(_) => Err(easy_svc::errno::EIO),
+                            None => Err(easy_svc::errno::EINVAL),
+                        }
                     }
                 }
                 OP_FLUSH => {
@@ -62,7 +68,7 @@ impl Server for BlkSrv {
 #[no_mangle]
 pub extern "C" fn _start(_bootinfo: u64) -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(2);
         if base == 0 { e::console_write(b"[virtio-blk] no mmio window\n"); e::exit(1); }
         if virtio_core::blk_dev::virtio_blk_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-blk] init failed\n"); e::exit(1);

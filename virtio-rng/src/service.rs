@@ -3,7 +3,7 @@ use easy_svc::proto::IF_RNG;
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
 pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_RNG, name: b"virtio-rng" }];
 pub const REQUIRES: &[CapDecl] = &[
-    CapDecl::DeviceUntyped(0),
+    CapDecl::VirtioDevice { device_id: 4, base: 0xfeb0_0000 },
     CapDecl::AllocFrame(21), // 2 MiB DMA arena
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

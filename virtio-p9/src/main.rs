@@ -31,12 +31,14 @@ impl Server for P9Srv {
         let r: Result<u64, u32> = unsafe {
             match req.op {
                 OP_P9_TAG => {
-                    let out = req.cap(0) as *mut u8;
                     let cap = req.word(1) as usize;
-                    if out.is_null() || cap == 0 { Err(errno::EINVAL) }
+                    if cap == 0 { Err(errno::EINVAL) }
                     else {
-                        let n = virtio_core::p9_dev::virtio_p9_tag(out, cap);
-                        if n >= 0 { Ok(n as u64) } else { Err(errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, true, |out| virtio_core::p9_dev::virtio_p9_tag(out, cap)) {
+                            Some(n) if n >= 0 => Ok(n as u64),
+                            Some(_) => Err(errno::EIO),
+                            None => Err(errno::EINVAL),
+                        }
                     }
                 }
                 OP_P9_VERSION => {
@@ -60,7 +62,7 @@ impl Server for P9Srv {
 
 fn main() -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(9);
         if base == 0 { e::console_write(b"[virtio-p9] no mmio window\n"); e::exit(1); }
         if virtio_core::p9_dev::virtio_p9_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-p9] init failed\n"); e::exit(1);

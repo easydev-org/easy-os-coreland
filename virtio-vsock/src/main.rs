@@ -53,20 +53,24 @@ impl Server for VsockSrv {
                 }
                 OP_SEND => {
                     let len = req.arg as usize;
-                    let va = req.cap(0) as *const u8;
-                    if va.is_null() || len == 0 { Err(errno::EINVAL) }
+                    if len == 0 { Err(errno::EINVAL) }
                     else {
-                        let rc = virtio_core::vsock_dev::virtio_vsock_send(va, len);
-                        if rc >= 0 { Ok(rc as u64) } else { Err(errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, false, |va| virtio_core::vsock_dev::virtio_vsock_send(va, len)) {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(errno::EIO),
+                            None => Err(errno::EINVAL),
+                        }
                     }
                 }
                 OP_RECV => {
                     let cap = req.arg as usize;
-                    let va = req.cap(0) as *mut u8;
-                    if va.is_null() || cap == 0 { Err(errno::EINVAL) }
+                    if cap == 0 { Err(errno::EINVAL) }
                     else {
-                        let rc = virtio_core::vsock_dev::virtio_vsock_recv(va, cap);
-                        if rc >= 0 { Ok(rc as u64) } else { Err(errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, true, |va| virtio_core::vsock_dev::virtio_vsock_recv(va, cap)) {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(errno::EIO),
+                            None => Err(errno::EINVAL),
+                        }
                     }
                 }
                 OP_WAIT => {
@@ -86,7 +90,7 @@ impl Server for VsockSrv {
 
 fn main() -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(19);
         if base == 0 { e::console_write(b"[virtio-vsock] no mmio window\n"); e::exit(1); }
         if virtio_core::vsock_dev::virtio_vsock_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-vsock] init failed\n"); e::exit(1);

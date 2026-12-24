@@ -7,10 +7,10 @@ lib.mkService {
   provides = [ { kind = 8, name = "virtio-gpu" } ],
   options = {
     dma_bits | default = 21,   # 2 MiB DMA arena
-    device_index | default = 0, # n-th seL4 device untyped (virtio-mmio window)
+    device_id | default = 16, # virtio DeviceID; init selects the device untyped by scanning for it
   },
   requires_of = fun opts => [
-    { kind = "device_untyped", index = opts.device_index },
+    { kind = "device_untyped", device_id = opts.device_id },
     { kind = "alloc_frame", bits = opts.dma_bits },
     { kind = "own_ep" },
     { kind = "own_reply" },

@@ -36,6 +36,10 @@ pub const OP_DAMAGE: u32 = 6;
 pub const OP_DAMAGE_TAKE: u32 = 7;
 pub const OP_STRIDE: u32 = 8;
 pub const OP_ARENA: u32 = 9;
+/// Hand the caller the framebuffer arena Frame capability (the client maps the
+/// same physical pages via Page_Map and writes pixels zero-copy at the buffer
+/// offsets reported by `buffer_offset`).
+pub const OP_GET_FRAME: u32 = 10;
 
 pub const MAX_BUFFERS: usize = 3;
 pub const MAX_DAMAGE: usize = 16;
@@ -247,6 +251,7 @@ pub fn dispatch(d: &mut Display, op: u32, arg: u32, word0: u64, owner: u64,
         OP_PRESENTED => d.presented().map(|id| id as u64).ok_or(errno::ENOENT),
         OP_STRIDE => Ok(d.stride() as u64),
         OP_ARENA => Ok(d.arena_bytes() as u64),
+        OP_GET_FRAME => Ok(1),
         OP_DAMAGE => {
             // arg = buffer id; word0 = rect packed x|y<<16|w<<32|h<<48 (u16 each)
             let r = Rect {

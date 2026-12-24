@@ -1,9 +1,9 @@
 // Declarative manifest for this server (see easy_svc::service).
-use easy_svc::proto::IF_DISPLAY;
+use easy_svc::proto::IF_AUDIO;
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
-pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_DISPLAY, name: b"virtio-snd" }];
+pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_AUDIO, name: b"virtio-snd" }];
 pub const REQUIRES: &[CapDecl] = &[
-    CapDecl::DeviceUntyped(0),
+    CapDecl::VirtioDevice { device_id: 25, base: 0xfeb0_0000 },
     CapDecl::AllocFrame(21),
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

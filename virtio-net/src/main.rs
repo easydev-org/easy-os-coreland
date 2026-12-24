@@ -36,20 +36,24 @@ impl Server for NetSrv {
                 }
                 OP_TX => {
                     let len = req.arg as usize;
-                    let va = req.cap(0) as *const u8;
-                    if va.is_null() || len == 0 { Err(easy_svc::errno::EINVAL) }
+                    if len == 0 { Err(easy_svc::errno::EINVAL) }
                     else {
-                        let rc = virtio_core::net_dev::virtio_net_tx(va, len);
-                        if rc >= 0 { Ok(rc as u64) } else { Err(easy_svc::errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, false, |va| virtio_core::net_dev::virtio_net_tx(va, len)) {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(easy_svc::errno::EIO),
+                            None => Err(easy_svc::errno::EINVAL),
+                        }
                     }
                 }
                 OP_RX => {
                     let len = req.arg as usize;
-                    let va = req.cap(0) as *mut u8;
-                    if va.is_null() || len == 0 { Err(easy_svc::errno::EINVAL) }
+                    if len == 0 { Err(easy_svc::errno::EINVAL) }
                     else {
-                        let rc = virtio_core::net_dev::virtio_net_rx(va, len);
-                        if rc >= 0 { Ok(rc as u64) } else { Err(easy_svc::errno::EIO) }
+                        match easy_svc::ipc::with_recv_frame(&req, true, |va| virtio_core::net_dev::virtio_net_rx(va, len)) {
+                            Some(rc) if rc >= 0 => Ok(rc as u64),
+                            Some(_) => Err(easy_svc::errno::EIO),
+                            None => Err(easy_svc::errno::EINVAL),
+                        }
                     }
                 }
                 _ => Err(easy_svc::errno::ENOSYS),
@@ -62,7 +66,7 @@ impl Server for NetSrv {
 #[no_mangle]
 pub extern "C" fn _start(_bi: u64) -> ! {
     unsafe {
-        let base = easy_virtio::init();
+        let base = easy_virtio::init(1);
         if base == 0 { e::console_write(b"[virtio-net] no mmio window\n"); e::exit(1); }
         if virtio_core::net_dev::virtio_net_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-net] init failed\n"); e::exit(1);

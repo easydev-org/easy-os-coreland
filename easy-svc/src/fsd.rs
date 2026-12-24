@@ -56,6 +56,23 @@ impl FsSession {
         Ok(())
     }
 
+    /// Handle one FsSession request whose data Frame was delivered as a
+    /// capability (seL4 extra cap): the kernel installed it into `req.cap(0)`
+    /// (the server receive slot). Map it at `crate::ipc::RECV_FRAME_VA`, run
+    /// the request, then unmap. `frame_len` is the declared buffer length.
+    pub unsafe fn handle_frame<L: Lower>(
+        &mut self, b: &mut L, req: &Request, frame_len: usize,
+    ) -> Reply {
+        let cap = req.cap(0);
+        let va = match crate::ipc::map_recv_frame(cap, crate::ipc::RECV_FRAME_VA, crate::ipc::CAP_RW()) {
+            Some(p) => p,
+            None => return Reply::err(errno::EINVAL),
+        };
+        let r = self.handle(b, req, va, frame_len);
+        let _ = easyrt::frame_unmap(cap);
+        r
+    }
+
     /// Handle one FsSession request against backend `b`. `frame_va` points to
     /// a mapped buffer of `frame_len` bytes holding the path at offset 0 and
     /// the caller data area at `SESS_HDR` (zero when no frame was attached).

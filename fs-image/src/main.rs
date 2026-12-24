@@ -24,9 +24,10 @@ struct ImageSrv {
 
 impl Server for ImageSrv {
     fn handle(&mut self, req: Request) -> session::Action {
-        let va = req.cap(0);
+        // Bulk data travels as a Frame capability (seL4 extra cap); the kernel
+        // installs it into the server receive slot (req.cap(0)).
         let len = req.word(2) as usize;
-        let rep = unsafe { self.sess.handle(&mut self.fs, &req, va as *mut u8, len) };
+        let rep = unsafe { self.sess.handle_frame(&mut self.fs, &req, len) };
         session::Action::Reply(rep)
     }
 }
