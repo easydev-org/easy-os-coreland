@@ -1,10 +1,10 @@
 //! bigsvc — regression probe for a service ELF image larger than 2 MiB.
 //!
-//! The ELF carries a 3 MiB read-only data object, so its image spans more than
-//! one 2 MiB image frame and cannot be loaded from a boot payload (which is
-//! gone). init must read it from the virtio-blk disk content store and map
-//! enough image frames; if the old 2 MiB single-frame limit returns, this
-//! service either fails to spawn or faults on its first read.
+//! The ELF carries a 20 MiB read-only data object, so its image spans 10
+//! 2 MiB image frames and is larger than init's old fixed staging window. init
+//! loads the segments straight into the child's image frames from the disk
+//! content store (no whole-image staging copy, no 2/16 MiB cap); if either
+//! limit returns, this service either fails to spawn or faults on its read.
 #![no_std]
 #![no_main]
 #![allow(unsafe_code)]
@@ -14,7 +14,7 @@ mod service;
 use easyrt as e;
 
 #[used]
-static BIG_DATA: [u8; 3 << 20] = [0x5A; 3 << 20];
+static BIG_DATA: [u8; 20 << 20] = [0x5A; 20 << 20];
 
 fn main() -> ! {
     unsafe {

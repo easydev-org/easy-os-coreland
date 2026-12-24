@@ -42,7 +42,7 @@ EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" --check "$OUT/elfs" \
   2>&1 | sed 's/^/[qemu] /'
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" \
-  --disk "$OUT/disk.img" --disk-blocks 8192 "$OUT/elfs" \
+  --disk "$OUT/disk.img" --disk-blocks 65536 "$OUT/elfs" \
   2>&1 | sed 's/^/[qemu] /'
 
 # Run script executed either locally or in a KVM pod (paths relative to OUT).

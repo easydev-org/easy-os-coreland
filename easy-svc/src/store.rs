@@ -566,6 +566,11 @@ impl ContentStore {
         Ok(())
     }
 
+    /// Locate a content-store entry: `(start_block_abs, len_bytes)`.
+    pub fn entry(&self, dev: &mut dyn BlockDev, hash: u64) -> Option<(u32, u32)> {
+        self.find(dev, hash).map(|(_, e)| (self.start + e.start, e.len))
+    }
+
     /// Read up to `out.len()` bytes of `hash` starting at `off`.
     pub fn read(&self, dev: &mut dyn BlockDev, hash: u64, off: usize, out: &mut [u8]) -> Result<usize, u32> {
         let (_, e) = self.find(dev, hash).ok_or(E_NOENT)?;

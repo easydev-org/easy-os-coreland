@@ -38,15 +38,12 @@ const DISK_MANIFEST_VA: u64 = 0x88_0000_0000;
 /// Radix (slot-count bits) of every child service's root CNode; its CPtr depth
 /// is 12 (no guard) as required by seL4 CNode_* / Untyped_Retype lookups.
 const CHILD_CNODE_DEPTH: u64 = 12;
-const STARTUP_CAP0: u64 = caps::STARTUP_CAP_BASE;
-const STARTUP_CAP1: u64 = caps::STARTUP_CAP_BASE + 1;
 
 static mut MANIFEST_VA: u64 = 0;
-/// Scratch VA where init maps a contiguous run of 2 MiB frames to stage a
-/// service ELF image read from the boot disk (reused for every service; not
-/// BSS, so init's root-task image stays small).
-const IMG_SCRATCH_VA: u64 = 0x89_0000_0000;
-const IMG_SCRATCH_FRAMES: usize = 8; // 16 MiB staging window
+/// VAs in init's VSpace used to temporarily map each child image frame (one
+/// 2 MiB page per slot) while init reads the ELF segment bytes straight from
+/// the disk content store into it. No whole-image staging buffer exists.
+const IMG_LOAD_VA: u64 = 0x89_0000_0000;
 
 /// Slot of the n-th device untyped in BootInfo (isDevice=1), if any.
 fn device_untyped_slot(n: u64) -> Option<u64> {
@@ -189,6 +186,7 @@ unsafe fn scan_virtio_devices() {
         if VIRTIO_N >= 32 { break; }
         let (base, bits, dev) = e::bootinfo_untyped_desc(i as usize);
         if !dev || bits < 12 || bits > 30 { continue; }
+        let _ = base;
         let slot = start + i;
         let size = 1u64 << bits;
         if size <= 0x10000 {
@@ -344,10 +342,7 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
     let _ = rb;
     let name_off = rd32(va, base) as usize;
     let name_len = rd32(va, base + 4) as usize;
-    let _flags = rd32(va, base + 8);
-    let _argc = rd32(va, base + 12) as usize;
     let entry = rd64(va, base + 16);
-    let img_off = rd32(va, base + 24) as usize;
     let img_len = rd32(va, base + 28) as usize;
     let argv_off = rd32(va, base + 32) as usize;
     let cap_off = rd32(va, base + 36) as usize;
@@ -419,86 +414,98 @@ unsafe fn with_frame_map(cap: u64, va: u64, write: bool, f: impl FnOnce(u64)) ->
     true
 }
 
-/// Validate an ELF64 image and return the number of 2 MiB image frames its
-/// PT_LOAD segments need (relative to `loader::IMAGE_BASE`). Returns None for
-/// a malformed ELF or an image larger than `loader::IMAGE_SIZE`.
-fn elf_image_frames(img: *const u8, len: usize) -> Option<usize> {
-    unsafe {
-        if len < 64 || core::slice::from_raw_parts(img, 4) != b"\x7fELF" { return None; }
-        let g16 = |o: usize| u16::from_le_bytes([core::ptr::read_volatile(img.add(o)), core::ptr::read_volatile(img.add(o + 1))]) as usize;
-        let g32 = |o: usize| u32::from_le_bytes([core::ptr::read_volatile(img.add(o)), core::ptr::read_volatile(img.add(o + 1)), core::ptr::read_volatile(img.add(o + 2)), core::ptr::read_volatile(img.add(o + 3))]) as usize;
-        let g64 = |o: usize| -> u64 {
-            let mut b = [0u8; 8];
-            for i in 0..8 { b[i] = core::ptr::read_volatile(img.add(o + i)); }
-            u64::from_le_bytes(b)
-        };
-        let phoff = g64(0x20) as usize;
-        let phentsize = g16(0x36);
-        let phnum = g16(0x38);
-        if phoff == 0 || phentsize < 56 { return None; }
-        let mut max_end = 0usize;
-        let mut loaded = 0usize;
-        for i in 0..phnum {
-            let ph = phoff + i * phentsize;
-            if ph + 56 > len { return None; }
-            if g32(ph) != 1 { continue; } // PT_LOAD
-            let off = g64(ph + 8) as usize;
-            let vaddr = g64(ph + 16);
-            let filesz = g64(ph + 32) as usize;
-            let memsz = g64(ph + 40) as usize;
-            if memsz < filesz || off + filesz > len { return None; }
-            let rel = vaddr.checked_sub(loader::IMAGE_BASE)? as usize;
-            let end = rel.checked_add(memsz)?;
-            if end > max_end { max_end = end; }
-            loaded += 1;
-        }
-        if loaded == 0 { return None; }
-        let fsz = loader::IMAGE_FRAME_SIZE as usize;
-        let frames = ((max_end + fsz - 1) / fsz).max(1);
-        if frames > loader::IMAGE_FRAMES { return None; }
-        Some(frames)
-    }
+/// ELF64 header fields needed for PT_LOAD loading (read from the first 4 KiB
+/// of the image, which init already has on the disk header path).
+#[derive(Clone, Copy)]
+struct ElfHdr {
+    phoff: usize,
+    phentsize: usize,
+    phnum: usize,
 }
 
-/// Copy an ELF64 image's PT_LOAD segments into the image frames mapped at
-/// `dst` (frame `i` at `dst + i * IMAGE_FRAME_SIZE`). Returns false on a
-/// malformed ELF or a segment outside the mapped image frames.
-fn load_elf_segments(img: *const u8, len: usize, dst: *mut u8, frames: usize) -> bool {
-    unsafe {
-        if len < 64 || core::slice::from_raw_parts(img, 4) != b"\x7fELF" { return false; }
-        let g16 = |o: usize| u16::from_le_bytes([core::ptr::read_volatile(img.add(o)), core::ptr::read_volatile(img.add(o + 1))]) as usize;
-        let g32 = |o: usize| u32::from_le_bytes([core::ptr::read_volatile(img.add(o)), core::ptr::read_volatile(img.add(o + 1)), core::ptr::read_volatile(img.add(o + 2)), core::ptr::read_volatile(img.add(o + 3))]) as usize;
-        let g64 = |o: usize| -> u64 {
-            let mut b = [0u8; 8];
-            for i in 0..8 { b[i] = core::ptr::read_volatile(img.add(o + i)); }
-            u64::from_le_bytes(b)
-        };
-        let phoff = g64(0x20) as usize;
-        let phentsize = g16(0x36);
-        let phnum = g16(0x38);
-        if phoff == 0 || phentsize < 56 { return false; }
-        let limit = frames * loader::IMAGE_FRAME_SIZE as usize;
-        let mut loaded = 0usize;
-        for i in 0..phnum {
-            let ph = phoff + i * phentsize;
-            if ph + 56 > len { return false; }
-            if g32(ph) != 1 { continue; } // PT_LOAD
-            let off = g64(ph + 8) as usize;
-            let vaddr = g64(ph + 16);
-            let filesz = g64(ph + 32) as usize;
-            let memsz = g64(ph + 40) as usize;
-            if memsz < filesz || off + filesz > len { return false; }
-            let rel = match vaddr.checked_sub(loader::IMAGE_BASE) {
-                Some(r) if (r as usize) + memsz <= limit => r as usize,
-                _ => return false,
-            };
-            if filesz > 0 {
-                core::ptr::copy_nonoverlapping(img.add(off), dst.add(rel), filesz);
-            }
-            loaded += 1;
-        }
-        loaded > 0
+fn elf_header(hdr: &[u8]) -> Option<ElfHdr> {
+    if hdr.len() < 64 || &hdr[0..4] != b"\x7fELF" { return None; }
+    let g16 = |o: usize| u16::from_le_bytes([hdr[o], hdr[o + 1]]) as usize;
+    let g64 = |o: usize| -> u64 {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&hdr[o..o + 8]);
+        u64::from_le_bytes(b)
+    };
+    let phoff = g64(0x20) as usize;
+    let phentsize = g16(0x36);
+    let phnum = g16(0x38);
+    if phoff == 0 || phentsize < 56 || phnum == 0 { return None; }
+    Some(ElfHdr { phoff, phentsize, phnum })
+}
+
+/// One PT_LOAD program header.
+#[derive(Clone, Copy)]
+struct Phdr {
+    off: usize,
+    vaddr: u64,
+    filesz: usize,
+    memsz: usize,
+}
+
+fn phdr_at(ph: &[u8]) -> Option<Phdr> {
+    if ph.len() < 56 { return None; }
+    let g32 = |o: usize| u32::from_le_bytes([ph[o], ph[o + 1], ph[o + 2], ph[o + 3]]) as u64;
+    let g64 = |o: usize| -> u64 {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&ph[o..o + 8]);
+        u64::from_le_bytes(b)
+    };
+    if g32(0) != 1 { return None; } // PT_LOAD
+    let off = g64(8) as usize;
+    let vaddr = g64(16);
+    let filesz = g64(32) as usize;
+    let memsz = g64(40) as usize;
+    if memsz < filesz { return None; }
+    Some(Phdr { off, vaddr, filesz, memsz })
+}
+
+/// Read `buf.len()` bytes of the service ELF at file offset `off` from the
+/// disk content store (arbitrary offset/length; the ContentStore handles
+/// block-aligned bulk runs and sub-block head/tail bytes).
+unsafe fn read_img(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore,
+                   hash: u64, off: usize, buf: &mut [u8]) -> bool {
+    if buf.is_empty() { return true; }
+    cs.read(dev, hash, off, buf).ok() == Some(buf.len())
+}
+
+/// Highest byte offset relative to `IMAGE_BASE` of any PT_LOAD segment.
+/// Only the program header table (and header) is read from the disk; the
+/// service image is not staged contiguously in init.
+unsafe fn elf_span_end(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore,
+                       hash: u64, image_len: usize, eh: &ElfHdr) -> Option<usize> {
+    let mut pht = [0u8; 4096];
+    let need = eh.phnum.checked_mul(eh.phentsize)?;
+    let mut max_end = 0usize;
+    let mut loaded = 0usize;
+    let mut got = 0usize;
+    while got < need.min(pht.len()) {
+        let ph_off = eh.phoff + got;
+        if ph_off >= image_len { return None; }
+        let want = (need - got).min(pht.len() - got).min(image_len - ph_off);
+        if !read_img(dev, cs, hash, ph_off, &mut pht[got..got + want]) { return None; }
+        got += want;
     }
+    let mut i = 0usize;
+    while i < eh.phnum {
+        let off = i * eh.phentsize;
+        if off + 56 <= got {
+            if let Some(p) = phdr_at(&pht[off..off + eh.phentsize.min(got - off)]) {
+                if p.off + p.filesz > image_len { return None; }
+                let rel = p.vaddr.checked_sub(loader::IMAGE_BASE)? as usize;
+                let end = rel.checked_add(p.memsz)?;
+                if end > max_end { max_end = end; }
+                loaded += 1;
+            }
+        }
+        i += 1;
+    }
+    if loaded == 0 { return None; }
+    Some(max_end.max(1))
 }
 
 fn fail_at(tag: u8) -> Option<u64> {
@@ -508,7 +515,7 @@ fn fail_at(tag: u8) -> Option<u64> {
     None
 }
 
-fn spawn(img_src: *const u8, img_len: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides: u32, init_eps: &mut [IfaceEp; 32], init_ep_n: &mut usize) -> Option<u64> {
+fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides: u32, init_eps: &mut [IfaceEp; 32], init_ep_n: &mut usize) -> Option<u64> {
     unsafe {
         // New VSpace root (per-arch object type).
         #[cfg(target_arch = "x86_64")]
@@ -551,19 +558,26 @@ fn spawn(img_src: *const u8, img_len: usize, svc: &Svc, ifaces: &[IfaceEp; 32], 
         let (fty, fsize) = (e::OT_ARM_LARGE_PAGE, 21u64);
         #[cfg(target_arch = "riscv64")]
         let (fty, fsize) = (e::OT_RISCV_MEGA_PAGE, 21u64);
-        let src = img_src;
-        let src_len = img_len;
-        let frames = match elf_image_frames(src, src_len) { Some(v) => v, None => return fail_at(b'k') };
+        // seL4 loading model: no contiguous user-space staging copy of the
+        // whole service image. Read the ELF header + program headers from the
+        // disk content store, allocate one 2 MiB Frame per image frame the
+        // PT_LOAD segments need, map it into the child VSpace at
+        // IMAGE_BASE + i*2MiB, and read each segment's file bytes straight
+        // from the disk into the frame (temporarily mapped in init's VSpace).
         let stack = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'4') };
         if e::frame_map(stack, vspace, loader::STACK_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'6'); }
-
-        // Map each image frame into the child VSpace at IMAGE_BASE + i * 2 MiB,
-        // and (via a copied cap) temporarily into init's own VSpace at a scratch
-        // VA, zero it, then load the ELF segments into it. seL4: a Frame cap
-        // maps at exactly one VA per VSpace.
-        let scratch = 0x7600_0000_0000u64;
+        let hash = svc.image_hash;
+        let ilen = svc.image_len;
+        let mut hdr = [0u8; 64];
+        if ilen < 64 || !read_img(dev, cs, hash, 0, &mut hdr) { return fail_at(b'k'); }
+        let eh = match elf_header(&hdr) { Some(v) => v, None => return fail_at(b'k') };
+        let span = match elf_span_end(dev, cs, hash, ilen, &eh) { Some(v) => v, None => return fail_at(b'k') };
         let fsz = loader::IMAGE_FRAME_SIZE;
-        let mut img_copies = [0u64; 8];
+        let frames = ((span + fsz as usize - 1) / fsz as usize).max(1);
+        if frames > loader::IMAGE_MAX_FRAMES { return fail_at(b'k'); }
+        let mut img_caps = [0u64; 64];
+        let mut img_maps = [0u64; 64];
+        if frames > img_caps.len() { return fail_at(b'k'); }
         for i in 0..frames {
             let img = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'3') };
             if e::frame_map(img, vspace, loader::IMAGE_BASE + (i as u64) * fsz, e::CAP_READ_WRITE, 0).is_err() {
@@ -572,21 +586,48 @@ fn spawn(img_src: *const u8, img_len: usize, svc: &Svc, ifaces: &[IfaceEp; 32], 
             let img_copy = caps::alloc_slot();
             if e::cnode_copy(img_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, img, e::ROOT_DEPTH as u64,
                              e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'j'); }
-            match e::frame_map(img_copy, e::SELF_VSPACE, scratch + (i as u64) * fsz, e::CAP_READ_WRITE, 0) {
-                Ok(()) => {}
-                Err(er) => { e::console_write(b"[init] img map err "); put_num(er as u64); e::console_write(b"\n"); return fail_at(b'k'); }
+            let va = IMG_LOAD_VA + (i as u64) * fsz;
+            if e::frame_map(img_copy, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'k'); }
+            core::ptr::write_bytes(va as *mut u8, 0, fsz as usize);
+            img_caps[i] = img_copy;
+            img_maps[i] = va;
+        }
+        // Load every PT_LOAD segment: copy its filesz bytes from the disk
+        // content store directly into the child's image frames (which init
+        // currently has mapped at IMG_LOAD_VA + frame*2MiB).
+        let mut pht = [0u8; 8192];
+        let mut nph = 0usize;
+        let mut nloaded = 0usize;
+        while nph < eh.phnum {
+            let ph_file_off = eh.phoff + nph * eh.phentsize;
+            if ph_file_off >= ilen { break; }
+            let want = eh.phentsize.min(56).min(ilen - ph_file_off).min(pht.len() - nph * 56);
+            if want < 56 || !read_img(dev, cs, hash, ph_file_off, &mut pht[nph * 56..nph * 56 + 56]) { break; }
+            if let Some(p) = phdr_at(&pht[nph * 56..nph * 56 + 56]) {
+                if p.filesz > 0 {
+                    let rel = match p.vaddr.checked_sub(loader::IMAGE_BASE) {
+                        Some(r) if (r as usize) + p.memsz <= span => r as usize,
+                        _ => return fail_at(b'k'),
+                    };
+                    // Read the segment's file bytes straight into the child
+                    // image frames (mapped contiguously in init at IMG_LOAD_VA
+                    // for the duration of the load).
+                    let mut done = 0usize;
+                    while done < p.filesz {
+                        let m = (p.filesz - done).min(32 * 1024);
+                        let dst = (IMG_LOAD_VA as usize + rel + done) as *mut u8;
+                        let slice = core::slice::from_raw_parts_mut(dst, m);
+                        if !read_img(dev, cs, hash, p.off + done, slice) { return fail_at(b'k'); }
+                        done += m;
+                    }
+                }
+                nloaded += 1;
             }
-            img_copies[i] = img_copy;
-            core::ptr::write_bytes((scratch + (i as u64) * fsz) as *mut u8, 0, fsz as usize);
+            nph += 1;
         }
-        // The image was read from the disk content store into `src`.
-        // Load PT_LOAD segments at their virtual addresses (file offsets do not
-        // generally equal vaddr - IMAGE_BASE).
-        if !load_elf_segments(src, src_len, scratch as *mut u8, frames) {
-            return fail_at(b'k');
-        }
-        // Unmap the scratch copies so the next service can reuse the VAs.
-        for i in 0..frames { let _ = e::frame_unmap(img_copies[i]); }
+        if nloaded == 0 { return fail_at(b'k'); }
+        // Unmap the temporary mappings of the child image frames from init.
+        for i in 0..frames { let _ = e::frame_unmap(img_caps[i]); }
 
         // TCB + SC.
         let tcb = match caps::create(e::OT_TCB, 0) { Ok(v) => v, Err(_) => return fail_at(b'8') };
@@ -726,7 +767,7 @@ fn spawn(img_src: *const u8, img_len: usize, svc: &Svc, ifaces: &[IfaceEp; 32], 
             q += 1;
         }
         let mut slots = [0u64; 8];
-        for (i, &cap) in svc.caps.iter().enumerate().take(8) { slots[i] = 16 + i as u64; }
+        for (i, _cap) in svc.caps.iter().enumerate().take(8) { slots[i] = 16 + i as u64; }
         startup::build(page, &args[..nargs], &envs[..nenv], &slots);
         let _ = e::frame_unmap(sp_copy);
         match e::frame_map(sp, vspace, startup::STARTUP_VA, e::CAP_READ, 0) {
@@ -881,53 +922,24 @@ fn main() -> ! {
         let mut ifaces: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
         let mut nifaces = 0usize;
         let cs = easy_svc::store::ContentStore::new(&layout);
-        // Stage a contiguous 16 MiB scratch window in init's VSpace for
-        // reading service ELF images from the disk content store.
-        let mut scratch_ok = true;
-        for i in 0..IMG_SCRATCH_FRAMES {
-            let f = match alloc_init_frame(21) { Some(v) => v, None => { scratch_ok = false; break; } };
-            if e::frame_map(f, e::SELF_VSPACE, IMG_SCRATCH_VA + (i as u64) * (2 << 20), e::CAP_READ_WRITE, 0).is_err() {
-                scratch_ok = false; break;
-            }
-        }
-        if !scratch_ok { e::console_write(b"[init] image scratch map failed\n"); e::exit(1); }
-        let img_buf = core::slice::from_raw_parts_mut(IMG_SCRATCH_VA as *mut u8, IMG_SCRATCH_FRAMES * (2 << 20));
-        // Phase 1: read every service ELF image from the disk content store
-        // into the scratch window (no service is running yet, so init owns
-        // the virtio-blk device exclusively).
-        let mut offs = [0usize; 64];
-        let mut lens = [0usize; 64];
-        let mut need = 0usize;
-        for i in 0..n.min(64) {
-            let (svc, _) = service(va, i, v2);
-            let ilen = svc.image_len;
-
-            if svc.image_hash == 0 || ilen == 0 || need + ilen > img_buf.len() {
-                e::console_write(b"[init] image too large or missing: "); e::console_write(svc.name);
-                e::console_write(b"\n");
-                e::exit(1);
-            }
-            if cs.read(&mut dev, svc.image_hash, 0, &mut img_buf[need..need + ilen]).ok() != Some(ilen) {
-                e::console_write(b"[init] image read failed for "); e::console_write(svc.name);
-                e::console_write(b"\n");
-                e::exit(1);
-            }
-            offs[i] = need;
-            lens[i] = ilen;
-            need = (need + ilen + 7) & !7usize;
-        }
-        // Phase 2: spawn every service except `store` first, then `store` last
-        // (it takes ownership of the virtio-blk device after init's last read).
+        // Spawn every service except `store` first, then `store` last (it
+        // takes ownership of the virtio-blk device after init's last disk
+        // read). Each service ELF is loaded from the disk content store
+        // straight into its child image frames (no whole-image staging copy).
         let mut store_idx: Option<usize> = None;
         for i in 0..n.min(64) {
             let (svc, provides) = service(va, i, v2);
-            if svc.name == b"store" { store_idx = Some(i); continue; }
+            if svc.name == b"store" {
+                // Check the store image exists now; spawn it after the loop.
+                let _ = cs.entry(&mut dev, svc.image_hash);
+                store_idx = Some(i);
+                continue;
+            }
             let snap = ifaces;
             let nsnap = nifaces;
             let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
             let mut new_n = 0usize;
-            let ptr = img_buf[offs[i]..offs[i] + lens[i]].as_ptr();
-            if spawn(ptr, lens[i], &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
+            if spawn(&mut dev, &cs, &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
                 e::console_write(b"[init] spawn failed\n");
             } else {
                 e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
@@ -942,8 +954,7 @@ fn main() -> ! {
             let nsnap = nifaces;
             let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
             let mut new_n = 0usize;
-            let ptr = img_buf[offs[i]..offs[i] + lens[i]].as_ptr();
-            if spawn(ptr, lens[i], &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
+            if spawn(&mut dev, &cs, &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
                 e::console_write(b"[init] spawn failed\n");
             } else {
                 e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");

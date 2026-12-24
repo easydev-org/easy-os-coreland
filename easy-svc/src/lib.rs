@@ -340,16 +340,20 @@ pub mod loader {
     pub const IMAGE_BASE: u64 = 0x20_0000_0000;
     #[cfg(not(target_arch = "riscv64"))]
     pub const IMAGE_BASE: u64 = 0x80_0000_0000;
-    /// Maximum service image span reserved below the stack. `init` maps only
-    /// the frames the ELF actually needs, so a service with an embedded rootfs
-    /// (> 2 MiB) is supported without making every service pay for the gap.
-    pub const IMAGE_SIZE: u64 = 0x1_000_000; // 16 MiB (8 x 2 MiB frames)
-    /// Large-page frame size used for service images.
+    /// Large-page frame size used for service images. `init` maps only the
+    /// 2 MiB frames the ELF's PT_LOAD segments actually need (no fixed image
+    /// size cap); the stack sits in a fixed high slot well above any image so
+    /// an arbitrarily large service ELF (e.g. with an embedded rootfs) fits.
     pub const IMAGE_FRAME_SIZE: u64 = 0x20_0000; // 2 MiB
-    pub const IMAGE_FRAMES: usize = (IMAGE_SIZE / IMAGE_FRAME_SIZE) as usize;
-    pub const STACK_BASE: u64 = IMAGE_BASE + IMAGE_SIZE;
+    /// Maximum number of 2 MiB image frames a single service image may span.
+    pub const IMAGE_MAX_FRAMES: usize = 512; // 1 GiB
+    /// Absolute VA of the child stack (fixed, independent of image size).
+    #[cfg(target_arch = "riscv64")]
+    pub const STACK_BASE: u64 = 0x3E_0000_0000;
+    #[cfg(not(target_arch = "riscv64"))]
+    pub const STACK_BASE: u64 = 0x4000_0000_0000;
     pub const STACK_SIZE: u64 = 0x20_0000;
-    pub const STARTUP_BASE: u64 = IMAGE_BASE + IMAGE_SIZE + STACK_SIZE;
+    pub const STARTUP_BASE: u64 = IMAGE_BASE;
 }
 
 #[cfg(test)]

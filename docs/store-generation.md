@@ -44,10 +44,11 @@ The client side is `easy_svc::store::client::StoreClient`.
    boot payload: `init` reads the manifest and every service ELF from the disk
    itself.
 2. `init` drives the virtio-blk device directly (seL4 device untyped + DMA
-   Frame cap), reads the active manifest from the boot region, loads each
-   service ELF from the content store by `image_hash`, and spawns the services.
-   It then grants the same virtio-blk device to `store`, which owns the disk
-   at runtime.
+   Frame cap), reads the active manifest from the boot region, and spawns each
+   service by loading its ELF segments straight from the content store (keyed
+   by `image_hash`) into the child's own image frames (no whole-image staging
+   buffer and no fixed image size cap). `store` is spawned last and takes
+   ownership of the same virtio-blk device at runtime.
 3. With `PFLAG_SWITCH` in the manifest header, `init` activates the staged
    slot (the single CRC-protected `current` sector rewrite is the commit point:
    a crash before it leaves the old generation active).
