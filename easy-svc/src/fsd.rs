@@ -8,12 +8,14 @@
 //!
 //! Request layout on the wire (see `easy_svc::fs`):
 //!   label   = opcode
-//!   MR0     = arg (read/write length, or read offset for READ_AT)
-//!   MR1     = offset (READ_AT only)
+//!   MR0     = arg: byte length for READ/READ_AT/READDIR/READLINK/WRITE/
+//!             TRUNCATE (0 for STAT/SIZE/SET_ROOT)
+//!   MR1     = byte offset into the file (READ_AT and WRITE)
+//!   MR2     = total data-frame length (`SESS_HDR + data capacity`)
 //!   extra cap 0 = a data frame mapped into the server; its mapped VA is
 //!                 passed to [`FsSession::handle`] together with its length.
 //!   frame[0..SESS_HDR] : NUL-terminated path (relative to the session root)
-//!   frame[SESS_HDR..]  : caller data buffer
+//!   frame[SESS_HDR..]  : caller data buffer (for RENAME: NUL-terminated dst)
 //! STAT replies use [`fs::stat_word`]; errors use the low 32 bits.
 
 use crate::errno;
@@ -126,7 +128,7 @@ impl FsSession {
                 _ => b.read_at(canon, 0, &mut data[..arg.min(data_len)]).map(|n| n as u64),
             },
             fs::OP_READ_AT => {
-                let off = req.word(0) as usize;
+                let off = req.word(1) as usize;
                 let cap = arg.min(data.len());
                 match b.stat(canon) {
                     Ok((k, _)) if k == fs::KIND_DIR => Err(errno::EISDIR),
@@ -136,7 +138,7 @@ impl FsSession {
             fs::OP_READDIR => b.readdir(canon, &mut data[..arg.min(data_len)]).map(|n| n as u64),
             fs::OP_READLINK => b.readlink(canon, &mut data[..arg.min(data_len)]).map(|n| n as u64),
             fs::OP_WRITE => {
-                let off = req.word(0) as usize;
+                let off = req.word(1) as usize;
                 let n = arg.min(data.len());
                 b.write_at(canon, off, &data[..n]).map(|n| n as u64)
             }
@@ -144,14 +146,11 @@ impl FsSession {
             fs::OP_MKDIR => b.mkdir(canon).map(|_| 0),
             fs::OP_UNLINK => b.unlink(canon).map(|_| 0),
             fs::OP_RENAME => {
-                if req.nwords < 2 { Err(errno::EINVAL) }
-                else {
-                    // second path is stored in the data area as a C string
-                    let dst = fs::cstr(data);
-                    match join_path(self.root_for(req.badge), dst) {
-                        Some((dp, dn)) => b.rename(canon, &dp[..dn]).map(|_| 0),
-                        None => Err(errno::ENAMETOOLONG),
-                    }
+                // Destination path is stored in the data area as a C string.
+                let dst = fs::cstr(data);
+                match join_path(self.root_for(req.badge), dst) {
+                    Some((dp, dn)) => b.rename(canon, &dp[..dn]).map(|_| 0),
+                    None => Err(errno::ENAMETOOLONG),
                 }
             }
             _ => Err(errno::ENOSYS),

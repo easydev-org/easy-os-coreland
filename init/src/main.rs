@@ -26,7 +26,7 @@
 
 use easyrt as e;
 use easy_svc::{caps, loader, manifest, startup};
-use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK};
+use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK, CAP_UNTYPED};
 
 /// VA where the boot payload (manifest/archive) Frame caps are mapped.
 const PAYLOAD_VA: u64 = loader::PAYLOAD_VA;
@@ -594,6 +594,32 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         let ipb = match caps::create_frame() { Ok(v) => v, Err(_) => return fail_at(b'A') };
         let _ = e::cnode_copy(10, CHILD_CNODE_DEPTH, e::SELF_CNODE, ipb, e::ROOT_DEPTH as u64,
                               e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+        // Child fixed slots for dynamic object management (seL4 mechanisms):
+        //   slot 6  = InitThreadASIDPool (copy of init's pool, so child can
+        //             ASIDPoolAssign freshly retyped VSpaces)
+        //   slot 13 = SchedControl cap (child configures SCs for its own child
+        //             TCBs; BootInfo.BI_SCHEDCONTROL points here)
+        //   slot 14 = InitThreadSC (child's own SC capability)
+        //   slot 15 = RAM untyped cap carved from init's boot untyped; its
+        //             BootInfo untyped range is [15,16) so easy-svc::caps
+        //             `boot_untyped`/`create` operate on the child's own memory.
+        let _ = e::cnode_copy(6, CHILD_CNODE_DEPTH, e::SELF_CNODE, e::ASIDPOOL_SLOT,
+                              e::ROOT_DEPTH as u64,
+                              e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+        let _ = e::cnode_copy(14, CHILD_CNODE_DEPTH, e::SELF_CNODE, sc,
+                              e::ROOT_DEPTH as u64,
+                              e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+        let init_schedctl = e::bi(e::BI_SCHEDCONTROL);
+        if init_schedctl != 0 {
+            let _ = e::cnode_copy(13, CHILD_CNODE_DEPTH, e::SELF_CNODE, init_schedctl,
+                                  e::ROOT_DEPTH as u64,
+                                  e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+        }
+        // A service that declares `CapDecl::Untyped(bits)` gets a RAM untyped
+        // carved from init's boot untyped; its slot is recorded here and
+        // published in the child's BootInfo `untyped` range below.
+        let mut child_ut_slot: u64 = 0;
+        let mut child_ut_bits: u64 = 0;
         let ipb_va = 0x80_3000_0000u64;
         if e::frame_map(ipb, vspace, ipb_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'B'); }
 
@@ -643,6 +669,17 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
             } else if cap & startup::CAP_BOOT_DISK != 0 {
                 let bits = cap & 0xff;
                 match make_boot_disk_frame(bits) { Some(s) => s, None => alloc_init_frame(bits)? }
+            } else if cap & CAP_UNTYPED != 0 {
+                let bits = cap & 0xff;
+                let ut = ram_untyped_slot()?;
+                let uslot = caps::alloc_slot();
+                if e::untyped_retype(ut, e::OT_UNTYPED, bits,
+                                     e::SELF_CNODE, 0, 0, uslot, 1).is_err() {
+                    e::console_write(b"[init] untyped retype failed for "); e::console_write(svc.name); e::console_write(b"\n");
+                    continue;
+                }
+                if child_ut_slot == 0 { child_ut_slot = 16 + i as u64; child_ut_bits = bits; }
+                uslot
             } else { cap };
             // The child CNode has radix 12 and no guard: seL4 depth = 12.
             // The child CNode has radix 12 and no guard: seL4 depth = 12.
@@ -709,8 +746,23 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
         {
             let page = core::slice::from_raw_parts_mut((STORE_BUF_VA + 0x1000) as *mut u8, 4096);
             for b in page.iter_mut() { *b = 0; }
-            let w4 = ipb_va.to_le_bytes();
-            page[e::BI_IPC_BUFFER * 8..e::BI_IPC_BUFFER * 8 + 8].copy_from_slice(&w4);
+            let mut put = |idx: usize, v: u64| {
+                page[idx * 8..idx * 8 + 8].copy_from_slice(&v.to_le_bytes());
+            };
+            put(e::BI_IPC_BUFFER, ipb_va);
+            put(e::BI_SCHEDCONTROL, 13);
+            put(e::BI_SCHEDCONTROL + 1, 14);
+            if child_ut_slot != 0 {
+                put(e::BI_UNTYPED, child_ut_slot);
+                put(e::BI_UNTYPED + 1, child_ut_slot + 1);
+                // One RAM untyped descriptor (slot order matches the range).
+                // paddr is informational for easy-svc (the cap carries the object).
+                put(e::BI_UNTYPED_LIST, 0);
+                put(e::BI_UNTYPED_LIST + 1, child_ut_bits);
+            } else {
+                put(e::BI_UNTYPED, 0);
+                put(e::BI_UNTYPED + 1, 0);
+            }
         }
         let _ = e::frame_unmap(bi_copy);
         let _ = e::cnode_delete(bi_copy, e::ROOT_DEPTH as u64);

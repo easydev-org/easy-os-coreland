@@ -30,6 +30,12 @@ pub const CAP_ALLOC_FRAME: u64 = 1 << 62;
 /// carried in the boot payload (initial contents of the persistent store's
 /// device region). Low byte = size bits.
 pub const CAP_BOOT_DISK: u64 = 1 << 58;
+/// A RAM untyped capability (`Untyped_Retype` source) carved from init's boot
+/// untyped by init and installed in the child's CNode; the child's BootInfo
+/// `untyped` range points at this slot so `easy_svc::caps` can create objects
+/// (Frames, TCBs, VSpaces, Reply objects, Endpoints, SchedContexts, ...).
+/// Low byte = size bits.
+pub const CAP_UNTYPED: u64 = 1 << 55;
 /// A device untyped selected by physical address: payload = base address
 /// (low 52 bits). Matches the BootInfo device untyped whose range covers it.
 pub const CAP_DEV_BASE: u64 = 1 << 57;
@@ -69,6 +75,9 @@ pub enum CapDecl {
     /// A Frame of `1 << size_bits` bytes allocated by init and filled with
     /// the boot disk image from the payload (`--disk`), when one is present.
     BootDisk(u8),
+    /// A RAM untyped region of `1 << size_bits` bytes carved by init from its
+    /// boot untyped; lets the service retype its own objects.
+    Untyped(u8),
 }
 
 impl CapDecl {
@@ -84,6 +93,7 @@ impl CapDecl {
                     | (base & CAP_DEV_VIRTIO_BASE_MASK),
             CapDecl::AllocFrame(bits) => CAP_ALLOC_FRAME | bits as u64,
             CapDecl::BootDisk(bits) => CAP_BOOT_DISK | bits as u64,
+            CapDecl::Untyped(bits) => CAP_UNTYPED | bits as u64,
         }
     }
     pub const fn decode(w: u64) -> CapDecl {
@@ -100,6 +110,7 @@ impl CapDecl {
         }
         else if w & CAP_ALLOC_FRAME != 0 { CapDecl::AllocFrame((w & 0xff) as u8) }
         else if w & CAP_BOOT_DISK != 0 { CapDecl::BootDisk((w & 0xff) as u8) }
+        else if w & CAP_UNTYPED != 0 { CapDecl::Untyped((w & 0xff) as u8) }
         else { CapDecl::Interface((w & 0xffff) as u16) }
     }
 }
@@ -224,6 +235,8 @@ mod tests {
         assert!(matches!(CapDecl::decode(at), CapDecl::DeviceUntypedAt(0xfeb0_1000)));
         let vd = CapDecl::VirtioDevice { device_id: 16, base: 0xfeb0_0000 }.encode();
         assert!(matches!(CapDecl::decode(vd), CapDecl::VirtioDevice { device_id: 16, base: 0xfeb0_0000 }));
+        let ut = CapDecl::Untyped(23).encode();
+        assert!(matches!(CapDecl::decode(ut), CapDecl::Untyped(23)));
         assert_eq!(words[0], CAP_OWN_EP);
         assert_eq!(words[1], CAP_OWN_REPLY);
         assert_eq!(words[2], CAP_IF_KIND | 5);

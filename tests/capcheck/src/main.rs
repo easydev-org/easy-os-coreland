@@ -44,7 +44,8 @@ fn fail(what: &[u8]) -> ! {
 fn main() -> ! {
     unsafe {
         // Startup caps (see service.rs): [0] OwnEndpoint, [1] OwnReply,
-        // [2] IF_DISPLAY_MGR (displayd), [3] IF_TIMER (timer).
+        // [2] IF_DISPLAY_MGR (displayd), [3] IF_TIMER (timer),
+        // [4] RAM untyped (20 bits).
         let display_ep = startup::cap_slot(2).unwrap_or(0);
         let timer_ep = startup::cap_slot(3).unwrap_or(0);
         if display_ep == 0 || timer_ep == 0 { fail(b"missing interface caps"); }
@@ -100,6 +101,26 @@ fn main() -> ! {
 
         // Release the buffer and present one.
         let _ = ipc::call(display_ep, 3, &[ar.value() as u64], &[]); // OP_RELEASE
+
+        // Dynamic object creation from the service's own RAM untyped: retype
+        // a 4 KiB Frame, map it into our VSpace, write/read, unmap, delete.
+        let ut_cap = startup::cap_slot(4).unwrap_or(0);
+        if ut_cap == 0 { fail(b"missing RAM untyped cap"); }
+        let frame = match easy_svc::caps::create_frame() {
+            Ok(s) => s,
+            Err(_) => fail(b"retype Frame from boot untyped"),
+        };
+        let self_va = 0x7000_8000_0000u64;
+        if e::frame_map(frame, e::SELF_VSPACE, self_va, e::CAP_READ_WRITE, 0).is_err() {
+            fail(b"Page_Map self retyped Frame");
+        }
+        let q = self_va as *mut u64;
+        core::ptr::write_volatile(q, 0x1122_3344_5566_7788);
+        if core::ptr::read_volatile(q) != 0x1122_3344_5566_7788 { fail(b"self Frame readback"); }
+        let _ = e::frame_unmap(frame);
+        let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+        e::console_write(b"[capcheck] untyped self-allocation ok\n");
+
         e::console_write(b"[capcheck] CAPCHECK_OK\n");
     }
     loop { unsafe { e::yield_now(); } }

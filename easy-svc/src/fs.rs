@@ -6,7 +6,11 @@
 //! only differ in their backing store.
 //!
 //! Requests are `Call(ep)` with a session-request message:
-//!   MessageInfo.label = opcode, MR0 = arg, MR2 = data frame length;
+//!   MessageInfo.label = opcode
+//!   MR0 (word0)       = arg: byte length for READ/READ_AT/READDIR/READLINK/
+//!                       WRITE/TRUNCATE, 0 otherwise
+//!   MR1 (word1)       = byte offset into the file (READ_AT and WRITE only)
+//!   MR2 (word2)       = total data-frame length (SESS_HDR + data capacity)
 //!   bulk data travels as an seL4 extra capability: the sender puts the CPtr
 //!   of its Frame cap in its IPC buffer `caps[0]` with `extraCaps=1`, and the
 //!   kernel installs the cap into the server's single receive slot
@@ -181,4 +185,199 @@ pub trait Lower {
 pub fn cstr(buf: &[u8]) -> &[u8] {
     let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     &buf[..n]
+}
+
+
+// ---------------------------------------------------------------------------
+// Client side
+// ---------------------------------------------------------------------------
+
+/// Client VA where an [`FsClient`] maps its reusable data Frame. Distinct
+/// from the server-side `ipc::RECV_FRAME_VA` and from the other fixed service
+/// VAs (vfsd/displayd/netstack scratch frames). Each client process has its own
+/// VSpace, so the same VA is safe in every client.
+#[cfg(target_arch = "riscv64")]
+pub const FS_CLIENT_VA: u64 = 0x2E_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+pub const FS_CLIENT_VA: u64 = 0x7000_9000_0000;
+
+/// One reusable data Frame for all FsSession RPCs: created once via
+/// `Untyped_Retype` (`caps::create_frame`), mapped into the client's VSpace at
+/// [`FS_CLIENT_VA`], and transferred by capability on every call (the server
+/// maps the same physical pages into its own VSpace and unmaps after the
+/// request). Reusing the frame avoids a retype/map/unmap cycle per call.
+pub struct FsClient {
+    ep: u64,
+    frame_cap: u64,
+    va: *mut u8,
+    frame_len: usize,
+}
+
+impl FsClient {
+    /// Open a client session on `ep` using a fresh 4 KiB Frame. Returns `None`
+    /// when the Frame cannot be retyped or mapped.
+    pub unsafe fn open(ep: u64) -> Option<FsClient> {
+        let cap = crate::caps::create_frame().ok()?;
+        Self::with_frame(ep, cap, FS_CLIENT_VA, 4096)
+    }
+
+    /// Open a client session with a caller-owned Frame capability mapped at
+    /// `va` with at least `frame_len` bytes (the frame must stay mapped and
+    /// owned by the caller for the lifetime of the client).
+    pub unsafe fn with_frame(ep: u64, frame_cap: u64, va: u64, frame_len: usize) -> Option<FsClient> {
+        if frame_len < SESS_HDR { return None; }
+        if easyrt::frame_map(frame_cap, easyrt::SELF_VSPACE, va, easyrt::CAP_READ_WRITE, 0).is_err() {
+            return None;
+        }
+        Some(FsClient { ep, frame_cap, va: va as *mut u8, frame_len })
+    }
+
+    #[inline]
+    fn frame(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.va, self.frame_len) }
+    }
+
+    #[inline]
+    fn max_data(&self) -> usize { self.frame_len.saturating_sub(SESS_HDR) }
+
+    fn put_path(&mut self, path: &[u8]) -> Result<(), u32> {
+        if path.len() + 1 > SESS_HDR { return Err(crate::errno::ENAMETOOLONG); }
+        let f = self.frame();
+        for b in &mut f[..SESS_HDR] { *b = 0; }
+        f[..path.len()].copy_from_slice(path);
+        Ok(())
+    }
+
+    /// Issue one request; `stage` is the number of data bytes the caller
+    /// prepared after `SESS_HDR` (sent as MR2 = SESS_HDR + stage so the server
+    /// sizes its data slice exactly).
+    fn call(&mut self, op: u32, arg: u64, off: u64, stage: usize) -> Result<u64, u32> {
+        let words = [arg, off, (SESS_HDR + stage) as u64, 0];
+        let caps = [self.frame_cap];
+        let m = unsafe { crate::ipc::call(self.ep, op as u64, &words, &caps) };
+        let r = crate::session::Reply(m.get(0));
+        if r.is_err() { Err(r.errno()) } else { Ok(r.value()) }
+    }
+
+    /// Bind this client's session root (`OP_SET_ROOT`). The server keys roots
+    /// by the request badge, so a badged endpoint gives per-zone isolation.
+    pub fn set_root(&mut self, path: &[u8]) -> Result<(), u32> {
+        self.put_path(path)?;
+        self.call(OP_SET_ROOT, 0, 0, 0).map(|_| ())
+    }
+
+    pub fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
+        self.put_path(path)?;
+        let w = self.call(OP_STAT, 0, 0, 0)?;
+        Ok(decode_stat(w))
+    }
+
+    pub fn size(&mut self, path: &[u8]) -> Result<u64, u32> {
+        self.put_path(path)?;
+        self.call(OP_SIZE, 0, 0, 0)
+    }
+
+    /// Read up to `out.len()` bytes starting at `off`, looping over the data
+    /// frame capacity when the caller's buffer is larger than one frame.
+    pub fn read_at(&mut self, path: &[u8], off: u64, out: &mut [u8]) -> Result<usize, u32> {
+        let max = self.max_data();
+        if max == 0 { return Err(crate::errno::EINVAL); }
+        let mut done = 0usize;
+        while done < out.len() {
+            let want = core::cmp::min(out.len() - done, max);
+            self.put_path(path)?;
+            let n = self.call(OP_READ_AT, want as u64, off + done as u64, want)? as usize;
+            let n = core::cmp::min(n, want);
+            if n == 0 { break; }
+            out[done..done + n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
+            done += n;
+            if n < want { break; }
+        }
+        Ok(done)
+    }
+
+    pub fn read(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        let max = self.max_data();
+        let want = core::cmp::min(out.len(), max);
+        if max == 0 { return Err(crate::errno::EINVAL); }
+        self.put_path(path)?;
+        let n = self.call(OP_READ, want as u64, 0, want)? as usize;
+        let n = core::cmp::min(n, want);
+        out[..n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
+        Ok(n)
+    }
+
+    pub fn readdir(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        let max = self.max_data();
+        let want = core::cmp::min(out.len(), max);
+        if max == 0 { return Err(crate::errno::EINVAL); }
+        self.put_path(path)?;
+        let n = self.call(OP_READDIR, want as u64, 0, want)? as usize;
+        let n = core::cmp::min(n, want);
+        out[..n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
+        Ok(n)
+    }
+
+    pub fn readlink(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        let max = self.max_data();
+        let want = core::cmp::min(out.len(), max);
+        if max == 0 { return Err(crate::errno::EINVAL); }
+        self.put_path(path)?;
+        let n = self.call(OP_READLINK, want as u64, 0, want)? as usize;
+        let n = core::cmp::min(n, want);
+        out[..n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
+        Ok(n)
+    }
+
+    /// Write `data` at `off`, looping over the data-frame capacity.
+    pub fn write_at(&mut self, path: &[u8], off: u64, data: &[u8]) -> Result<usize, u32> {
+        let max = self.max_data();
+        if max == 0 { return Err(crate::errno::EINVAL); }
+        let mut done = 0usize;
+        while done < data.len() {
+            let n = core::cmp::min(data.len() - done, max);
+            self.put_path(path)?;
+            {
+                let f = self.frame();
+                f[SESS_HDR..SESS_HDR + n].copy_from_slice(&data[done..done + n]);
+            }
+            let w = self.call(OP_WRITE, n as u64, off + done as u64, n)? as usize;
+            let w = core::cmp::min(w, n);
+            done += w;
+            if w < n { break; }
+        }
+        Ok(done)
+    }
+
+    pub fn truncate(&mut self, path: &[u8], len: u64) -> Result<(), u32> {
+        self.put_path(path)?;
+        self.call(OP_TRUNCATE, len, 0, 0).map(|_| ())
+    }
+
+    pub fn mkdir(&mut self, path: &[u8]) -> Result<(), u32> {
+        self.put_path(path)?;
+        self.call(OP_MKDIR, 0, 0, 0).map(|_| ())
+    }
+
+    pub fn unlink(&mut self, path: &[u8]) -> Result<(), u32> {
+        self.put_path(path)?;
+        self.call(OP_UNLINK, 0, 0, 0).map(|_| ())
+    }
+
+    /// Rename `from` to `to`; the destination path travels as a NUL-terminated
+    /// string in the data area after `SESS_HDR`.
+    pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), u32> {
+        if to.len() + 1 > self.max_data() { return Err(crate::errno::ENAMETOOLONG); }
+        self.put_path(from)?;
+        {
+            let f = self.frame();
+            for b in &mut f[SESS_HDR..SESS_HDR + to.len() + 1] { *b = 0; }
+            f[SESS_HDR..SESS_HDR + to.len()].copy_from_slice(to);
+        }
+        self.call(OP_RENAME, 0, 0, to.len() + 1).map(|_| ())
+    }
+
+    pub fn close_session(&mut self) -> Result<(), u32> {
+        self.call(OP_CLOSE_SESSION, 0, 0, 0).map(|_| ())
+    }
 }

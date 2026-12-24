@@ -7,6 +7,9 @@ pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnReply,
     CapDecl::Interface(IF_DISPLAY_MGR),
     CapDecl::Interface(IF_TIMER),
+    // RAM untyped granted as startup cap slot 4: lets the service retype its
+    // own objects (Frames, TCBs, VSpace roots, Reply objects, ...).
+    CapDecl::Untyped(20),
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"capcheck", PROVIDES, REQUIRES);
 

@@ -170,12 +170,12 @@ fn fs_session_protocol_ops() {
     // SIZE
     let r = unsafe { sess.handle(&mut fs, &req(fs::OP_SIZE, 0, 0), f.as_mut_ptr(), f.len()) };
     assert_eq!(r.value(), 20);
-    // READ_AT offset 10 len 8
-    let mut rq = req(fs::OP_READ_AT, 10, 10);
-    rq.words[0] = 10; rq.nwords = 1;
+    // READ_AT offset 10 len 8: MR0 = length (arg), MR1 = offset.
+    let mut rq = req(fs::OP_READ_AT, 8, 0);
+    rq.words[0] = 8; rq.words[1] = 10; rq.nwords = 2;
     let r = unsafe { sess.handle(&mut fs, &rq, f.as_mut_ptr(), f.len()) };
-    assert_eq!(r.value(), 10);
-    assert_eq!(&f[SESS_HDR..SESS_HDR + 10], b"localhost\n");
+    assert_eq!(r.value(), 8);
+    assert_eq!(&f[SESS_HDR..SESS_HDR + 8], b"localhos");
     // READDIR
     let mut f = frame_for("/etc", 256);
     let r = unsafe { sess.handle(&mut fs, &req(fs::OP_READDIR, 256, 0), f.as_mut_ptr(), f.len()) };

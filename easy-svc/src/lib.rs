@@ -104,7 +104,7 @@ pub mod manifest {
     pub const MAGIC_V1: u64 = u64::from_le_bytes(*b"EASYSVM1");
     pub const FLAG_PERSIST: u32 = 1 << 0;
     // Re-export the declarative service-declaration cap flags (single source).
-    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_BOOT_DISK};
+    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_BOOT_DISK, CAP_UNTYPED};
     pub const HEADER_WORDS: usize = 2;
     /// Version-2 record: 104 bytes. Layout (little-endian):
     ///   u32 name_off, u32 name_len, u32 flags, u32 argc,
@@ -469,6 +469,68 @@ mod tests {
         let cap_off = 32 + 3 * 8;
         assert_eq!(u64::from_le_bytes(page[cap_off..cap_off + 8].try_into().unwrap()), 16);
         assert_eq!(u64::from_le_bytes(page[cap_off + 16..cap_off + 24].try_into().unwrap()), 18);
+    }
+
+    struct MemLower { data: [u8; 32], len: usize, renamed: bool }
+    impl fs::Lower for MemLower {
+        fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
+            if path == b"/" { Ok((fs::KIND_DIR, 0)) }
+            else if path == b"/f" { Ok((fs::KIND_FILE, self.len as u64)) }
+            else { Err(errno::ENOENT) }
+        }
+        fn read_at(&mut self, path: &[u8], off: usize, out: &mut [u8]) -> Result<usize, u32> {
+            if path != b"/f" { return Err(errno::ENOENT); }
+            if off >= self.len { return Ok(0); }
+            let n = core::cmp::min(out.len(), self.len - off);
+            out[..n].copy_from_slice(&self.data[off..off + n]);
+            Ok(n)
+        }
+        fn readlink(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Err(errno::EINVAL) }
+        fn readdir(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Ok(0) }
+        fn write_at(&mut self, path: &[u8], off: usize, data: &[u8]) -> Result<usize, u32> {
+            if path != b"/f" { return Err(errno::ENOENT); }
+            let end = off + data.len();
+            if end > self.data.len() { return Err(errno::ENOSPC); }
+            self.data[off..end].copy_from_slice(data);
+            if end > self.len { self.len = end; }
+            Ok(data.len())
+        }
+        fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), u32> {
+            if from == b"/f" && to == b"/g" { self.renamed = true; Ok(()) } else { Err(errno::ENOENT) }
+        }
+    }
+    fn fsreq(op: u32, arg: u32, off: u64, len: usize) -> session::Request {
+        let mut w = [0u64; ipc::MSG_WORDS];
+        w[0] = arg as u64; w[1] = off; w[2] = len as u64;
+        session::Request { op, arg, words: w, nwords: 3, caps: [0; 3], ncaps: 0, badge: 9 }
+    }
+
+    #[test]
+    fn fs_wire_read_at_write_rename() {
+        use crate::fs::SESS_HDR;
+        let mut b = MemLower { data: [0; 32], len: 0, renamed: false };
+        let mut sess = fsd::FsSession::new();
+        // WRITE at offset 4: MR0=len, MR1=off, data at SESS_HDR.
+        let mut f = [0u8; SESS_HDR + 16];
+        f[..2].copy_from_slice(b"/f");
+        f[SESS_HDR..SESS_HDR + 4].copy_from_slice(b"abcd");
+        let r = unsafe { sess.handle(&mut b, &fsreq(fs::OP_WRITE, 4, 4, f.len()), f.as_mut_ptr(), f.len()) };
+        assert!(!r.is_err(), "write errno {}", r.errno());
+        assert_eq!(r.value(), 4);
+        assert_eq!(&b.data[4..8], b"abcd");
+        // READ_AT: MR0=len, MR1=off.
+        let mut f = [0u8; SESS_HDR + 16];
+        f[..2].copy_from_slice(b"/f");
+        let r = unsafe { sess.handle(&mut b, &fsreq(fs::OP_READ_AT, 3, 5, f.len()), f.as_mut_ptr(), f.len()) };
+        assert_eq!(r.value(), 3);
+        assert_eq!(&f[SESS_HDR..SESS_HDR + 3], b"bcd");
+        // RENAME: dst path in the data area.
+        let mut f = [0u8; SESS_HDR + 8];
+        f[..2].copy_from_slice(b"/f");
+        f[SESS_HDR..SESS_HDR + 3].copy_from_slice(b"/g\0");
+        let r = unsafe { sess.handle(&mut b, &fsreq(fs::OP_RENAME, 0, 0, f.len()), f.as_mut_ptr(), f.len()) };
+        assert!(!r.is_err());
+        assert!(b.renamed);
     }
 }
 

@@ -122,6 +122,8 @@ fn require_word(d: &RequireDecl) -> Result<u64, String> {
             .ok_or_else(|| "require 'alloc_frame' needs bits".to_string()),
         "boot_disk" => d.bits.map(|b| CAP_BOOT_DISK | b as u64)
             .ok_or_else(|| "require 'boot_disk' needs bits".to_string()),
+        "untyped" => d.bits.map(|b| CAP_UNTYPED | b as u64)
+            .ok_or_else(|| "require 'untyped' needs bits".to_string()),
         "raw" => d.word.ok_or_else(|| "require 'raw' needs word".to_string()),
         other => Err(format!("unknown require kind '{}'", other)),
     }

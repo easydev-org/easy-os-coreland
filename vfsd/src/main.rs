@@ -75,7 +75,7 @@ impl Lower for IpcLower {
             let frame = self.shm;
             put_path(frame, path);
             let n = core::cmp::min(out.len(), 4096);
-            let r = check(ipc_call(self.ep, fs::OP_READ_AT, [off as u64, n as u64, 0, 0], frame, fs::SESS_HDR + n, self.shm_cap))?;
+            let r = check(ipc_call(self.ep, fs::OP_READ_AT, [n as u64, off as u64, 0, 0], frame, fs::SESS_HDR + n, self.shm_cap))?;
             let got = core::cmp::min(r as usize, out.len());
             core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
             Ok(got)
