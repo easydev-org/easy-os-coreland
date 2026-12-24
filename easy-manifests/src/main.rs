@@ -120,8 +120,6 @@ fn require_word(d: &RequireDecl) -> Result<u64, String> {
         }
         "alloc_frame" => d.bits.map(|b| CAP_ALLOC_FRAME | b as u64)
             .ok_or_else(|| "require 'alloc_frame' needs bits".to_string()),
-        "boot_disk" => d.bits.map(|b| CAP_BOOT_DISK | b as u64)
-            .ok_or_else(|| "require 'boot_disk' needs bits".to_string()),
         "untyped" => d.bits.map(|b| CAP_UNTYPED | b as u64)
             .ok_or_else(|| "require 'untyped' needs bits".to_string()),
         "raw" => d.word.ok_or_else(|| "require 'raw' needs word".to_string()),
@@ -311,7 +309,6 @@ fn main() {
     let mut nickel_path: Option<String> = None;
     let mut next_nickel: Option<String> = None;
     let mut disk_path: Option<String> = None;
-    let mut payload_path: Option<String> = None;
     let mut want_switch = false;
     let mut disk_blocks: u32 = 3072;
     let mut extra_ncl: Vec<String> = Vec::new();
@@ -331,9 +328,9 @@ fn main() {
         } else if args[i] == "--disk-blocks" && i + 1 < args.len() {
             disk_blocks = args[i + 1].parse().unwrap_or(3072);
             i += 2;
-        } else if args[i] == "--payload" && i + 1 < args.len() {
-            payload_path = Some(args[i + 1].clone());
-            i += 2;
+        } else if args[i] == "--payload" {
+            eprintln!("easy-manifests: --payload is removed; boot from a disk image (--disk)");
+            std::process::exit(2);
         } else if args[i] == "--switch" {
             want_switch = true; i += 1;
         } else if args[i] == "--service" && i + 1 < args.len() {
@@ -554,6 +551,7 @@ fn main() {
             name: &o.name, version: &o.version, deps: &o.deps, flags: o.flags, entry: o.entry,
             argv: &o.argv, env: &o.env, caps: &o.caps, provides: o.provides, sc_budget: o.sc_budget,
             sc_period: o.sc_period, priority: o.priority, restart: o.restart, image_hash: o.hash,
+            image_len: o.image.len() as u32,
         }
     }).collect();
     // 3b) Dependency + capability validation (before encoding).
@@ -599,13 +597,18 @@ fn main() {
         eprintln!("easy-manifests: check OK ({} services, generation {})", specs.len(), cfg.generation);
         return;
     }
-    // 4) Encode EASYSVM2 + place images.
+    // 4) Encode EASYSVM2. When emitting a boot disk the ELF images live in the
+    //    disk content store keyed by image_hash, so the manifest only records
+    //    their hash/length. Without a disk (host-side manifest inspection)
+    //    the images are still embedded after the manifest.
     let n = specs.len();
     let mut buf = vec![0u8; 64 << 20];
     let mut end = easy_svc::manifest::build_v2(&mut buf, &specs, cfg.generation).expect("manifest build");
-    for i in 0..n {
-        if owned[i].image.is_empty() { continue; }
-        end = easy_svc::manifest::place_image(&mut buf, end, i, &owned[i].image).expect("place_image");
+    if disk_path.is_none() {
+        for i in 0..n {
+            if owned[i].image.is_empty() { continue; }
+            end = easy_svc::manifest::place_image(&mut buf, end, i, &owned[i].image).expect("place_image");
+        }
     }
     std::fs::write(&out_path, &buf[..end]).unwrap();
     eprintln!("easy-manifests: {} services, generation {} -> {} ({} bytes)",
@@ -622,18 +625,15 @@ fn main() {
     //    pointer, content store holding every ELF keyed by image_hash, and a
     //    writable data region. With `--next-nickel CFG2.ncl`, the next
     //    generation's manifest is staged into the inactive slot (not current).
-    if disk_path.is_none() {
-        if let Some(pp) = &payload_path {
-            let mut payload = buf[..end].to_vec();
-            let flags = if want_switch { easy_svc::manifest::PFLAG_SWITCH } else { 0 };
-            easy_svc::manifest::set_payload_disk(&mut payload, flags, 0);
-            std::fs::write(pp, &payload).unwrap();
-        }
-    }
     if let Some(dp) = &disk_path {
-        let total_blocks = disk_blocks.max(512 + 512 + 64);
-        let layout = easy_svc::store::Layout::compute(total_blocks, 512, 512)
-            .expect("disk layout (need >= 1088 blocks)");
+        let image_blocks: u32 = owned.iter()
+            .map(|o| ((o.image.len() + easy_svc::store::BLOCK - 1) / easy_svc::store::BLOCK) as u32)
+            .sum();
+        let boot_blocks = 512u32;
+        let store_blocks = 1 + easy_svc::store::INDEX_BLOCKS as u32 + image_blocks + 64;
+        let total_blocks = disk_blocks.max(1 + boot_blocks + store_blocks + 64);
+        let layout = easy_svc::store::Layout::compute(total_blocks, boot_blocks, store_blocks)
+            .expect("disk layout");
         let mut disk = vec![0u8; total_blocks as usize * easy_svc::store::BLOCK];
         {
             let mut dev = MemDisk { data: &mut disk };
@@ -650,6 +650,11 @@ fn main() {
             }
             let boot = easy_svc::store::Boot::new(&layout);
             // Active generation goes in slot 1 (slot 0 is free for the next).
+            if want_switch {
+                let mut hdr = buf[..end].to_vec();
+                easy_svc::manifest::set_boot_flags(&mut hdr, easy_svc::manifest::PFLAG_SWITCH);
+                buf[..end].copy_from_slice(&hdr);
+            }
             if !boot.stage(&mut dev, 1, cfg.generation, &buf[..end]) {
                 eprintln!("easy-manifests: boot slot stage failed (manifest too large for a slot?)");
                 std::process::exit(1);
@@ -678,19 +683,6 @@ fn main() {
         std::fs::write(dp, &disk).unwrap();
         eprintln!("easy-manifests: disk image {} ({} blocks, boot/store/data = {}/{}/{})",
             dp, layout.total_blocks, layout.boot_blocks, layout.store_blocks, layout.data_blocks);
-        if let Some(pp) = &payload_path {
-            // Combined boot payload: manifest bytes, then 8-byte aligned disk.
-            let mut flags = easy_svc::manifest::PFLAG_DISK;
-            if want_switch { flags |= easy_svc::manifest::PFLAG_SWITCH; }
-            let disk_off = ((end + 7) & !7) as u32;
-            let mut payload = vec![0u8; disk_off as usize + disk.len()];
-            payload[..end].copy_from_slice(&buf[..end]);
-            payload[disk_off as usize..].copy_from_slice(&disk);
-            easy_svc::manifest::set_payload_disk(&mut payload[..end], flags, disk_off);
-            std::fs::write(pp, &payload).unwrap();
-            eprintln!("easy-manifests: payload {} ({} bytes: manifest {} + disk @0x{:x} flags=0x{:x})",
-                pp, payload.len(), end, disk_off, flags);
-        }
     }
 }
 
@@ -746,14 +738,10 @@ fn build_generation(cfg: &SystemCfg, owned: &[OwnedSpec]) -> Vec<u8> {
         name: &g.name, version: &g.version, deps: &g.deps, flags: g.flags, entry: g.entry,
         argv: &g.argv, env: &g.env, caps: &g.caps, provides: g.provides,
         sc_budget: g.sc_budget, sc_period: g.sc_period, priority: g.priority,
-        restart: g.restart, image_hash: g.hash,
+        restart: g.restart, image_hash: g.hash, image_len: g.image.len() as u32,
     }).collect();
     let mut buf = vec![0u8; 4 << 20];
-    let mut end = easy_svc::manifest::build_v2(&mut buf, &wire, cfg.generation).expect("next manifest build");
-    for i in 0..specs.len() {
-        if specs[i].image.is_empty() { continue; }
-        end = easy_svc::manifest::place_image(&mut buf, end, i, &specs[i].image).expect("next place_image");
-    }
+    let end = easy_svc::manifest::build_v2(&mut buf, &wire, cfg.generation).expect("next manifest build");
     buf.truncate(end);
     buf
 }

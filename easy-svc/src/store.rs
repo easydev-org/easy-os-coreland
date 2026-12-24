@@ -70,6 +70,27 @@ pub trait BlockDev {
     fn blocks(&self) -> usize;
     fn read(&mut self, blk: usize, out: &mut [u8; BLOCK]) -> bool;
     fn write(&mut self, blk: usize, data: &[u8; BLOCK]) -> bool;
+    /// Read `out.len()/BLOCK` consecutive blocks starting at `blk` (default:
+    /// one `read` per block; devices can override with a single bulk request).
+    fn read_bulk(&mut self, mut blk: usize, out: &mut [u8]) -> bool {
+        for chunk in out.chunks_mut(BLOCK) {
+            let mut b = [0u8; BLOCK];
+            if !self.read(blk, &mut b) { return false; }
+            chunk.copy_from_slice(&b[..chunk.len()]);
+            blk += 1;
+        }
+        true
+    }
+    /// Write `data.len()/BLOCK` consecutive blocks starting at `blk`.
+    fn write_bulk(&mut self, mut blk: usize, data: &[u8]) -> bool {
+        for chunk in data.chunks(BLOCK) {
+            let mut b = [0u8; BLOCK];
+            b[..chunk.len()].copy_from_slice(chunk);
+            if !self.write(blk, &b) { return false; }
+            blk += 1;
+        }
+        true
+    }
     fn flush(&mut self) {}
 }
 
@@ -551,17 +572,24 @@ impl ContentStore {
         if off >= e.len as usize { return Ok(0); }
         let n = out.len().min(e.len as usize - off);
         let mut done = 0usize;
+        // Bulk-read aligned block runs directly into `out` when possible;
+        // misaligned head/tail bytes go through a one-block buffer.
         while done < n {
             let pos = off + done;
             let blk = e.start + (pos / BLOCK) as u32;
             let in_blk = pos % BLOCK;
-            let mut b = [0u8; BLOCK];
-            if !dev.read((self.start + blk) as usize, &mut b) { return Err(E_IO); }
             let take = n - done;
-            let avail = BLOCK - in_blk;
-            let m = take.min(avail);
-            out[done..done + m].copy_from_slice(&b[in_blk..in_blk + m]);
-            done += m;
+            if in_blk == 0 && take >= BLOCK {
+                let full = (take / BLOCK) * BLOCK;
+                if !dev.read_bulk((self.start + blk) as usize, &mut out[done..done + full]) { return Err(E_IO); }
+                done += full;
+            } else {
+                let mut b = [0u8; BLOCK];
+                if !dev.read((self.start + blk) as usize, &mut b) { return Err(E_IO); }
+                let m = take.min(BLOCK - in_blk);
+                out[done..done + m].copy_from_slice(&b[in_blk..in_blk + m]);
+                done += m;
+            }
         }
         Ok(done)
     }

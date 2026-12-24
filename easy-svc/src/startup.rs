@@ -30,7 +30,7 @@ pub const BLOB_OFF: usize = 1024;
 pub const MAX_ARGS: usize = 64;
 pub const MAX_CAPS: usize = 16;
 // Cap entry encoding flags live in `crate::service` (single source of truth).
-pub use crate::service::{CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_BOOT_DISK, CAP_UNTYPED};
+pub use crate::service::{CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_UNTYPED};
 
 #[inline]
 unsafe fn r64(base: *const u8, off: usize) -> u64 {

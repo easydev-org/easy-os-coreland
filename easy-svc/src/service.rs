@@ -26,10 +26,6 @@ pub const CAP_OWN_REPLY: u64 = 1 << 59;
 pub const CAP_IF_KIND: u64 = 1 << 61;
 pub const CAP_DEV_UNTYPED: u64 = 1 << 63;
 pub const CAP_ALLOC_FRAME: u64 = 1 << 62;
-/// A RAM Frame allocated by init and pre-populated with the boot disk image
-/// carried in the boot payload (initial contents of the persistent store's
-/// device region). Low byte = size bits.
-pub const CAP_BOOT_DISK: u64 = 1 << 58;
 /// A RAM untyped capability (`Untyped_Retype` source) carved from init's boot
 /// untyped by init and installed in the child's CNode; the child's BootInfo
 /// `untyped` range points at this slot so `easy_svc::caps` can create objects
@@ -72,9 +68,6 @@ pub enum CapDecl {
     /// A Frame of `1 << size_bits` bytes allocated by init (2 MiB DMA arena,
     /// framebuffer arena, ...).
     AllocFrame(u8),
-    /// A Frame of `1 << size_bits` bytes allocated by init and filled with
-    /// the boot disk image from the payload (`--disk`), when one is present.
-    BootDisk(u8),
     /// A RAM untyped region of `1 << size_bits` bytes carved by init from its
     /// boot untyped; lets the service retype its own objects.
     Untyped(u8),
@@ -92,7 +85,6 @@ impl CapDecl {
                 CAP_DEV_VIRTIO | (((device_id as u64) & CAP_DEV_VIRTIO_ID_MASK) << 48)
                     | (base & CAP_DEV_VIRTIO_BASE_MASK),
             CapDecl::AllocFrame(bits) => CAP_ALLOC_FRAME | bits as u64,
-            CapDecl::BootDisk(bits) => CAP_BOOT_DISK | bits as u64,
             CapDecl::Untyped(bits) => CAP_UNTYPED | bits as u64,
         }
     }
@@ -109,7 +101,6 @@ impl CapDecl {
             }
         }
         else if w & CAP_ALLOC_FRAME != 0 { CapDecl::AllocFrame((w & 0xff) as u8) }
-        else if w & CAP_BOOT_DISK != 0 { CapDecl::BootDisk((w & 0xff) as u8) }
         else if w & CAP_UNTYPED != 0 { CapDecl::Untyped((w & 0xff) as u8) }
         else { CapDecl::Interface((w & 0xffff) as u16) }
     }

@@ -5,6 +5,7 @@ let timer = import "../timer/service.ncl" in
 let virtio-gpu = import "../virtio-gpu/service.ncl" in
 let displayd = import "../displayd/service.ncl" in
 let capcheck = import "../tests/capcheck/service.ncl" in
+let bigsvc = import "../tests/bigsvc/service.ncl" in
 {
   generation = 1,
   services = [
@@ -20,5 +21,6 @@ let capcheck = import "../tests/capcheck/service.ncl" in
       priority = 180,
     },
     capcheck.apply { deps = ["displayd", "timer"] },
+    bigsvc.apply {},
   ],
 }

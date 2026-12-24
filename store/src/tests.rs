@@ -1,12 +1,39 @@
 extern crate std;
 use super::*;
 
+/// Host-test memory block device.
+pub struct Disk {
+    base: *mut u8,
+    blocks: usize,
+    dirty: bool,
+}
+impl Disk {
+    pub unsafe fn new(base: *mut u8, bytes: usize) -> Disk {
+        Disk { base, blocks: bytes / BLOCK, dirty: false }
+    }
+}
+impl BlockDev for Disk {
+    fn blocks(&self) -> usize { self.blocks }
+    fn read(&mut self, blk: usize, out: &mut [u8; BLOCK]) -> bool {
+        if blk >= self.blocks { return false; }
+        unsafe { core::ptr::copy_nonoverlapping(self.base.add(blk * BLOCK), out.as_mut_ptr(), BLOCK); }
+        true
+    }
+    fn write(&mut self, blk: usize, data: &[u8; BLOCK]) -> bool {
+        if blk >= self.blocks { return false; }
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.base.add(blk * BLOCK), BLOCK); }
+        self.dirty = true;
+        true
+    }
+}
+
 #[test]
 fn server_chunked_put_get_and_generation_switch() {
     // 1 MiB backing buffer (2048 blocks) is too small for the default
     // boot/store split; use 4 MiB.
     let mut backing = std::vec![0u8; 2 << 20];
-    let mut srv = unsafe { StoreServer::new(backing.as_mut_ptr(), backing.len()).unwrap() };
+    let mut disk = unsafe { Disk::new(backing.as_mut_ptr(), backing.len()) };
+    let mut srv = unsafe { StoreServer::from_dev(&mut disk).unwrap() };
     let mut reply = [0u64; 120];
 
     // INFO: total blocks + free + count.

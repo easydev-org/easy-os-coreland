@@ -11,3 +11,5 @@ path = "src/main.rs"
 easyrt = { workspace = true }
 easy-svc = { path = "../easy-svc" }
 easy-virtio = { path = "../easy-virtio" }
+[target.'cfg(target_os = "none")'.dependencies]
+virtio-core = { workspace = true, features = ["freestanding"] }

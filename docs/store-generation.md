@@ -37,18 +37,20 @@ The client side is `easy_svc::store::client::StoreClient`.
 
 ## Atomic switch semantics
 
-1. `easy-manifests --disk out.img --payload payload.bin --nickel sys.ncl
-   --next-nickel sys2.ncl ...` lays out the disk, stores every ELF in the
-   content store, writes generation 1 into slot 1 as `current`, and optionally
-   stages generation 2 into slot 0 (inactive). The disk image is appended to the
-   boot payload and referenced from the manifest header (`PFLAG_DISK`,
-   `PFLAG_SWITCH`).
-2. `init` passes the disk image to `store` as a `CAP_BOOT_DISK` Frame (copied
-   into a RAM frame from the payload).
-3. With `PFLAG_SWITCH`, `init` reads the staged slot's generation, calls
-   `OP_GEN_SWITCH` (the single CRC-protected `current` sector rewrite is the
-   commit point: a crash before it leaves the old generation active), then reads
-   the active manifest back from `store` and spawns the services it names.
+1. `easy-manifests --disk out.img --nickel sys.ncl --next-nickel sys2.ncl ...`
+   lays out the disk, stores every ELF in the content store, writes generation
+   1 into slot 1 as `current`, and optionally stages generation 2 into slot 0
+   (inactive). The disk is attached to QEMU as a virtio-blk device; there is no
+   boot payload: `init` reads the manifest and every service ELF from the disk
+   itself.
+2. `init` drives the virtio-blk device directly (seL4 device untyped + DMA
+   Frame cap), reads the active manifest from the boot region, loads each
+   service ELF from the content store by `image_hash`, and spawns the services.
+   It then grants the same virtio-blk device to `store`, which owns the disk
+   at runtime.
+3. With `PFLAG_SWITCH` in the manifest header, `init` activates the staged
+   slot (the single CRC-protected `current` sector rewrite is the commit point:
+   a crash before it leaves the old generation active).
 4. `OP_GEN_ROLLBACK` re-commits the other valid slot.
 
 ## Boot integration fixes found while bringing this up
@@ -67,8 +69,7 @@ The client side is `easy_svc::store::client::StoreClient`.
   over a 2 MiB memory-backed disk.
 * `cargo test -p easy-svc --lib` — layout superblock, content store, A/B
   switch/rollback, CRC vectors.
-* `scripts/test.sh` builds the boot payload + disk image (`--disk --payload
-  --switch --next-nickel`) and verifies the outputs.
-* QEMU (microvm, x86_64): boot with the payload shows
-  `[init] generation switch: 1 -> 2 (slot 0)` and services from generation 2
-  being spawned.
+* `scripts/test.sh` builds the boot disk image (`--disk --switch
+  --next-nickel`) and verifies the output.
+* QEMU (microvm, x86_64): boot with `-drive`/`-device virtio-blk-device` shows
+  `[init] disk manifest: generation=...` and all services spawned from the disk.

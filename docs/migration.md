@@ -33,8 +33,9 @@ ABI. The plan for every other repository:
    Every other server (including andrulator, unixulator, compositors, cube
    components) is an **ordinary user-space task** started by `init` from the
    manifest with the shared startup page; none of them is loaded by the kernel
-   as a root task. The kernel only loads `init` (from the boot archive/payload)
-   and hands it the manifest/payload Frames.
+   as a root task. The kernel only loads `init` (the root task ELF, via the
+   standard boot module/initrd); `init` reads the manifest and all service
+   ELFs from the virtio-blk boot disk (there is no boot payload).
 7. **Kernel device access** — MMIO windows are seL4 device untypeds in BootInfo
    (`isDevice=1`): a driver receives a Frame cap retyped from the matching
    device untyped and calls `Page_Map` (device attributes). Device untyped

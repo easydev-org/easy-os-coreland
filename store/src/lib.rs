@@ -15,37 +15,12 @@ use easy_svc::store::*;
 /// Maximum inline data words in one request/reply.
 pub const MAX_DATA_WORDS: usize = 112;
 
-pub struct Disk {
-    base: *mut u8,
-    blocks: usize,
-    dirty: bool,
-}
-
-impl Disk {
-    pub unsafe fn new(base: *mut u8, bytes: usize) -> Disk {
-        Disk { base, blocks: bytes / BLOCK, dirty: false }
-    }
-}
-
-impl BlockDev for Disk {
-    fn blocks(&self) -> usize { self.blocks }
-    fn read(&mut self, blk: usize, out: &mut [u8; BLOCK]) -> bool {
-        if blk >= self.blocks { return false; }
-        unsafe { core::ptr::copy_nonoverlapping(self.base.add(blk * BLOCK), out.as_mut_ptr(), BLOCK); }
-        true
-    }
-    fn write(&mut self, blk: usize, data: &[u8; BLOCK]) -> bool {
-        if blk >= self.blocks { return false; }
-        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.base.add(blk * BLOCK), BLOCK); }
-        self.dirty = true;
-        true
-    }
-}
-
 use easy_svc::store::STAGE_MAX;
 
-pub struct StoreServer {
-    pub disk: Disk,
+/// The ring-3 `store` server's disk: a real virtio-blk device (blocks) or a
+/// host-test memory buffer (`Disk`). Both implement `easy_svc::store::BlockDev`.
+pub struct StoreServer<'a> {
+    pub disk: &'a mut dyn BlockDev,
     pub layout: Layout,
     pub boot: Boot,
     pub cs: ContentStore,
@@ -57,19 +32,18 @@ pub struct StoreServer {
 static mut STAGE: [u8; STAGE_MAX] = [0u8; STAGE_MAX];
 static mut PUT_BUF: [u8; STAGE_MAX] = [0u8; STAGE_MAX];
 
-impl StoreServer {
-    pub unsafe fn new(base: *mut u8, bytes: usize) -> Option<StoreServer> {
-        let mut disk = Disk::new(base, bytes);
-        let layout = match Layout::read(&mut disk) {
-            // The framed device region may be larger than the layout (a 2 MiB
-            // frame holding a 768 KiB disk image); the superblock's regions win.
-            Some(l) if (l.total_blocks as usize) <= disk.blocks
+impl<'a> StoreServer<'a> {
+    /// Create the server over an existing block device (`&mut dyn BlockDev`).
+    pub unsafe fn from_dev(disk: &'a mut dyn BlockDev) -> Option<StoreServer<'a>> {
+        let layout = match Layout::read(disk) {
+            // A valid superblock's regions win as long as they fit the device.
+            Some(l) if (l.total_blocks as usize) <= disk.blocks()
                 && (l.data_start + l.data_blocks) <= l.total_blocks => l,
             _ => {
-                let total = disk.blocks as u32;
+                let total = disk.blocks() as u32;
                 // boot 512 blocks (~255-block A/B slots), store 1024 blocks.
                 let l = Layout::compute(total, 512, 1024)?;
-                l.write(&mut disk);
+                l.write(disk);
                 l
             }
         };
@@ -81,11 +55,11 @@ impl StoreServer {
             put_len: 0,
         };
         // Format an unformatted store region.
-        if srv.cs.count(&mut srv.disk) == 0 && srv.cs.len(&mut srv.disk, 0).is_none() {
+        if srv.cs.count(srv.disk) == 0 && srv.cs.len(srv.disk, 0).is_none() {
             let mut probe = [0u8; BLOCK];
             let ok = srv.disk.read(srv.cs.start as usize, &mut probe);
             if !ok || &probe[0..8] != MAGIC_STORE {
-                srv.cs.format(&mut srv.disk);
+                srv.cs.format(srv.disk);
             }
         }
         Some(srv)
@@ -100,9 +74,9 @@ impl StoreServer {
         let w = |i: usize| -> u64 { if i < words.len() { words[i] } else { 0 } };
         match op {
             OP_INFO => {
-                reply[0] = self.disk.blocks as u64;
-                if reply.len() > 1 { reply[1] = self.cs.free_blocks(&mut self.disk) as u64; }
-                if reply.len() > 2 { reply[2] = self.cs.count(&mut self.disk) as u64; }
+                reply[0] = self.disk.blocks() as u64;
+                if reply.len() > 1 { reply[1] = self.cs.free_blocks(&mut *self.disk) as u64; }
+                if reply.len() > 2 { reply[2] = self.cs.count(&mut *self.disk) as u64; }
                 3
             }
             OP_GET => {
@@ -111,7 +85,7 @@ impl StoreServer {
                 let max = (reply.len().saturating_sub(1)).min(MAX_DATA_WORDS) * 8;
                 let want = (w(2) as usize).min(max);
                 let mut tmp = [0u8; MAX_DATA_WORDS * 8];
-                match self.cs.read(&mut self.disk, hash, off, &mut tmp[..want]) {
+                match self.cs.read(&mut *self.disk, hash, off, &mut tmp[..want]) {
                     Ok(n) => {
                         reply[0] = n as u64;
                         let bytes = unsafe {
@@ -143,7 +117,7 @@ impl StoreServer {
                 let put_buf = unsafe { &mut *core::ptr::addr_of_mut!(PUT_BUF) };
                 put_buf[off..off + n].copy_from_slice(src);
                 if off + n == total {
-                    match self.cs.put(&mut self.disk, hash, &put_buf[..total]) {
+                    match self.cs.put(&mut *self.disk, hash, &put_buf[..total]) {
                         Ok(()) => reply[0] = total as u64,
                         Err(e) => reply[0] = 1u64 << 63 | e as u64,
                     }
@@ -156,7 +130,7 @@ impl StoreServer {
                 let start = w(0) as usize;
                 let max = (reply.len().saturating_sub(1)).min(MAX_DATA_WORDS) / 2;
                 let mut list = [0u8; MAX_DATA_WORDS * 8];
-                let n = self.cs.list(&mut self.disk, &mut list);
+                let n = self.cs.list(&mut *self.disk, &mut list);
                 let mut out = 0usize;
                 for i in start..n {
                     if out >= max { break; }
@@ -171,18 +145,18 @@ impl StoreServer {
                 let n = (w(0) as usize).min(16);
                 let mut keep = [0u64; 16];
                 for i in 0..n { keep[i] = w(1 + i); }
-                match self.cs.gc(&mut self.disk, &keep[..n]) {
+                match self.cs.gc(&mut *self.disk, &keep[..n]) {
                     Ok(rem) => { reply[0] = rem as u64; 1 }
                     Err(e) => { reply[0] = 1u64 << 63 | e as u64; 1 }
                 }
             }
             OP_GEN_CURRENT => {
-                match self.boot.current(&mut self.disk) {
+                match self.boot.current(&mut *self.disk) {
                     Some((gen, slot)) => {
                         reply[0] = 1;
                         reply[1] = gen;
                         reply[2] = slot as u64;
-                        let (_, len, ok) = self.boot.read_slot(&mut self.disk, slot).unwrap_or((0, 0, false));
+                        let (_, len, ok) = self.boot.read_slot(&mut *self.disk, slot).unwrap_or((0, 0, false));
                         reply[3] = len as u64;
                         reply[4] = if ok { 1 } else { 0 };
                         5
@@ -195,18 +169,18 @@ impl StoreServer {
                 let want = (w(1) as usize).min(MAX_DATA_WORDS * 8);
                 let want_slot = if words.len() > 2 { w(2) } else { 0xff };
                 let (gen, slot) = if want_slot < 2 {
-                    let g = match self.boot.read_slot(&mut self.disk, want_slot as u8) {
+                    let g = match self.boot.read_slot(&mut *self.disk, want_slot as u8) {
                         Some((g, _, ok)) if ok => g,
                         _ => { reply[0] = 1u64 << 63 | E_NOENT as u64; return 1; }
                     };
                     (g, want_slot as u8)
                 } else {
-                    match self.boot.current(&mut self.disk) {
+                    match self.boot.current(&mut *self.disk) {
                         Some(v) => v,
                         None => { reply[0] = 1u64 << 63 | E_NOENT as u64; return 1; }
                     }
                 };
-                let (_, len, ok) = match self.boot.read_slot(&mut self.disk, slot) {
+                let (_, len, ok) = match self.boot.read_slot(&mut *self.disk, slot) {
                     Some(v) => v,
                     None => { reply[0] = 1u64 << 63 | E_IO as u64; return 1; }
                 };
@@ -260,7 +234,7 @@ impl StoreServer {
                 let stage = unsafe { &mut *core::ptr::addr_of_mut!(STAGE) };
                 stage[off..off + n].copy_from_slice(src);
                 if off + n == total {
-                    let ok = self.boot.stage(&mut self.disk, slot, gen, &stage[..total]);
+                    let ok = self.boot.stage(&mut *self.disk, slot, gen, &stage[..total]);
                     reply[0] = if ok { total as u64 } else { 1u64 << 63 | E_IO as u64 };
                 } else {
                     reply[0] = (off + n) as u64;
@@ -270,7 +244,7 @@ impl StoreServer {
             OP_GEN_COMMIT => {
                 let gen = w(0);
                 let slot = w(1) as u8;
-                reply[0] = if self.boot.commit(&mut self.disk, gen, slot) { 1 } else { 1u64 << 63 | E_IO as u64 };
+                reply[0] = if self.boot.commit(&mut *self.disk, gen, slot) { 1 } else { 1u64 << 63 | E_IO as u64 };
                 1
             }
             OP_GEN_SWITCH => {
@@ -278,10 +252,10 @@ impl StoreServer {
                 // atomically rewriting the current pointer. If slot is not given
                 // (0xff), pick the inactive slot.
                 let gen = w(0);
-                let active = self.boot.current(&mut self.disk).map(|(_, s)| s).unwrap_or(1);
+                let active = self.boot.current(&mut *self.disk).map(|(_, s)| s).unwrap_or(1);
                 let slot_w = w(1);
                 let slot = if slot_w >= 2 { active ^ 1 } else { slot_w as u8 };
-                if self.boot.commit(&mut self.disk, gen, slot) {
+                if self.boot.commit(&mut *self.disk, gen, slot) {
                     reply[0] = 1;
                     reply[1] = gen;
                     reply[2] = slot as u64;
@@ -292,9 +266,9 @@ impl StoreServer {
                 }
             }
             OP_GEN_ROLLBACK => {
-                match self.boot.rollback(&mut self.disk) {
+                match self.boot.rollback(&mut *self.disk) {
                     Some(g) => {
-                        let slot = self.boot.current(&mut self.disk).map(|(_, s)| s).unwrap_or(0);
+                        let slot = self.boot.current(&mut *self.disk).map(|(_, s)| s).unwrap_or(0);
                         reply[0] = 1;
                         reply[1] = g;
                         reply[2] = slot as u64;
@@ -306,9 +280,9 @@ impl StoreServer {
             OP_READ_BLK => {
                 let blk = w(0) as usize;
                 let nblk = (w(1) as usize).min(1);
-                if nblk == 0 || blk >= self.disk.blocks { reply[0] = 1u64 << 63 | E_INVAL as u64; return 1; }
+                if nblk == 0 || blk >= self.disk.blocks() { reply[0] = 1u64 << 63 | E_INVAL as u64; return 1; }
                 let mut b = [0u8; BLOCK];
-                if !self.disk.read(blk, &mut b) { reply[0] = 1u64 << 63 | E_IO as u64; return 1; }
+                if !(*self.disk).read(blk, &mut b) { reply[0] = 1u64 << 63 | E_IO as u64; return 1; }
                 reply[0] = BLOCK as u64;
                 let dst = unsafe { core::slice::from_raw_parts_mut(reply.as_mut_ptr().add(1) as *mut u8, BLOCK) };
                 dst.copy_from_slice(&b);
@@ -316,11 +290,11 @@ impl StoreServer {
             }
             OP_WRITE_BLK => {
                 let blk = w(0) as usize;
-                if blk >= self.disk.blocks { reply[0] = 1u64 << 63 | E_INVAL as u64; return 1; }
+                if blk >= self.disk.blocks() { reply[0] = 1u64 << 63 | E_INVAL as u64; return 1; }
                 let mut b = [0u8; BLOCK];
                 let src = unsafe { core::slice::from_raw_parts(words.as_ptr().add(1) as *const u8, BLOCK) };
                 b.copy_from_slice(src);
-                reply[0] = if self.disk.write(blk, &b) { BLOCK as u64 } else { 1u64 << 63 | E_IO as u64 };
+                reply[0] = if (*self.disk).write(blk, &b) { BLOCK as u64 } else { 1u64 << 63 | E_IO as u64 };
                 1
             }
             _ => { reply[0] = 1u64 << 63 | E_INVAL as u64; 1 }
@@ -330,7 +304,7 @@ impl StoreServer {
     fn read_payload_chunk(&mut self, slot: u8, off: usize, out: &mut [u8]) -> Option<usize> {
         let st = self.boot.start + slot as u32 * self.boot.slot_blocks;
         let mut hdr_b = [0u8; BLOCK];
-        if !self.disk.read(st as usize, &mut hdr_b) { return None; }
+        if !(*self.disk).read(st as usize, &mut hdr_b) { return None; }
         let hdr = BootHeader::decode(&hdr_b)?;
         let total = hdr.payload_len as usize;
         if off >= total { return Some(0); }
@@ -341,7 +315,7 @@ impl StoreServer {
             let blk = st + 1 + (pos / BLOCK) as u32;
             let in_blk = pos % BLOCK;
             let mut b = [0u8; BLOCK];
-            if !self.disk.read(blk as usize, &mut b) { return None; }
+            if !(*self.disk).read(blk as usize, &mut b) { return None; }
             let m = (n - done).min(BLOCK - in_blk);
             out[done..done + m].copy_from_slice(&b[in_blk..in_blk + m]);
             done += m;

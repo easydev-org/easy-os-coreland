@@ -75,6 +75,14 @@ unsafe fn find_window(page_va: u64, did: u32) -> u64 {
 /// VA, or 0 when no matching window was granted.
 pub unsafe fn init(did: u32) -> u64 {
     let cap0 = startup::cap_slot(0).unwrap_or(0);
+    let cap1 = startup::cap_slot(1).unwrap_or(0);
+    init_caps(cap0, cap1, did)
+}
+
+/// Initialise the platform glue from explicit device / DMA capability slots
+/// (used by the root task `init`, which drives virtio-blk directly before the
+/// driver services exist).
+pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
     let mut page_va = 0u64;
     if cap0 != 0 {
         match e::debug_cap_identify(cap0) {
@@ -98,18 +106,16 @@ pub unsafe fn init(did: u32) -> u64 {
     }
     let mmio_va = if page_va != 0 { find_window(page_va, did) } else { 0 };
     MMIO_BASE.store(mmio_va, Ordering::Relaxed);
-    if let Some(cap) = startup::cap_slot(1) {
-        if cap != 0 {
-            let va = DMA_VA_FIXED;
-            let _ = e::frame_map(cap, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
-            let pa = e::frame_get_address(cap).unwrap_or(0);
-            let sz = 2u64 << 20;
-            DMA_VA.store(va, Ordering::Relaxed);
-            DMA_PA.store(pa, Ordering::Relaxed);
-            DMA_LEN.store(sz, Ordering::Relaxed);
-            DMA_OFF.store(0, Ordering::Relaxed);
-            DMA_FRAME.store(cap, Ordering::Relaxed);
-        }
+    if cap1 != 0 {
+        let va = DMA_VA_FIXED;
+        let _ = e::frame_map(cap1, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
+        let pa = e::frame_get_address(cap1).unwrap_or(0);
+        let sz = 2u64 << 20;
+        DMA_VA.store(va, Ordering::Relaxed);
+        DMA_PA.store(pa, Ordering::Relaxed);
+        DMA_LEN.store(sz, Ordering::Relaxed);
+        DMA_OFF.store(0, Ordering::Relaxed);
+        DMA_FRAME.store(cap1, Ordering::Relaxed);
     }
     mmio_va
 }
@@ -168,8 +174,35 @@ extern "C" fn h_now_us(_: *mut core::ffi::c_void) -> u64 {
     { easyrt::linux::mono_ns() / 1000 }
     #[cfg(not(target_os = "linux"))]
     {
+        // Use the arch counter directly: the clock page's `ns` field is only
+        // refreshed at each timer tick (10 ms), so polling it makes every
+        // `delay_us(50)` spin wait a full tick and slows virtio requests by
+        // ~1000x on KVM. `counter_hz` (offset 48) is calibrated at boot.
+        let hz = unsafe { core::ptr::read_volatile((CLOCK_VA + 48) as *const u64) };
+        if hz != 0 {
+            let c = arch_counter();
+            return (c as u128 * 1_000_000u128 / hz as u128) as u64;
+        }
         let ns = unsafe { core::ptr::read_volatile((CLOCK_VA + 56) as *const u64) };
         ns / 1000
+    }
+}
+
+#[inline]
+fn arch_counter() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    unsafe { core::arch::x86_64::_rdtsc() }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let v: u64;
+        core::arch::asm!("mrs {}, cntvct_el0", out(reg) v, options(nomem, nostack));
+        v
+    }
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        let v: u64;
+        core::arch::asm!("rdtime {}", out(reg) v, options(nomem, nostack));
+        v
     }
 }
 extern "C" fn h_delay_us(_: *mut core::ffi::c_void, us: u32) {
@@ -204,4 +237,75 @@ pub fn server_caps() -> Option<(u64, u64)> {
     let rep = startup::cap_slot(3)?;
     if ep == 0 || rep == 0 { return None; }
     Some((ep, rep))
+}
+
+
+/// A virtio-blk device driven directly through `virtio-core` and exposed as
+/// an `easy_svc::store::BlockDev` (512-byte blocks). Used by `init` (to read
+/// the boot manifest and service ELF images from the disk) and by `store`
+/// (which owns the disk after boot).
+pub struct VirtioBlk {
+    pub blocks: usize,
+}
+
+impl VirtioBlk {
+    /// Bring up virtio-blk on an already initialised `easy_virtio` device.
+    pub unsafe fn from_inited() -> Option<VirtioBlk> {
+        let cap = virtio_core::blk_dev::virtio_blk_capacity();
+        if cap == 0 { return None; }
+        let bs = virtio_core::blk_dev::virtio_blk_block_size() as u64;
+        let blocks = cap * 512 / if bs == 0 { 512 } else { bs };
+        Some(VirtioBlk { blocks: blocks as usize })
+    }
+
+    /// Read `len` bytes starting at 512-byte `sector` into `buf`.
+    pub unsafe fn read_at(&self, sector: u64, buf: &mut [u8]) -> bool {
+        if buf.is_empty() { return true; }
+        let mut done = 0usize;
+        while done < buf.len() {
+            let n = (buf.len() - done).min(32 * 1024);
+            let r = virtio_core::blk_dev::virtio_blk_read(sector + (done / 512) as u64,
+                buf[done..].as_mut_ptr(), n);
+            if r != n as i32 { return false; }
+            done += n;
+        }
+        true
+    }
+
+    /// Write `len` bytes starting at 512-byte `sector` from `buf`.
+    pub unsafe fn write_at(&self, sector: u64, buf: &[u8]) -> bool {
+        if buf.is_empty() { return true; }
+        let mut done = 0usize;
+        while done < buf.len() {
+            let n = (buf.len() - done).min(32 * 1024);
+            let r = virtio_core::blk_dev::virtio_blk_write(sector + (done / 512) as u64,
+                buf[done..].as_ptr(), n);
+            if r != n as i32 { return false; }
+            done += n;
+        }
+        true
+    }
+}
+
+impl easy_svc::store::BlockDev for VirtioBlk {
+    fn blocks(&self) -> usize { self.blocks }
+    fn read(&mut self, blk: usize, out: &mut [u8; 512]) -> bool {
+        if blk >= self.blocks { return false; }
+        unsafe { self.read_at(blk as u64, out) }
+    }
+    fn write(&mut self, blk: usize, data: &[u8; 512]) -> bool {
+        if blk >= self.blocks { return false; }
+        unsafe { self.write_at(blk as u64, data) }
+    }
+    fn read_bulk(&mut self, blk: usize, out: &mut [u8]) -> bool {
+        if blk + out.len() / 512 > self.blocks { return false; }
+        unsafe { self.read_at(blk as u64, out) }
+    }
+    fn write_bulk(&mut self, blk: usize, data: &[u8]) -> bool {
+        if blk + data.len() / 512 > self.blocks { return false; }
+        unsafe { self.write_at(blk as u64, data) }
+    }
+    fn flush(&mut self) {
+        unsafe { let _ = virtio_core::blk_dev::virtio_blk_flush(); }
+    }
 }

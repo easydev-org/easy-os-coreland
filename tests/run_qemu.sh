@@ -31,21 +31,19 @@ echo "[qemu] building kernel ($K)"
 ( cd "$K" && bash build.sh >/dev/null )
 echo "[qemu] building coreland services"
 ( cd "$ROOT" && cargo build --release --workspace --target "$TGT" >/dev/null )
-cargo build --release -p capcheck --target "$TGT" >/dev/null
+cargo build --release -p capcheck -p bigsvc --target "$TGT" >/dev/null
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer displayd virtio-gpu capcheck; do
+for b in init store console timer displayd virtio-gpu capcheck bigsvc; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" --check "$OUT/elfs" \
   2>&1 | sed 's/^/[qemu] /'
-"$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" "$OUT/elfs" \
+"$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" \
+  --disk "$OUT/disk.img" --disk-blocks 8192 "$OUT/elfs" \
   2>&1 | sed 's/^/[qemu] /'
-SIZE=$(stat -c%s "$OUT/manifest.bin")
-HEX=$(printf '0x%x' "$SIZE")
-PAYLOAD="easyos_payload=0x10000000:$HEX"
 
 # Run script executed either locally or in a KVM pod (paths relative to OUT).
 cat > "$OUT/run.sh" <<RUN
@@ -54,8 +52,8 @@ cd \$(dirname \$0)
 timeout ${QEMU_TIMEOUT:-20} qemu-system-x86_64 \
   -machine microvm,accel=kvm -cpu host -smp 2 -m 512M -nographic -no-reboot \
   -global virtio-mmio.force-legacy=false -device virtio-gpu-device \
-  -append '$PAYLOAD' \
-  -device loader,file=manifest.bin,addr=0x10000000,force-raw=on \
+  -drive id=hd0,file=disk.img,if=none,format=raw \
+  -device virtio-blk-device,drive=hd0 \
   -initrd elfs/init -kernel kernel.elf > serial.log 2>&1 || true
 RUN
 chmod +x "$OUT/run.sh"
@@ -77,7 +75,7 @@ else
   bash "$OUT/run.sh"
 fi
 
-if grep -aq "CAPCHECK_OK" "$OUT/serial.log"; then
+if grep -aq "CAPCHECK_OK" "$OUT/serial.log" && grep -aq "BIGSVC_OK" "$OUT/serial.log"; then
   echo "QEMU_INTEGRATION_PASS"
   exit 0
 fi

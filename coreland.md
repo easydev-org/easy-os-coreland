@@ -20,7 +20,7 @@ ring 5   userland                           ABI servers (linuxserver/darwinserve
 |---|---|---|
 | `easy-svc` | lib | shared service framework: capability slots/object creation, receive-slot IPC helpers, `Session`/`Server` loop + reply envelope, startup page, `FsSession` protocol, TCP terminal protocol (`easy_svc::net`), manifest format, `ServiceDecl`/`service.ncl` contract |
 | `easy-virtio` | lib | easyos `HalTable` glue for the external `virtio-core` crate (`easy-vm-virtio`) |
-| `easy-manifests` | host tool | Nickel `service.ncl` + ELF `.easy_svc_meta` → `EASYSVM2` manifest + optional three-region A/B boot disk/payload |
+| `easy-manifests` | host tool | Nickel `service.ncl` + ELF `.easy_svc_meta` → `EASYSVM2` manifest + three-region A/B virtio-blk boot disk |
 | `init` | root task | the single root task: parses `EASYSVM2`, creates child VSpaces/CNodes/TCBs/SCs, maps images + startup pages, grants caps, spawns services |
 | `virtio-blk/net/gpu/input/rng/serial/scsi/p9/vsock/balloon/snd` | drivers | virtio-mmio device servers on `virtio-core`; each declares its virtio DeviceID; **only these hold device untyped Frames and DMA** |
 | `store` | server | persistent content-addressed store + A/B generation manager (`IF_STORE`) over a boot-disk Frame |
@@ -61,6 +61,7 @@ bash scripts/test.sh          # host unit tests + 3 bare-metal targets + manifes
 * Platform mechanism services (PCI/ECAM, IRQ/MSI routing, IOMMU/DMA, power/ACPI)
   are not split out yet; `init` currently scans device untypeds directly.
 * `store` maps a fixed 2 MiB boot-disk Frame; align with the declared
-  `boot_disk` size bits.
+  `device_untyped` (virtio DeviceID 2) + a DMA arena Frame; `init` drives the
+  same device directly to read the manifest/images before spawning `store`.
 * aarch64/riscv64 DTB virtio scan needs on-hardware verification (the x86
   microvm path is the one exercised so far).

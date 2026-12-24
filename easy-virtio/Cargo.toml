@@ -9,4 +9,7 @@ path = "src/lib.rs"
 [dependencies]
 easyrt = { workspace = true }
 easy-svc = { path = "../easy-svc" }
+[target.'cfg(target_os = "none")'.dependencies]
 virtio-core = { workspace = true, features = ["freestanding"] }
+[target.'cfg(not(target_os = "none"))'.dependencies]
+virtio-core = { workspace = true, features = ["std"] }

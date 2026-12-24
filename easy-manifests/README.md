@@ -20,12 +20,12 @@ capability requirements (`OwnEndpoint`, `OwnReply`, `Interface(kind)`,
 `DeviceUntyped(n)`, `AllocFrame(bits)`). `init` wires those capabilities into
 the child's CNode at startup slots 16+ (see `docs/migration.md`).
 
-## Note on the boot payload
+## Boot disk
 
-A real multi-server boot needs the ELF images inside the payload, not just the
-metadata. The manifest built from an ELF directory embeds each ELF image and
-records its entry point from the ELF header. For quick single-service boots in
-QEMU the current boot path still loads `init` itself as `-initrd`; use the
-manifest payload and a proper `init` image once `init` is also packaged into
-the payload (boot-payload Frame caps are already implemented in the kernel and
-`init` maps them).
+There is no boot payload. The kernel passes only the root task (`init`) ELF;
+the manifest and every service ELF live on a three-region virtio-blk boot disk
+built with `--disk out.img`. `init` reads the manifest and the images from the
+disk content store (keyed by `image_hash`) and drives the virtio-blk device
+directly through seL4 device/DMA capabilities; `store` then owns the disk at
+runtime. The manifest records each service's `image_hash` and `image_len`;
+the image bytes are not embedded in the manifest when `--disk` is used.

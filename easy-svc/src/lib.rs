@@ -104,7 +104,7 @@ pub mod manifest {
     pub const MAGIC_V1: u64 = u64::from_le_bytes(*b"EASYSVM1");
     pub const FLAG_PERSIST: u32 = 1 << 0;
     // Re-export the declarative service-declaration cap flags (single source).
-    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_BOOT_DISK, CAP_UNTYPED};
+    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_UNTYPED};
     pub const HEADER_WORDS: usize = 2;
     /// Version-2 record: 104 bytes. Layout (little-endian):
     ///   u32 name_off, u32 name_len, u32 flags, u32 argc,
@@ -115,25 +115,19 @@ pub mod manifest {
     ///   u64 image_hash
     pub const RECORD_BYTES: usize = 104;
     pub const RECORD_BYTES_V1: usize = 48;
-    // Header word 3 (bytes 24..32): u32 payload flags, u32 boot-disk offset.
-    /// Payload carries a boot disk image for the `store` service.
-    pub const PFLAG_DISK: u32 = 1 << 0;
+    // Header word 3 (bytes 24..32): u32 boot flags, u32 reserved.
     /// On boot, activate the staged next generation (A/B switch demo).
     pub const PFLAG_SWITCH: u32 = 1 << 1;
 
-    /// Set the payload flags / embedded boot-disk offset in a v2 manifest.
-    pub fn set_payload_disk(out: &mut [u8], flags: u32, disk_off: u32) {
+    /// Set the boot flags in a v2 manifest header (word 3).
+    pub fn set_boot_flags(out: &mut [u8], flags: u32) {
         if out.len() < HEADER_BYTES { return; }
         out[24..28].copy_from_slice(&flags.to_le_bytes());
-        out[28..32].copy_from_slice(&disk_off.to_le_bytes());
+        out[28..32].copy_from_slice(&0u32.to_le_bytes());
     }
-    pub fn payload_flags(out: &[u8]) -> u32 {
+    pub fn boot_flags(out: &[u8]) -> u32 {
         if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM2" { return 0; }
         u32::from_le_bytes([out[24], out[25], out[26], out[27]])
-    }
-    pub fn payload_disk_off(out: &[u8]) -> u32 {
-        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM2" { return 0; }
-        u32::from_le_bytes([out[28], out[29], out[30], out[31]])
     }
 
     /// Per-service build input for `build_v2`.
@@ -154,6 +148,9 @@ pub mod manifest {
         pub restart: u8,
         /// Content hash of the ELF image (0 if absent).
         pub image_hash: u64,
+        /// ELF image byte length (the image bytes live in the content store
+        /// keyed by `image_hash`, not in the manifest).
+        pub image_len: u32,
     }
 
     /// Decoded v2 record for init / tools.
@@ -220,7 +217,7 @@ pub mod manifest {
             put32(out, b, name_off); put32(out, b + 4, s.name.len() as u32);
             put32(out, b + 8, s.flags); put32(out, b + 12, 1);
             out[b + 16..b + 24].copy_from_slice(&s.entry.to_le_bytes());
-            put32(out, b + 24, img_off as u32); put32(out, b + 28, 0);
+            put32(out, b + 24, img_off as u32); put32(out, b + 28, s.image_len);
             put32(out, b + 32, argv_off as u32); put32(out, b + 36, cap_off as u32);
             put32(out, b + 40, s.caps.len() as u32); put32(out, b + 44, s.provides);
             put32(out, b + 48, ver_off); put32(out, b + 52, s.version.len() as u32);
@@ -337,19 +334,19 @@ pub mod manifest {
 }
 
 pub mod loader {
-    /// VA where `init` maps the boot payload Frame caps (manifest/archive);
-    /// frames are mapped consecutively, one page each, read-only.
-    #[cfg(target_arch = "riscv64")]
-    pub const PAYLOAD_VA: u64 = 0x24_0000_0000;
-    #[cfg(not(target_arch = "riscv64"))]
-    pub const PAYLOAD_VA: u64 = 0x88_0000_0000;
-    /// Static-PIE user image load base: 2 MiB aligned, so the whole image can
-    /// live in a single large frame mapped with one `Page_Map`.
+    /// Static-PIE user image load base: 2 MiB aligned, mapped in 2 MiB large
+    /// frames from the boot untyped as `Page_Map`s (as many as the ELF needs).
     #[cfg(target_arch = "riscv64")]
     pub const IMAGE_BASE: u64 = 0x20_0000_0000;
     #[cfg(not(target_arch = "riscv64"))]
     pub const IMAGE_BASE: u64 = 0x80_0000_0000;
-    pub const IMAGE_SIZE: u64 = 0x20_0000; // 2 MiB
+    /// Maximum service image span reserved below the stack. `init` maps only
+    /// the frames the ELF actually needs, so a service with an embedded rootfs
+    /// (> 2 MiB) is supported without making every service pay for the gap.
+    pub const IMAGE_SIZE: u64 = 0x1_000_000; // 16 MiB (8 x 2 MiB frames)
+    /// Large-page frame size used for service images.
+    pub const IMAGE_FRAME_SIZE: u64 = 0x20_0000; // 2 MiB
+    pub const IMAGE_FRAMES: usize = (IMAGE_SIZE / IMAGE_FRAME_SIZE) as usize;
     pub const STACK_BASE: u64 = IMAGE_BASE + IMAGE_SIZE;
     pub const STACK_SIZE: u64 = 0x20_0000;
     pub const STARTUP_BASE: u64 = IMAGE_BASE + IMAGE_SIZE + STACK_SIZE;
@@ -417,13 +414,13 @@ mod tests {
                 name: b"virtio-gpu", version: b"0.1.0", deps: b"", flags: 0,
                 entry: 0x80_0000_1000, argv: b"", env: b"A=1\0", caps: &caps, provides: 0x100,
                 sc_budget: 100, sc_period: 100, priority: 200, restart: service::RESTART_ALWAYS,
-                image_hash: 0xdead_beef_cafe_1234,
+                image_hash: 0xdead_beef_cafe_1234, image_len: 9,
             },
             manifest::ServiceSpec {
                 name: b"displayd", version: b"0.2.0", deps: b"virtio-gpu", flags: manifest::FLAG_PERSIST,
                 entry: 0x80_0000_2000, argv: b"--x\0", env: b"B=2\0", caps: &caps[..1], provides: 0x4100,
                 sc_budget: 50, sc_period: 100, priority: 150, restart: service::RESTART_ON_FAULT,
-                image_hash: 0x1111,
+                image_hash: 0x1111, image_len: 10,
             },
         ];
         let mut end = manifest::build_v2(&mut buf, &specs, 7).unwrap();

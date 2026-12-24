@@ -53,13 +53,13 @@ done
 strings "$FIX/nickel-sys.bin" > "$FIX/nickel-sys.strings"
 grep -q 'DISPLAY_GEO=128:96:32' "$FIX/nickel-sys.strings"
 # Persistent store disk: three-region disk image with generation 1 active and
-# generation 2 staged in the inactive A/B slot, embedded in the boot payload.
+# generation 2 staged in the inactive A/B slot. The disk is the only boot
+# medium for the manifest and service ELF images (no boot payload).
 if [ -x "$ELFDIR/store" ]; then
   ./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests \
     "$FIX/gen1.bin" --nickel examples/system.ncl \
-    --disk "$FIX/disk.img" --payload "$FIX/payload.bin" --switch \
+    --disk "$FIX/disk.img" --switch \
     --next-nickel examples/system-gen2.ncl "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
   test -s "$FIX/disk.img"
-  test -s "$FIX/payload.bin"
 fi
 echo "SERVERS_TESTS_PASS"

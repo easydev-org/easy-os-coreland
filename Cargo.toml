@@ -28,6 +28,7 @@ members = [
     "displayd",
     "store",
     "tests/capcheck",
+    "tests/bigsvc",
 ]
 
 [profile.release]

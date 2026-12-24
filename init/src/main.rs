@@ -28,8 +28,9 @@ use easyrt as e;
 use easy_svc::{caps, loader, manifest, startup};
 use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK, CAP_UNTYPED};
 
-/// VA where the boot payload (manifest/archive) Frame caps are mapped.
-const PAYLOAD_VA: u64 = loader::PAYLOAD_VA;
+/// VA in init's VSpace where the active manifest read from the boot disk is
+/// mapped (one 2 MiB scratch frame).
+const DISK_MANIFEST_VA: u64 = 0x88_0000_0000;
 
 /// Embedded manifest frame VA (the kernel maps root-task frames at fixed VAs
 /// only for the bootinfo page; a manifest frame is handed to init as a
@@ -41,6 +42,11 @@ const STARTUP_CAP0: u64 = caps::STARTUP_CAP_BASE;
 const STARTUP_CAP1: u64 = caps::STARTUP_CAP_BASE + 1;
 
 static mut MANIFEST_VA: u64 = 0;
+/// Scratch VA where init maps a contiguous run of 2 MiB frames to stage a
+/// service ELF image read from the boot disk (reused for every service; not
+/// BSS, so init's root-task image stays small).
+const IMG_SCRATCH_VA: u64 = 0x89_0000_0000;
+const IMG_SCRATCH_FRAMES: usize = 8; // 16 MiB staging window
 
 /// Slot of the n-th device untyped in BootInfo (isDevice=1), if any.
 fn device_untyped_slot(n: u64) -> Option<u64> {
@@ -136,8 +142,12 @@ unsafe fn scan_virtio_untyped(slot: u64, base: u64, size: u64, want_base: u64) {
             page = p + 0x1000;
             continue;
         }
-        if e::frame_map(frame, e::SELF_VSPACE, VIRTIO_SCAN_VA, e::CAP_READ_WRITE, 0).is_ok() {
-            let w = VIRTIO_SCAN_VA as *const u32;
+        // Each scanned page gets its own VA slot: seL4 Frame caps never move
+        // once mapped, and scanning many 4 KiB pages at one VA would fail with
+        // DeleteFirst when a new frame is mapped over an old, still-live one.
+        let page_va = VIRTIO_SCAN_VA + ((p - want_base) & 0x3fff) * 0x1000;
+        if e::frame_map(frame, e::SELF_VSPACE, page_va, e::CAP_READ_WRITE, 0).is_ok() {
+            let w = page_va as *const u32;
             let mut off = 0u64;
             let mut any = false;
             while off < 0x1000 {
@@ -187,11 +197,13 @@ unsafe fn scan_virtio_devices() {
             for _pg in 0..pages.min(16) {
                 if VIRTIO_N >= 32 { break; }
                 let frame = match caps::create_frame_from(slot) { Ok(f) => f, Err(_) => break };
-                if e::frame_map(frame, e::SELF_VSPACE, VIRTIO_SCAN_VA, e::CAP_READ_WRITE, 0).is_err() {
+                let paddr = e::frame_get_address(frame).unwrap_or(0);
+                let page_va = VIRTIO_SCAN_VA + ((paddr >> 12) & 0x3f) * 0x1000;
+                if e::frame_map(frame, e::SELF_VSPACE, page_va, e::CAP_READ_WRITE, 0).is_err() {
                     let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
                     continue;
                 }
-                let p = VIRTIO_SCAN_VA as *const u32;
+                let p = page_va as *const u32;
                 let mut off = 0u64;
                 while off < 0x1000 {
                     let w = p.add((off / 4) as usize);
@@ -292,10 +304,8 @@ struct IfaceEp {
 
 struct Svc<'a> {
     name: &'a [u8],
-    flags: u32,
     entry: u64,
-    img_off: usize,
-    img_len: usize,
+    image_len: usize,
     argv: &'a [u8],
     argv_len: usize,
     env: &'a [u8],
@@ -304,7 +314,6 @@ struct Svc<'a> {
     sc_budget: u64,
     sc_period: u64,
     priority: u8,
-    restart: u8,
     image_hash: u64,
 }
 
@@ -335,7 +344,7 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
     let _ = rb;
     let name_off = rd32(va, base) as usize;
     let name_len = rd32(va, base + 4) as usize;
-    let flags = rd32(va, base + 8);
+    let _flags = rd32(va, base + 8);
     let _argc = rd32(va, base + 12) as usize;
     let entry = rd64(va, base + 16);
     let img_off = rd32(va, base + 24) as usize;
@@ -359,8 +368,8 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
             let argv_len = if env_off > argv_off { env_off - argv_off } else { 0 };
             Svc {
                 name: core::slice::from_raw_parts(p.add(name_off), name_len),
-                flags, entry,
-                img_off, img_len,
+                entry,
+                image_len: img_len,
                 argv: core::slice::from_raw_parts(p.add(argv_off), argv_len),
                 argv_len,
                 env: core::slice::from_raw_parts(p.add(env_off), env_len),
@@ -369,60 +378,28 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
                 sc_budget: rd64(va, base + 64),
                 sc_period: rd64(va, base + 72),
                 priority: rd32(va, base + 80) as u8,
-                restart: rd32(va, base + 84) as u8,
                 image_hash: rd64(va, base + 88),
             }
         } else {
             Svc {
                 name: core::slice::from_raw_parts(p.add(name_off), name_len),
-                flags, entry,
-                img_off, img_len,
+                entry,
+                image_len: img_len,
                 argv: core::slice::from_raw_parts(p.add(argv_off), 64),
                 argv_len: 64,
                 env: &[],
                 env_len: 0,
                 caps: core::slice::from_raw_parts(p.add(cap_off) as *const u64, cap_n),
-                sc_budget: 0, sc_period: 0, priority: 0, restart: 1, image_hash: 0,
+                sc_budget: 0, sc_period: 0, priority: 0, image_hash: 0,
             }
         }
     };
     (s, provides)
 }
 
-/// Boot disk image carried in the boot payload (manifest header flags/offset).
-fn payload_disk() -> Option<(u32, usize)> {
-    let va = unsafe { MANIFEST_VA } as usize;
-    if va == 0 { return None; }
-    let flags = rd32(va, 24);
-    if flags & manifest::PFLAG_DISK == 0 { return None; }
-    let off = rd32(va, 28);
-    let (_, _, size) = unsafe { e::boot_payload()? };
-    if off == 0 || (off as u64) + 4096 > size { return None; }
-    Some((off, size.saturating_sub(off as u64) as usize))
-}
-
-/// Copy a boot-disk chunk [off, off+len) into `dst` (a Frame mapped in init's
-/// VSpace). Returns bytes copied (word-aligned by the caller).
-unsafe fn copy_disk_into(dst: *mut u8, off: usize, len: usize) -> bool {
-    let (disk_off, _sz) = match payload_disk() { Some(v) => v, None => return false };
-    let va = MANIFEST_VA as usize;
-    let src = (va + disk_off as usize + off) as *const u8;
-    // src was mapped read-only by the kernel frame cap; copy word-wise.
-    let mut i = 0usize;
-    while i + 8 <= len {
-        let w = core::ptr::read_volatile(src.add(i) as *const u64);
-        core::ptr::write_volatile(dst.add(i) as *mut u64, w);
-        i += 8;
-    }
-    while i < len { core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i))); i += 1; }
-    true
-}
-
 const STORE_BUF_VA: u64 = 0x7500_0000_0000;
 /// Per-service BootInfo page VA (read-only in the child VSpace).
 const CHILD_BOOTINFO_VA: u64 = 0x87_0000_0000;
-/// VA in init where the manifest read from the store service is mapped.
-const STORE_MANIFEST_VA: u64 = 0x7500_2000_0000;
 
 /// Map a frame cap into init's VSpace at a scratch VA, run `f` with the VA,
 /// then unmap the copy (the original cap stays for the child).
@@ -442,22 +419,51 @@ unsafe fn with_frame_map(cap: u64, va: u64, write: bool, f: impl FnOnce(u64)) ->
     true
 }
 
-/// Copy the boot disk into a freshly allocated Frame of `size_bits` and return
-/// the frame cap slot (granted to the store service as BootDisk).
-unsafe fn make_boot_disk_frame(size_bits: u64) -> Option<u64> {
-    let (_, sz) = payload_disk()?;
-    let frame = alloc_init_frame(size_bits)?;
-    let total = (1usize << size_bits).min(sz.max(4096));
-    let ok = with_frame_map(frame, STORE_BUF_VA, true, |va| {
-        copy_disk_into(va as *mut u8, 0, total);
-    });
-    if !ok { return None; }
-    Some(frame)
+/// Validate an ELF64 image and return the number of 2 MiB image frames its
+/// PT_LOAD segments need (relative to `loader::IMAGE_BASE`). Returns None for
+/// a malformed ELF or an image larger than `loader::IMAGE_SIZE`.
+fn elf_image_frames(img: *const u8, len: usize) -> Option<usize> {
+    unsafe {
+        if len < 64 || core::slice::from_raw_parts(img, 4) != b"\x7fELF" { return None; }
+        let g16 = |o: usize| u16::from_le_bytes([core::ptr::read_volatile(img.add(o)), core::ptr::read_volatile(img.add(o + 1))]) as usize;
+        let g32 = |o: usize| u32::from_le_bytes([core::ptr::read_volatile(img.add(o)), core::ptr::read_volatile(img.add(o + 1)), core::ptr::read_volatile(img.add(o + 2)), core::ptr::read_volatile(img.add(o + 3))]) as usize;
+        let g64 = |o: usize| -> u64 {
+            let mut b = [0u8; 8];
+            for i in 0..8 { b[i] = core::ptr::read_volatile(img.add(o + i)); }
+            u64::from_le_bytes(b)
+        };
+        let phoff = g64(0x20) as usize;
+        let phentsize = g16(0x36);
+        let phnum = g16(0x38);
+        if phoff == 0 || phentsize < 56 { return None; }
+        let mut max_end = 0usize;
+        let mut loaded = 0usize;
+        for i in 0..phnum {
+            let ph = phoff + i * phentsize;
+            if ph + 56 > len { return None; }
+            if g32(ph) != 1 { continue; } // PT_LOAD
+            let off = g64(ph + 8) as usize;
+            let vaddr = g64(ph + 16);
+            let filesz = g64(ph + 32) as usize;
+            let memsz = g64(ph + 40) as usize;
+            if memsz < filesz || off + filesz > len { return None; }
+            let rel = vaddr.checked_sub(loader::IMAGE_BASE)? as usize;
+            let end = rel.checked_add(memsz)?;
+            if end > max_end { max_end = end; }
+            loaded += 1;
+        }
+        if loaded == 0 { return None; }
+        let fsz = loader::IMAGE_FRAME_SIZE as usize;
+        let frames = ((max_end + fsz - 1) / fsz).max(1);
+        if frames > loader::IMAGE_FRAMES { return None; }
+        Some(frames)
+    }
 }
 
-/// Copy an ELF64 image's PT_LOAD segments into a frame mapped at
-/// `loader::IMAGE_BASE` (vaddr - IMAGE_BASE). Returns false on a malformed ELF.
-fn load_elf_segments(img: *const u8, len: usize, dst: *mut u8) -> bool {
+/// Copy an ELF64 image's PT_LOAD segments into the image frames mapped at
+/// `dst` (frame `i` at `dst + i * IMAGE_FRAME_SIZE`). Returns false on a
+/// malformed ELF or a segment outside the mapped image frames.
+fn load_elf_segments(img: *const u8, len: usize, dst: *mut u8, frames: usize) -> bool {
     unsafe {
         if len < 64 || core::slice::from_raw_parts(img, 4) != b"\x7fELF" { return false; }
         let g16 = |o: usize| u16::from_le_bytes([core::ptr::read_volatile(img.add(o)), core::ptr::read_volatile(img.add(o + 1))]) as usize;
@@ -471,6 +477,7 @@ fn load_elf_segments(img: *const u8, len: usize, dst: *mut u8) -> bool {
         let phentsize = g16(0x36);
         let phnum = g16(0x38);
         if phoff == 0 || phentsize < 56 { return false; }
+        let limit = frames * loader::IMAGE_FRAME_SIZE as usize;
         let mut loaded = 0usize;
         for i in 0..phnum {
             let ph = phoff + i * phentsize;
@@ -482,7 +489,7 @@ fn load_elf_segments(img: *const u8, len: usize, dst: *mut u8) -> bool {
             let memsz = g64(ph + 40) as usize;
             if memsz < filesz || off + filesz > len { return false; }
             let rel = match vaddr.checked_sub(loader::IMAGE_BASE) {
-                Some(r) if (r as usize) + memsz <= loader::IMAGE_SIZE as usize => r as usize,
+                Some(r) if (r as usize) + memsz <= limit => r as usize,
                 _ => return false,
             };
             if filesz > 0 {
@@ -501,7 +508,7 @@ fn fail_at(tag: u8) -> Option<u64> {
     None
 }
 
-fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides: u32, init_eps: &mut [IfaceEp; 32], init_ep_n: &mut usize) -> Option<u64> {
+fn spawn(img_src: *const u8, img_len: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides: u32, init_eps: &mut [IfaceEp; 32], init_ep_n: &mut usize) -> Option<u64> {
     unsafe {
         // New VSpace root (per-arch object type).
         #[cfg(target_arch = "x86_64")]
@@ -536,47 +543,50 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
 
         // Image + stack frames from the boot untyped.
         // 2 MiB large page frames (size bits 21); the 1 GiB types are bits 30.
+        // A service image may span several 2 MiB frames (e.g. a >2 MiB static
+        // ELF embedding a rootfs): map only the frames its segments use.
         #[cfg(target_arch = "x86_64")]
         let (fty, fsize) = (e::OT_X86_LARGE_PAGE, 21u64);
         #[cfg(target_arch = "aarch64")]
         let (fty, fsize) = (e::OT_ARM_LARGE_PAGE, 21u64);
         #[cfg(target_arch = "riscv64")]
         let (fty, fsize) = (e::OT_RISCV_MEGA_PAGE, 21u64);
-        let img = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'3') };
+        let src = img_src;
+        let src_len = img_len;
+        let frames = match elf_image_frames(src, src_len) { Some(v) => v, None => return fail_at(b'k') };
         let stack = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'4') };
-
-        // Map image + stack into the child VSpace.
-        if e::frame_map(img, vspace, loader::IMAGE_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'5'); }
         if e::frame_map(stack, vspace, loader::STACK_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'6'); }
 
-        // Copy the ELF bytes into the image frame through our own mapping of
-        // the same frame (map into init's VSpace temporarily). For bootung
-        // untyped frames we map directly in init's VSpace at a fixed VA.
-        // seL4: a Frame cap maps at exactly one VA; copy the cap to map the
-        // same frame into init's own VSpace for the ELF copy.
-        // Scratch VA in init's own VSpace for copying the ELF into the frame:
-        // must not overlap the 2 MiB huge mapping at 0x7000_0000_0000 nor the
-        // startup-page scratch at 0x7000_0000_1000.
+        // Map each image frame into the child VSpace at IMAGE_BASE + i * 2 MiB,
+        // and (via a copied cap) temporarily into init's own VSpace at a scratch
+        // VA, zero it, then load the ELF segments into it. seL4: a Frame cap
+        // maps at exactly one VA per VSpace.
         let scratch = 0x7600_0000_0000u64;
-        let img_copy = caps::alloc_slot();
-        if e::cnode_copy(img_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, img, e::ROOT_DEPTH as u64,
-                         e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'j'); }
-        match e::frame_map(img_copy, e::SELF_VSPACE, scratch, e::CAP_READ_WRITE, 0) {
-            Ok(()) => {}
-            Err(er) => { e::console_write(b"[init] img map err "); put_num(er as u64); e::console_write(b"\n"); return fail_at(b'k'); }
+        let fsz = loader::IMAGE_FRAME_SIZE;
+        let mut img_copies = [0u64; 8];
+        for i in 0..frames {
+            let img = match caps::create(fty, fsize) { Ok(v) => v, Err(_) => return fail_at(b'3') };
+            if e::frame_map(img, vspace, loader::IMAGE_BASE + (i as u64) * fsz, e::CAP_READ_WRITE, 0).is_err() {
+                return fail_at(b'5');
+            }
+            let img_copy = caps::alloc_slot();
+            if e::cnode_copy(img_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, img, e::ROOT_DEPTH as u64,
+                             e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'j'); }
+            match e::frame_map(img_copy, e::SELF_VSPACE, scratch + (i as u64) * fsz, e::CAP_READ_WRITE, 0) {
+                Ok(()) => {}
+                Err(er) => { e::console_write(b"[init] img map err "); put_num(er as u64); e::console_write(b"\n"); return fail_at(b'k'); }
+            }
+            img_copies[i] = img_copy;
+            core::ptr::write_bytes((scratch + (i as u64) * fsz) as *mut u8, 0, fsz as usize);
         }
-        let src = (va as *const u8).add(svc.img_off);
-        let src_len = svc.img_len;
-        // The image is part of the same manifest blob mapped at PAYLOAD_VA.
+        // The image was read from the disk content store into `src`.
         // Load PT_LOAD segments at their virtual addresses (file offsets do not
-        // generally equal vaddr - IMAGE_BASE); zero the frame first.
-        let dst = scratch as *mut u8;
-        core::ptr::write_bytes(dst, 0, loader::IMAGE_SIZE as usize);
-        if !load_elf_segments(src, src_len, dst as *mut u8) {
+        // generally equal vaddr - IMAGE_BASE).
+        if !load_elf_segments(src, src_len, scratch as *mut u8, frames) {
             return fail_at(b'k');
         }
-        // Unmap the scratch copy so the next service can reuse the VA.
-        let _ = e::frame_unmap(img_copy);
+        // Unmap the scratch copies so the next service can reuse the VAs.
+        for i in 0..frames { let _ = e::frame_unmap(img_copies[i]); }
 
         // TCB + SC.
         let tcb = match caps::create(e::OT_TCB, 0) { Ok(v) => v, Err(_) => return fail_at(b'8') };
@@ -666,9 +676,6 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
             } else if cap & startup::CAP_ALLOC_FRAME != 0 {
                 let bits = cap & 0xff;
                 match alloc_init_frame(bits) { Some(s) => s, None => continue }
-            } else if cap & startup::CAP_BOOT_DISK != 0 {
-                let bits = cap & 0xff;
-                match make_boot_disk_frame(bits) { Some(s) => s, None => alloc_init_frame(bits)? }
             } else if cap & CAP_UNTYPED != 0 {
                 let bits = cap & 0xff;
                 let ut = ram_untyped_slot()?;
@@ -790,38 +797,82 @@ fn spawn(va: usize, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, provides:
     }
 }
 
+
 fn main() -> ! {
     unsafe {
-        // Manifest: the kernel grants the boot payload (manifest/archive) as
-        // one Frame cap per page via BootInfo (BI_BOOT_PAYLOAD_SLOT/PAGES/SIZE).
-        // Map each page read-only at PAYLOAD_VA and parse the manifest there.
-        let mut va = 0u64;
-        if let Some((slot, pages, _size)) = e::boot_payload() {
-            for i in 0..pages.min(512) {
-                let at = PAYLOAD_VA + i * 0x1000;
-                if e::frame_map(slot + i, e::SELF_VSPACE, at, e::CAP_READ, 0).is_ok() {
-                    if i == 0 { va = PAYLOAD_VA; }
-                } else {
-                    break;
+        e::console_write(b"[init] boot: disk-only (seL4 boot model, no boot payload)\n");
+        // The kernel only starts the root task ELF. Every service image and
+        // the manifest live on the virtio-blk disk; init drives virtio-blk
+        // directly with seL4 device/DMA Frame caps before spawning `store`,
+        // which then owns the same disk device.
+        scan_virtio_devices();
+        let dev_frame = match virtio_device_frame(2) {
+            Some(f) => f,
+            None => { e::console_write(b"[init] no virtio-blk device\n"); e::exit(1); }
+        };
+        let dma = match alloc_init_frame(21) {
+            Some(f) => f,
+            None => { e::console_write(b"[init] no DMA frame\n"); e::exit(1); }
+        };
+        let base = easy_virtio::init_caps(dev_frame, dma, 2);
+        if base == 0 {
+            e::console_write(b"[init] virtio-blk window not found\n");
+            e::exit(1);
+        }
+        if virtio_core::blk_dev::virtio_blk_init(easy_virtio::hal(), base as usize) != 0 {
+            e::console_write(b"[init] virtio-blk init failed\n");
+            e::exit(1);
+        }
+        let mut dev = match easy_virtio::VirtioBlk::from_inited() {
+            Some(v) => v,
+            None => { e::console_write(b"[init] virtio-blk unavailable\n"); e::exit(1); }
+        };
+        let layout = match easy_svc::store::Layout::read(&mut dev) {
+            Some(l) => l,
+            None => { e::console_write(b"[init] no store disk superblock\n"); e::exit(1); }
+        };
+        let boot = easy_svc::store::Boot::new(&layout);
+        let (cur_gen, cur_slot) = match boot.current(&mut dev) {
+            Some(v) => v,
+            None => { e::console_write(b"[init] no active disk generation\n"); e::exit(1); }
+        };
+        // Read the active manifest from the boot region into a scratch frame.
+        let mframe = match alloc_init_frame(21) {
+            Some(f) => f,
+            None => { e::console_write(b"[init] no manifest frame\n"); e::exit(1); }
+        };
+        let mc = caps::alloc_slot();
+        let mapped = e::cnode_copy(mc, e::ROOT_DEPTH as u64, e::SELF_CNODE, mframe, e::ROOT_DEPTH as u64,
+                                   e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
+            && e::frame_map(mc, e::SELF_VSPACE, DISK_MANIFEST_VA, e::CAP_READ_WRITE, 0).is_ok();
+        if !mapped { e::console_write(b"[init] manifest frame map failed\n"); e::exit(1); }
+        let mbuf = core::slice::from_raw_parts_mut(DISK_MANIFEST_VA as *mut u8, 2 << 20);
+        let (gen, mlen) = match boot.read_payload(&mut dev, cur_slot, mbuf) {
+            Some(v) => v,
+            None => { e::console_write(b"[init] disk manifest read failed\n"); e::exit(1); }
+        };
+        let _ = gen;
+        e::console_write(b"[init] disk manifest: generation="); put_num(cur_gen);
+        e::console_write(b" slot="); put_num(cur_slot as u64);
+        e::console_write(b" bytes="); put_num(mlen as u64);
+        e::console_write(b"\n");
+        let va = DISK_MANIFEST_VA as usize;
+        MANIFEST_VA = va as u64;
+        let (n, generation, v2) = match parse(va) {
+            Some(v) => v, None => { e::console_write(b"[init] bad manifest\n"); e::exit(1); }
+        };
+        let mflags = manifest::boot_flags(&mbuf[..mlen]);
+        // Optional A/B switch: activate the staged slot straight on the disk.
+        if (mflags & manifest::PFLAG_SWITCH) != 0 {
+            let other = cur_slot ^ 1;
+            if let Some((og, _, ok)) = boot.read_slot(&mut dev, other) {
+                if ok && boot.commit(&mut dev, og, other) {
+                    e::console_write(b"[init] generation switch: ");
+                    put_num(generation); e::console_write(b" -> "); put_num(og);
+                    e::console_write(b" (slot "); put_num(other as u64); e::console_write(b")\n");
                 }
             }
         }
-        if va == 0 {
-            // Legacy fallback: manifest Frame cap granted at slot 16.
-            let mcap = STARTUP_CAP0;
-            if e::debug_cap_identify(mcap) != 0 {
-                let at = PAYLOAD_VA;
-                if e::frame_map(mcap, e::SELF_VSPACE, at, e::CAP_READ, 0).is_ok() { va = at; }
-            }
-        }
-        if va == 0 {
-            e::console_write(b"[init] no manifest payload; idle\n");
-            loop { e::yield_now(); }
-        }
-        MANIFEST_VA = va;
-        let (n, generation, v2) = match parse(va as usize) {
-            Some(v) => v, None => { e::console_write(b"[init] bad manifest\n"); e::exit(1); }
-        };
         e::console_write(b"[init] manifest parsed, generation=");
         put_num(generation);
         e::console_write(b" services=");
@@ -829,101 +880,75 @@ fn main() -> ! {
         e::console_write(if v2 { b" (v2)\n" } else { b" (v1)\n" });
         let mut ifaces: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
         let mut nifaces = 0usize;
-        // A boot disk payload (manifest header PFLAG_DISK) is turned into a
-        // Frame for the `store` service, which owns the three-region disk
-        // (boot A/B generations, content-addressed store, data).
-        let disk_manifest = manifest::payload_flags(&core::slice::from_raw_parts(va as *const u8, 32));
-        scan_virtio_devices();
-        let mut store_spawned = false;
-        for i in 0..n {
-            let (svc, provides) = service(va as usize, i, v2);
+        let cs = easy_svc::store::ContentStore::new(&layout);
+        // Stage a contiguous 16 MiB scratch window in init's VSpace for
+        // reading service ELF images from the disk content store.
+        let mut scratch_ok = true;
+        for i in 0..IMG_SCRATCH_FRAMES {
+            let f = match alloc_init_frame(21) { Some(v) => v, None => { scratch_ok = false; break; } };
+            if e::frame_map(f, e::SELF_VSPACE, IMG_SCRATCH_VA + (i as u64) * (2 << 20), e::CAP_READ_WRITE, 0).is_err() {
+                scratch_ok = false; break;
+            }
+        }
+        if !scratch_ok { e::console_write(b"[init] image scratch map failed\n"); e::exit(1); }
+        let img_buf = core::slice::from_raw_parts_mut(IMG_SCRATCH_VA as *mut u8, IMG_SCRATCH_FRAMES * (2 << 20));
+        // Phase 1: read every service ELF image from the disk content store
+        // into the scratch window (no service is running yet, so init owns
+        // the virtio-blk device exclusively).
+        let mut offs = [0usize; 64];
+        let mut lens = [0usize; 64];
+        let mut need = 0usize;
+        for i in 0..n.min(64) {
+            let (svc, _) = service(va, i, v2);
+            let ilen = svc.image_len;
+
+            if svc.image_hash == 0 || ilen == 0 || need + ilen > img_buf.len() {
+                e::console_write(b"[init] image too large or missing: "); e::console_write(svc.name);
+                e::console_write(b"\n");
+                e::exit(1);
+            }
+            if cs.read(&mut dev, svc.image_hash, 0, &mut img_buf[need..need + ilen]).ok() != Some(ilen) {
+                e::console_write(b"[init] image read failed for "); e::console_write(svc.name);
+                e::console_write(b"\n");
+                e::exit(1);
+            }
+            offs[i] = need;
+            lens[i] = ilen;
+            need = (need + ilen + 7) & !7usize;
+        }
+        // Phase 2: spawn every service except `store` first, then `store` last
+        // (it takes ownership of the virtio-blk device after init's last read).
+        let mut store_idx: Option<usize> = None;
+        for i in 0..n.min(64) {
+            let (svc, provides) = service(va, i, v2);
+            if svc.name == b"store" { store_idx = Some(i); continue; }
             let snap = ifaces;
             let nsnap = nifaces;
             let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
             let mut new_n = 0usize;
-            if spawn(va as usize, &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
+            let ptr = img_buf[offs[i]..offs[i] + lens[i]].as_ptr();
+            if spawn(ptr, lens[i], &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
                 e::console_write(b"[init] spawn failed\n");
             } else {
                 e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
-                if svc.name == b"store" { store_spawned = true; }
                 for k in 0..new_n {
                     if nifaces < 32 { ifaces[nifaces] = new_eps[k]; nifaces += 1; }
                 }
             }
         }
-        // ---- generation boot: read the active manifest from the store ----
-        if store_spawned && (disk_manifest & manifest::PFLAG_DISK) != 0 {
-            let mut store_ep = 0u64;
-            for k in 0..nifaces { if ifaces[k].kind == easy_svc::proto::IF_STORE { store_ep = ifaces[k].ep_slot; } }
-            if store_ep != 0 {
-                let client = easy_svc::store::client::StoreClient::new(store_ep);
-                // Optional A/B switch: activate the staged (other) slot.
-                if (disk_manifest & manifest::PFLAG_SWITCH) != 0 {
-                    match client.current() {
-                      Err(_) => {}
-                      Ok((cur_gen, cur_slot, _, ok)) => {
-                        let other = cur_slot ^ 1;
-                        if ok {
-                          if let Ok(next_gen) = client.slot_generation(other) {
-                            match client.switch(next_gen, other) {
-                                Ok(()) => {
-                                    e::console_write(b"[init] generation switch: ");
-                                    put_num(cur_gen); e::console_write(b" -> "); put_num(next_gen);
-                                    e::console_write(b" (slot "); put_num(other as u64); e::console_write(b")\n");
-                                }
-                                Err(_) => e::console_write(b"[init] generation switch failed\n"),
-                            }
-                          }
-                        }
-                      }
-                    }
-                }
-                // Read the active generation's manifest into a 2 MiB frame.
-                #[cfg(target_arch = "x86_64")]
-                let disk_bits = 21u64;
-                #[cfg(target_arch = "aarch64")]
-                let disk_bits = 21u64;
-                #[cfg(target_arch = "riscv64")]
-                let disk_bits = 21u64;
-                if let Some(mframe) = alloc_init_frame(disk_bits) {
-                    let mc = caps::alloc_slot();
-                    let ok = e::cnode_copy(mc, e::ROOT_DEPTH as u64, e::SELF_CNODE, mframe, e::ROOT_DEPTH as u64,
-                                           e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
-                        && e::frame_map(mc, e::SELF_VSPACE, STORE_MANIFEST_VA, e::CAP_READ_WRITE, 0).is_ok();
-                    if ok {
-                        let buf = core::slice::from_raw_parts_mut(STORE_MANIFEST_VA as *mut u8, 2 << 20);
-                        match client.read_current(buf) {
-                            Ok((gen, len)) => {
-                                e::console_write(b"[init] active generation "); put_num(gen);
-                                e::console_write(b" manifest "); put_num(len as u64);
-                                e::console_write(b" bytes from store\n");
-                                if let Some((sn, sgen, sv2)) = parse(STORE_MANIFEST_VA as usize) {
-                                    e::console_write(b"[init] store manifest parsed, generation=");
-                                    put_num(sgen); e::console_write(b" services="); put_num(sn as u64);
-                                    e::console_write(if sv2 { b" (v2)\n" } else { b" (v1)\n" });
-                                    for i in 0..sn {
-                                        let (svc, provides) = service(STORE_MANIFEST_VA as usize, i, sv2);
-                                        if svc.name == b"store" { continue; }
-                                        let snap = ifaces;
-                                        let nsnap = nifaces;
-                                        let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
-                                        let mut new_n = 0usize;
-                                        if spawn(STORE_MANIFEST_VA as usize, &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
-                                            e::console_write(b"[init] gen spawn failed\n");
-                                        } else {
-                                            e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
-                                            for k in 0..new_n {
-                                                if nifaces < 32 { ifaces[nifaces] = new_eps[k]; nifaces += 1; }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    e::console_write(b"[init] bad store manifest; keeping boot manifest\n");
-                                }
-                            }
-                            Err(_) => { e::console_write(b"[init] store manifest read failed\n"); }
-                        }
-                    }
+        if let Some(i) = store_idx {
+            let (svc, provides) = service(va, i, v2);
+            let snap = ifaces;
+            let nsnap = nifaces;
+            let mut new_eps: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
+            let mut new_n = 0usize;
+            let ptr = img_buf[offs[i]..offs[i] + lens[i]].as_ptr();
+            if spawn(ptr, lens[i], &svc, &snap, nsnap, provides, &mut new_eps, &mut new_n).is_none() {
+                e::console_write(b"[init] spawn failed\n");
+            } else {
+                e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
+                for k in 0..new_n {
+                    if nifaces < 32 { ifaces[nifaces] = new_eps[k]; nifaces += 1; }
                 }
             }
         }
@@ -934,11 +959,5 @@ fn main() -> ! {
     }
 }
 
-
 e::easy_entry!(main);
 
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    easyrt::console_write(b"[panic]\n");
-    easyrt::exit(127)
-}
