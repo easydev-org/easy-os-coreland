@@ -5,7 +5,7 @@ replacing the retired `easy-os-servers` repo) and are aligned to the seL4
 ABI. The plan for every other repository:
 
 1. **easyrt dependency** — point `easyrt` at
-   `easydev-org/easy-os-kernel` branch `sel4-align` (the old
+   `easydev-org/easy-os-kernel` branch `main` (the old
    `easy-os-easyrt` repo was deleted and merged into the kernel repo).
    The ABI is the shared `easy-abi` crate; all old easyos extension APIs
    (`Session/Server/ClientSession`, `SharedBuffer`, `endpoint_named`,
@@ -103,4 +103,4 @@ ABI. The plan for every other repository:
   instead of its own `build_startup_page`/`spawn_suspended` sequence.
 * `desktop_rs/gpud` → use `virtio-gpu` server + `virtual display` client
   library; `rngd` → use `virtio-rng` server.
-* Point `easyrt` at `easy-os-kernel` `sel4-align`.
+* Point `easyrt` at `easy-os-kernel` `main`.

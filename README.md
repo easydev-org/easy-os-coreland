@@ -13,7 +13,7 @@ orchestration and applications live in userland (`easy-os-userland`,
 only through declared interface endpoints and Frame capabilities.
 
 This repository replaces the retired `easy-os-servers` repository on branch
-`sel4-align`.
+`main`.
 
 ## Layout
 
@@ -58,7 +58,7 @@ that can restrict a driver's DMA window.
 
 ## Dependencies
 
-* `easyrt` / `easy-abi` from `easydev-org/easy-os-kernel` branch `sel4-align`
+* `easyrt` / `easy-abi` from `easydev-org/easy-os-kernel` branch `main`
   (replaces the deleted `easy-os-easyrt` repo; no manual ABI copies).
 * `virtio-core` from `easydev-org/easy-vm-virtio` at rev `021ff3d6`
   (`default-features = false, features = ["freestanding"]`).
