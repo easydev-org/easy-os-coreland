@@ -430,16 +430,61 @@ struct StoreHdr {
     count: u32,
 }
 
+const EMPTY_ENTRY: Entry = Entry { hash: 0, start: 0, len: 0, used: false };
+
+/// In-memory copy of the fixed `INDEX_ENTRIES` on-disk index table. Loading
+/// it costs one `read_bulk` of `INDEX_BYTES` (8 KiB = 16 blocks); afterwards
+/// hash lookups scan the cached table with zero disk reads. Previously every
+/// `find()` re-read all 256 entries (one block read per entry — 256 block
+/// reads per `OP_GET`), which made large-rootfs metadata lookups O(n*256) in
+/// virtio-blk round trips (issue #3).
+struct IndexCache {
+    valid: bool,
+    entries: [Entry; INDEX_ENTRIES],
+}
+
 pub struct ContentStore {
     pub start: u32,
     pub blocks: u32,
     /// First block (relative to `start`) of the data area.
     pub data_off: u32,
+    /// Cached parsed index table (interior mutability: all public methods
+    /// take `&self`, and callers are single-threaded per store instance).
+    cache: core::cell::UnsafeCell<IndexCache>,
 }
 
+// The ring-3 store server and the host tools use a `ContentStore` from a
+// single thread only; `Sync` is not needed for `&mut`/`&` access there.
 impl ContentStore {
     pub fn new(layout: &Layout) -> ContentStore {
-        ContentStore { start: layout.store_start, blocks: layout.store_blocks, data_off: 1 + INDEX_BLOCKS as u32 }
+        ContentStore {
+            start: layout.store_start,
+            blocks: layout.store_blocks,
+            data_off: 1 + INDEX_BLOCKS as u32,
+            cache: core::cell::UnsafeCell::new(IndexCache {
+                valid: false,
+                entries: [EMPTY_ENTRY; INDEX_ENTRIES],
+            }),
+        }
+    }
+
+    fn cache(&self) -> &mut IndexCache { unsafe { &mut *self.cache.get() } }
+
+    fn invalidate(&self) { self.cache().valid = false; }
+
+    /// Load the on-disk index into the cache once (one bulk read of the whole
+    /// 8 KiB index region). Returns false on I/O failure.
+    fn ensure_index(&self, dev: &mut dyn BlockDev) -> bool {
+        if self.cache().valid { return true; }
+        let mut buf = [0u8; INDEX_BYTES];
+        let blk = (self.start + 1) as usize;
+        if !dev.read_bulk(blk, &mut buf) { return false; }
+        let c = self.cache();
+        for i in 0..INDEX_ENTRIES {
+            c.entries[i] = Entry::decode(&buf[i * ENTRY_BYTES..i * ENTRY_BYTES + ENTRY_BYTES]);
+        }
+        c.valid = true;
+        true
     }
 
     fn data_blocks(&self) -> u32 { self.blocks.saturating_sub(self.data_off) }
@@ -479,17 +524,16 @@ impl ContentStore {
         for i in 0..INDEX_BLOCKS {
             if !dev.write((self.start + 1 + i as u32) as usize, &zero) { return false; }
         }
+        self.invalidate();
         dev.flush();
         true
     }
 
+    /// Read index entry `i` from the cached table (loading the index once).
     fn load_entry(&self, dev: &mut dyn BlockDev, i: usize) -> Option<Entry> {
-        let byte_off = i * ENTRY_BYTES;
-        let blk = self.start + 1 + (byte_off / BLOCK) as u32;
-        let in_blk = byte_off % BLOCK;
-        let mut b = [0u8; BLOCK];
-        if !dev.read(blk as usize, &mut b) { return None; }
-        Some(Entry::decode(&b[in_blk..in_blk + ENTRY_BYTES]))
+        if i >= INDEX_ENTRIES { return None; }
+        if !self.ensure_index(dev) { return None; }
+        Some(self.cache().entries[i])
     }
 
     fn store_entry(&self, dev: &mut dyn BlockDev, i: usize, e: Entry) -> bool {
@@ -499,14 +543,17 @@ impl ContentStore {
         let mut b = [0u8; BLOCK];
         if !dev.read(blk as usize, &mut b) { return false; }
         e.encode(&mut b[in_blk..in_blk + ENTRY_BYTES]);
-        dev.write(blk as usize, &b)
+        let ok = dev.write(blk as usize, &b);
+        self.invalidate();
+        ok
     }
 
     fn find(&self, dev: &mut dyn BlockDev, hash: u64) -> Option<(usize, Entry)> {
+        if !self.ensure_index(dev) { return None; }
+        let c = self.cache();
         for i in 0..INDEX_ENTRIES {
-            if let Some(e) = self.load_entry(dev, i) {
-                if e.used && e.hash == hash { return Some((i, e)); }
-            }
+            let e = c.entries[i];
+            if e.used && e.hash == hash { return Some((i, e)); }
         }
         None
     }
@@ -743,6 +790,7 @@ impl ContentStore {
         }
         let count = (nl as u32).saturating_sub(removed);
         if !self.write_super(dev, StoreHdr { total_blocks: h.total_blocks, next_free: next, count }) { return Err(E_IO); }
+        self.invalidate();
         dev.flush();
         Ok(removed)
     }

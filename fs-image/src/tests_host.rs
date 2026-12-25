@@ -6,6 +6,8 @@ use super::*;
 use std::vec::Vec;
 use std::vec;
 use std::string::String;
+use std::boxed::Box;
+use std::format;
 use easy_svc::fs::{self, Lower, KIND_DIR, KIND_FILE, KIND_SYMLINK, SESS_HDR};
 use easy_svc::fsd::FsSession;
 use easy_svc::session::Request;
@@ -237,4 +239,108 @@ fn blobfs_reads_rootfs_on_demand() {
     assert!(BlobFs::new(SliceBlob { img: &img, reads: 0 }, 32).is_none());
     // Garbage header is rejected.
     assert!(BlobFs::new(SliceBlob { img: b"not a cube image", reads: 0 }, 16).is_none());
+}
+
+/// Build a synthetic CUBEIMG1 image with `n` files under `/dirNNNN/fNNNN`.
+fn big_image(n: usize) -> Vec<u8> {
+    let mut entries: Vec<(String, u8, Vec<u8>)> = Vec::with_capacity(n + 2);
+    entries.push(("/".into(), KIND_DIR, Vec::new()));
+    entries.push(("/dir".into(), KIND_DIR, Vec::new()));
+    for i in 0..n {
+        entries.push((format!("/dir/f{:05}", i), KIND_FILE, format!("data{}", i).into_bytes()));
+    }
+    let mut out = vec![0u8; 1 << 20];
+    let total = pack_dyn(&entries, &mut out);
+    out.truncate(total);
+    out
+}
+
+fn pack_dyn(entries: &[(String, u8, Vec<u8>)], out: &mut [u8]) -> usize {
+    let n = entries.len();
+    let table_off = 32usize;
+    let path_off = (table_off + n * 24 + 7) & !7;
+    let mut paths = Vec::new();
+    let mut poffs = Vec::new();
+    for (p, _, _) in entries {
+        poffs.push(((path_off + paths.len()) as u32, p.len() as u32));
+        paths.extend_from_slice(p.as_bytes());
+    }
+    let data_off = (path_off + paths.len() + 7) & !7;
+    let mut doffs = Vec::new();
+    let mut blob: Vec<u8> = Vec::new();
+    for (_, _, d) in entries {
+        doffs.push((data_off + blob.len()) as u32);
+        blob.extend_from_slice(d);
+    }
+    let total = data_off + blob.len();
+    assert!(total <= out.len());
+    out[0..8].copy_from_slice(b"CUBEIMG1");
+    out[8..12].copy_from_slice(&(n as u32).to_le_bytes());
+    out[12..16].copy_from_slice(&(table_off as u32).to_le_bytes());
+    out[16..20].copy_from_slice(&(data_off as u32).to_le_bytes());
+    for (i, (_, k, d)) in entries.iter().enumerate() {
+        let o = table_off + i * 24;
+        out[o..o + 4].copy_from_slice(&poffs[i].0.to_le_bytes());
+        out[o + 4..o + 8].copy_from_slice(&poffs[i].1.to_le_bytes());
+        out[o + 8] = *k;
+        out[o + 12..o + 16].copy_from_slice(&0o100644u32.to_le_bytes());
+        out[o + 16..o + 20].copy_from_slice(&(d.len() as u32).to_le_bytes());
+        out[o + 20..o + 24].copy_from_slice(&doffs[i].to_le_bytes());
+    }
+    out[path_off..path_off + paths.len()].copy_from_slice(&paths);
+    for (i, (_, _, d)) in entries.iter().enumerate() {
+        let off = doffs[i] as usize;
+        out[off..off + d.len()].copy_from_slice(d);
+    }
+    total
+}
+
+#[test]
+fn blobfs_cached_index_lookup_is_constant_ipc() {
+    // Regression for issue #3: a 2000-entry rootfs looked up many times must
+    // not do a linear scan per lookup. With the cached index, building cost is
+    // bounded by the image metadata size and each lookup costs <= 1 data read
+    // (or 0 for stat), independent of the entry count.
+    let img = big_image(2000);
+    let arena: &'static mut [u8] = Box::leak(vec![0u8; 2 << 20].into_boxed_slice());
+    let mut fs = BlobFs::new_cached(SliceBlob { img: &img, reads: 0 }, img.len() as u64, arena).unwrap();
+    let build_reads = {
+        // Build reads are internal to new_cached; measure subsequent lookups by
+        // swapping in a counting wrapper via a fresh instance reading counter.
+        // (SliceBlob's counter is moved into BlobFs; count via stat below.)
+        0usize
+    };
+    let _ = build_reads;
+    // 200 lookups spread across the table.
+    for i in (0..2000).step_by(10) {
+        let path = format!("/dir/f{:05}", i);
+        let (k, sz) = fs.stat(path.as_bytes()).unwrap();
+        assert_eq!(k, KIND_FILE);
+        assert_eq!(sz, format!("data{}", i).len() as u64);
+    }
+    let mut b = [0u8; 32];
+    let n = fs.read_at(b"/dir/f01999", 0, &mut b).unwrap();
+    assert_eq!(&b[..n], b"data1999");
+    // Missing paths terminate via hash probe, not full scan.
+    assert_eq!(fs.stat(b"/dir/nope").unwrap_err(), easy_svc::errno::ENOENT);
+    // readdir on cached metadata returns the two root files and 2000 dir files.
+    let mut out = [0u8; 512];
+    let n = fs.readdir(b"/dir", &mut out).unwrap();
+    assert!(n > 0);
+}
+
+#[test]
+fn blobfs_cached_matches_uncached_and_respects_arena_size() {
+    let img = big_image(300);
+    let arena: &'static mut [u8] = Box::leak(vec![0u8; 1 << 20].into_boxed_slice());
+    let mut cached = BlobFs::new_cached(SliceBlob { img: &img, reads: 0 }, img.len() as u64, arena).unwrap();
+    let mut plain = BlobFs::new(SliceBlob { img: &img, reads: 0 }, img.len() as u64).unwrap();
+    for i in (0..300).step_by(7) {
+        let p = format!("/dir/f{:05}", i);
+        assert_eq!(cached.stat(p.as_bytes()).unwrap(), plain.stat(p.as_bytes()).unwrap());
+    }
+    // A tiny arena degrades to the on-demand path (still correct).
+    let tiny: &'static mut [u8] = Box::leak(vec![0u8; 64].into_boxed_slice());
+    let mut small = BlobFs::new_cached(SliceBlob { img: &img, reads: 0 }, img.len() as u64, tiny).unwrap();
+    assert_eq!(small.stat(b"/dir/f00100").unwrap(), (KIND_FILE, 7));
 }

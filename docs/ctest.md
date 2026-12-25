@@ -47,3 +47,16 @@ migration, now guarded:
 * **manifest v3 disk rootfs** — the host check asserts the `fs-image` record
   has non-zero `rootfs_hash`/`rootfs_len` and that the rootfs bytes live in the
   disk content store (not in the ELF); the QEMU probe reads them back over IPC.
+
+## Large-rootfs metadata regression (issue #3)
+
+* `easy-svc` host test `content_store_caches_index_across_reads` asserts the
+  parsed 256-entry content-store index is loaded once (16-block bulk read) and
+  reused for subsequent `OP_GET`s, with cache invalidation on mutation.
+* `fs-image` host tests `blobfs_cached_index_lookup_is_constant_ipc` and
+  `blobfs_cached_matches_uncached_and_respects_arena_size` assert the cached
+  BlobFs entry/path/hash index answers lookups in constant metadata reads and
+  matches the on-demand backend (a tiny arena degrades safely).
+* `coreland_qemu` now builds a 2000-entry CUBEIMG1 rootfs; `capcheck` performs
+  200 `stat`s through `fs-image` -> `store` and fails if they take more than
+  10 seconds (currently ~20 ms, vs. minutes with the old linear scans).

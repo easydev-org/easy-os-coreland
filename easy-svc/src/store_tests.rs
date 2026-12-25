@@ -145,3 +145,48 @@ fn crc32_known_vector() {
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     assert_eq!(content_hash(b""), 0xcbf2_9ce4_8422_2325);
 }
+
+/// Counting block device wrapper: proves ContentStore lookups do not re-read
+/// the 256-entry index on every OP_GET (issue #3).
+struct CountDev { inner: MemDev, reads: std::cell::Cell<usize> }
+impl BlockDev for CountDev {
+    fn blocks(&self) -> usize { self.inner.blocks() }
+    fn read(&mut self, blk: usize, out: &mut [u8; BLOCK]) -> bool {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.read(blk, out)
+    }
+    fn write(&mut self, blk: usize, data: &[u8; BLOCK]) -> bool { self.inner.write(blk, data) }
+}
+
+#[test]
+fn content_store_caches_index_across_reads() {
+    let layout = Layout::compute(2048, 64, 1024).unwrap();
+    let mut inner = MemDev::new(2048);
+    assert!(layout.write(&mut inner));
+    let cs = ContentStore::new(&layout);
+    assert!(cs.format(&mut inner));
+    let data: Vec<u8> = (0..9000u32).map(|i| (i % 251) as u8).collect();
+    let h = content_hash(&data);
+    assert!(cs.put(&mut inner, h, &data).is_ok());
+    let mut dev = CountDev { inner, reads: std::cell::Cell::new(0) };
+    // First small read: load the 16-block index once (the default BlockDev
+    // read_bulk falls back to one read per block; virtio-blk does it in one
+    // request) + one data block.
+    let mut out = [0u8; 16];
+    assert_eq!(cs.read(&mut dev, h, 0, &mut out), Ok(16));
+    let first = dev.reads.get();
+    assert!(first <= 17, "first read did {} block reads (expected <= 17)", first);
+    // Subsequent reads must hit the cached index: one block read each (data).
+    for _ in 0..10 {
+        assert_eq!(cs.read(&mut dev, h, 100, &mut out), Ok(16));
+    }
+    let after = dev.reads.get();
+    assert!(after - first <= 10, "cached reads did {} extra block reads (expected <= 10)", after - first);
+    // Missing hash lookup also uses the cache (1 index load max, then 0 reads).
+    let before_miss = dev.reads.get();
+    assert_eq!(cs.read(&mut dev, 0xdead, 0, &mut out), Err(E_NOENT));
+    assert!(dev.reads.get() - before_miss <= 1);
+    // Mutation (gc/put) invalidates the cache so new data is visible.
+    assert!(cs.gc(&mut dev, &[]).is_ok());
+    assert_eq!(cs.len(&mut dev, h), None);
+}

@@ -7,7 +7,11 @@ pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnReply,
     CapDecl::Interface(IF_STORE), // disk rootfs read on demand from the store
     CapDecl::AllocFrame(21),      // legacy embedded image window (optional)
-
+    // 4 x 2 MiB metadata cache arena frames (BlobFs entry/path/hash index).
+    CapDecl::AllocFrame(21),
+    CapDecl::AllocFrame(21),
+    CapDecl::AllocFrame(21),
+    CapDecl::AllocFrame(21),
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"fs-image", PROVIDES, REQUIRES);
 

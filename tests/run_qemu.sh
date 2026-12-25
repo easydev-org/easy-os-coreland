@@ -50,6 +50,8 @@ ents = [(b"/", 1, 0o040755, b"")]
 for p, d in files.items():
     ents.append((p, 0, 0o100644, d))
 # ensure parent dir entries exist
+for i in range(2000):
+    files[("/dir/f%05d" % i).encode()] = (b"data%d" % i)
 paths = sorted(set([b"/", b"/dir"] + list(files.keys())))
 ents = []
 for p in paths:

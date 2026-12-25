@@ -179,6 +179,31 @@ fn main() -> ! {
             // must be ENOENT (proves the table, not a fallback, answered).
             if fs.stat(b"/no-such-file").is_ok() { fail(b"rootfs missing path resolved"); }
             e::console_write(b"[capcheck] rootfs disk blob ok\n");
+
+            // Large-rootfs metadata path (issue #3): the QEMU rootfs has 2000
+            // entries; 200 lookups must complete quickly through the BlobFs
+            // cached index + cached store index (no O(n*256) block reads).
+            let t0m = ipc::call(timer_ep, TIMER_NOW_NS as u64, &[], &[]);
+            let t0 = session::Reply(t0m.get(0)).value();
+            let mut done = 0usize;
+            for i in 0..200u32 {
+                let mut p = [0u8; 24];
+                let mut n = 0usize;
+                for &b in b"/dir/f" { p[n] = b; n += 1; }
+                for k in (0..5).rev() {
+                    p[n] = b'0' + ((i / [1,10,100,1000,10000][k]) % 10) as u8;
+                    n += 1;
+                }
+                if fs.stat(&p[..n]).is_ok() { done += 1; }
+            }
+            if done != 200 { fail(b"large rootfs stat count"); }
+            let t1m = ipc::call(timer_ep, TIMER_NOW_NS as u64, &[], &[]);
+            let t1 = session::Reply(t1m.get(0)).value();
+            let ms = (t1.saturating_sub(t0)) / 1_000_000;
+            e::console_write(b"[capcheck] large rootfs 200 stats "); put_num(ms);
+            e::console_write(b" ms\n");
+            if ms > 10_000 { fail(b"large rootfs stat too slow"); }
+            e::console_write(b"[capcheck] large rootfs stat ok\n");
         }
 
         e::console_write(b"[capcheck] CAPCHECK_OK\n");

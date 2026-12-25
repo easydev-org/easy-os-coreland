@@ -22,7 +22,7 @@ impl fs_image::BlobReader for StoreBlob {
     fn read_blob(&mut self, off: u64, out: &mut [u8]) -> usize {
         let mut done = 0usize;
         while done < out.len() {
-            let want = (out.len() - done).min(448);
+            let want = (out.len() - done).min(896);
             let words = [unsafe { ROOTFS_HASH }, off + done as u64, want as u64];
             let info = e::mi_new(0x70 /*OP_GET*/, 0, 0, 3);
             let o = unsafe { e::call(self.ep, info, &words, &[]) };
@@ -50,6 +50,10 @@ static mut ROOTFS_HASH: u64 = 0;
 static mut ROOTFS_LEN: u64 = 0;
 
 const IMAGE_VA: u64 = 0x7000_0000_0000;
+/// Contiguous VA for the BlobFs metadata cache arena (N x 2 MiB frames).
+const CACHE_VA: u64 = 0x7000_4000_0000;
+const CACHE_FRAME_BYTES: u64 = 2 << 20;
+const CACHE_FRAMES: usize = 4;
 const IMAGE_MAX: usize = 256 << 20;
 
 struct ImageSrv<F: easy_svc::fs::Lower> {
@@ -93,6 +97,18 @@ fn main() -> ! {
         let reply = startup::cap_slot(1).unwrap_or(0);
         let store_ep = startup::cap_slot(2).unwrap_or(0);
         let img = startup::cap_slot(3).unwrap_or(0);
+        // cap[4..4+CACHE_FRAMES] = metadata cache arena frames (mapped
+        // contiguously so BlobFs can build its entry/path/hash index there).
+        let mut cache_ok = true;
+        for i in 0..CACHE_FRAMES {
+            let c = startup::cap_slot(4 + i).unwrap_or(0);
+            if c == 0 { cache_ok = false; break; }
+            let va = CACHE_VA + (i as u64) * CACHE_FRAME_BYTES;
+            if easy_svc::caps::frame_map(c, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
+                cache_ok = false;
+                break;
+            }
+        }
         // Rootfs descriptor from startup env: ROOTFS_HASH=<hex> (set by init
         // from the manifest v3 rootfs blob record).
         for i in 0..32 {
@@ -118,9 +134,19 @@ fn main() -> ! {
             // Disk-backed rootfs: read the CUBEIMG1 blob on demand from the
             // content store (no whole-image frame).
             let len = if ROOTFS_LEN != 0 { ROOTFS_LEN } else { u64::MAX };
-            let mut fs = match fs_image::BlobFs::new(StoreBlob { ep: store_ep }, len) {
-                Some(f) => f,
-                None => { e::console_write(b"[fs-image] bad disk rootfs\n"); e::exit(1); }
+            let blob = StoreBlob { ep: store_ep };
+            let mut fs = if cache_ok {
+                let arena: &'static mut [u8] = core::slice::from_raw_parts_mut(
+                    CACHE_VA as *mut u8, CACHE_FRAMES * CACHE_FRAME_BYTES as usize);
+                match fs_image::BlobFs::new_cached(blob, len, arena) {
+                    Some(f) => f,
+                    None => { e::console_write(b"[fs-image] bad disk rootfs\n"); e::exit(1); }
+                }
+            } else {
+                match fs_image::BlobFs::new(blob, len) {
+                    Some(f) => f,
+                    None => { e::console_write(b"[fs-image] bad disk rootfs\n"); e::exit(1); }
+                }
             };
             return session::serve(ep, reply, ImageSrv { fs, sess: fsd::FsSession::new() });
         }
