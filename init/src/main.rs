@@ -1042,8 +1042,12 @@ fn main() -> ! {
             }
         }
         e::console_write(b"[init] spawning done, nifaces="); put_num(nifaces as u64); e::console_write(b"\n");
-        // Supervise: yield forever (fault supervision handled by init's
-        // fault endpoints in full deployments).
+        // seL4 MCS: the boot thread has a round-robin SC at MAX_PRIO, so a
+        // yield loop at that priority would never let the lower-priority
+        // services run. Drop below the service priorities (default 100) and
+        // then yield forever (fault supervision handled by init's fault
+        // endpoints in full deployments).
+        let _ = e::tcb_set_priority(e::SELF_TCB, e::SELF_TCB, 1);
         loop { e::yield_now(); }
     }
 }
