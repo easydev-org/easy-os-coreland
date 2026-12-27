@@ -148,6 +148,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 
 [[package]]
+name = "memcheck"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
+name = "memmgr"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

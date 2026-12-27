@@ -737,6 +737,11 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         // interface capabilities resolve regardless of spawn order. Services
         // that provide no interface still get one lazily if they require it.
         let mut own_ep: u64 = own_ep_hint;
+        // Track which declared requirements were actually granted so the
+        // startup page advertises exactly the populated CNode slots (no
+        // 8-cap truncation: services declaring >8 caps must discover all).
+        let mut granted = [0u64; startup::MAX_CAPS];
+        let mut ngranted = 0usize;
         for (i, &cap) in svc.caps.iter().enumerate() {
             let src = if cap & CAP_OWN_EP != 0 {
                 if own_ep == 0 { own_ep = caps::create_endpoint().ok()?; }
@@ -777,6 +782,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
             let _ = e::cnode_copy(16 + i as u64, CHILD_CNODE_DEPTH,
                                   e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
                                   e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+            if ngranted < granted.len() { granted[ngranted] = 16 + i as u64; ngranted += 1; }
         }
 
         // Startup page frame: argv/env/cap list. argv[0] is always the service
@@ -834,9 +840,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
             rlen_buf[rlen_len] = 0; rlen_len += 1;
             if nenv < 32 { envs[nenv] = &rlen_buf[..rlen_len]; nenv += 1; }
         }
-        let mut slots = [0u64; 8];
-        for (i, _cap) in svc.caps.iter().enumerate().take(8) { slots[i] = 16 + i as u64; }
-        startup::build(page, &args[..nargs], &envs[..nenv], &slots);
+        startup::build(page, &args[..nargs], &envs[..nenv], &granted[..ngranted]);
         let _ = e::frame_unmap(sp_copy);
         match caps::frame_map(sp, vspace, startup::STARTUP_VA, e::CAP_READ, 0) {
             Ok(()) => {}
@@ -868,11 +872,14 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
             put(e::BI_IPC_BUFFER, ipb_va);
             put(e::BI_SCHEDCONTROL, 13);
             put(e::BI_SCHEDCONTROL + 1, 14);
+            // Legacy BootInfo untyped range: the first RAM untyped granted to
+            // the child (slot 15 default, or the first declared `untyped`
+            // requirement). Services with several declared untypeds discover
+            // all of them through the startup page cap list (every granted
+            // cap is listed there; easy-svc filters kind untyped_cap).
             if child_ut_slot != 0 {
                 put(e::BI_UNTYPED, child_ut_slot);
                 put(e::BI_UNTYPED + 1, child_ut_slot + 1);
-                // One RAM untyped descriptor (slot order matches the range).
-                // paddr is informational for easy-svc (the cap carries the object).
                 put(e::BI_UNTYPED_LIST, 0);
                 put(e::BI_UNTYPED_LIST + 1, child_ut_bits);
             } else {

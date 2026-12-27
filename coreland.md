@@ -58,6 +58,22 @@ cmake -S tests/ctest -B build/ctest && ctest --test-dir build/ctest --output-on-
 `tests/ctest` registers `coreland_host` (`scripts/test.sh`) and `coreland_qemu`
 (`tests/run_qemu.sh`, KVM) — see `docs/ctest.md`.
 
+## Dynamic memory (`memmgr`, issue #4)
+
+seL4 only allocates objects from `Untyped_Retype` sources, so a service cannot
+grow past the RAM untypeds its parent carved at spawn time. coreland now has:
+
+* **`init` startup page**: every granted capability is listed (up to
+  `startup::MAX_CAPS = 64`), no 8-cap truncation; `easy_svc::caps::untyped_list()`
+  enumerates all RAM untypeds granted to a service (BootInfo + startup page).
+* **`memmgr` service** (`IF_MEMMGR = 21`): owns a large RAM untyped pool from
+  the manifest, splits it into arenas, and brokers power-of-two child untyped
+  caps to clients through the seL4 receive slot. Protocol: `OP_ALLOC(1)`,
+  `OP_FREE(2)`, `OP_STATS(3)`, `OP_SET_QUOTA(4)` (admin-only quota, 0 =
+  unlimited). Client API: `easy_svc::memmgr::MemClient`.
+* **`tests/memcheck`**: QEMU regression for >8 startup caps, all granted
+  untypeds, and the full `memmgr` alloc/retype/free/stats/quota cycle.
+
 ## Known remaining work
 
 * `init` exposes no `IF_INIT_CTL` / `IF_ZONE_ADMIN` control endpoint yet

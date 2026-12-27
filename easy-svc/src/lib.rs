@@ -27,6 +27,7 @@ pub mod fs;
 pub mod fsd;
 pub mod net;
 pub mod store;
+pub mod memmgr;
 
 pub use easyrt as rt;
 pub use session::{Action, Reply, Request, Server};
@@ -88,6 +89,9 @@ pub mod proto {
     pub const IF_VSOCK: u16 = 19;
     /// Character serial port server (virtio-serial).
     pub const IF_SERIAL: u16 = 20;
+    /// Dynamic memory manager (coreland `memmgr`): hands out child RAM
+    /// untyped capabilities carved from a shared pool on request.
+    pub const IF_MEMMGR: u16 = 21;
 }
 
 /// Service manifest (archive of ELF images + launch descriptors) consumed by
@@ -554,6 +558,26 @@ mod tests {
         assert_eq!(&buf[r1.img_off as usize..r1.img_off as usize + r1.img_len as usize], b"\x7fELFdisp");
         assert!(manifest::decode_v2(&buf, 2).is_none());
         let _ = end;
+    }
+
+    #[test]
+    fn startup_page_many_caps() {
+        // The startup page must advertise every granted cap (no 8-cap
+        // truncation): a service declaring >8 requirements discovers all of
+        // them through startup::cap_slot(i).
+        let mut page = [0u8; 4096];
+        let mut slots = [0u64; 12];
+        for i in 0..12 { slots[i] = 16 + i as u64; }
+        assert!(startup::build(&mut page, &[b"svc"], &[], &slots));
+        assert_eq!(u64::from_le_bytes(page[24..32].try_into().unwrap()), 12);
+        let cap_off = 32 + 8;
+        for i in 0..12 {
+            let v = u64::from_le_bytes(page[cap_off + i * 8..cap_off + i * 8 + 8].try_into().unwrap());
+            assert_eq!(v, 16 + i as u64);
+        }
+        // Too many caps are rejected rather than silently truncated.
+        let overflow = [1u64; startup::MAX_CAPS + 1];
+        assert!(!startup::build(&mut page, &[b"svc"], &[], &overflow));
     }
 
     #[test]

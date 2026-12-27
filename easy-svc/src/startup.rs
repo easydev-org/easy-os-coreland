@@ -28,7 +28,12 @@ pub const STARTUP_VA: u64 = 0x86_0000_0000;
 pub const STARTUP_MAGIC: u64 = u64::from_le_bytes(*b"EASYSVC1");
 pub const BLOB_OFF: usize = 1024;
 pub const MAX_ARGS: usize = 64;
-pub const MAX_CAPS: usize = 16;
+/// Maximum number of startup capability slots advertised in the startup page.
+/// init grants every declared requirement (including all RAM untyped caps and
+/// interface endpoints) and lists each one's actual CNode slot here; services
+/// with more than a handful of caps (e.g. linuxserver with two untypeds plus
+/// its interface endpoints) must be able to discover all of them.
+pub const MAX_CAPS: usize = 64;
 // Cap entry encoding flags live in `crate::service` (single source of truth).
 pub use crate::service::{CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_UNTYPED};
 
@@ -86,6 +91,7 @@ unsafe fn r32(base: *const u8, off: usize) -> u32 {
 /// the data does not fit. `cap_slots` are written as the granted slot list.
 pub fn build(dst: &mut [u8], argv: &[&[u8]], env: &[&[u8]], cap_slots: &[u64]) -> bool {
     if dst.len() < 4096 || argv.len() > MAX_ARGS || env.len() > MAX_ARGS { return false; }
+    if cap_slots.len() > MAX_CAPS { return false; }
     let mut off = BLOB_OFF;
     let mut entries = [0u32; (MAX_ARGS * 2) * 2];
     let mut nent = 0usize;

@@ -7,6 +7,8 @@ let displayd = import "../displayd/service.ncl" in
 let capcheck = import "../tests/capcheck/service.ncl" in
 let bigsvc = import "../tests/bigsvc/service.ncl" in
 let fs-image = import "../fs-image/service.ncl" in
+let memmgr = import "../memmgr/service.ncl" in
+let memcheck = import "../tests/memcheck/service.ncl" in
 {
   generation = 1,
   services = [
@@ -23,7 +25,10 @@ let fs-image = import "../fs-image/service.ncl" in
       priority = 180,
     },
     fs-image.apply { deps = ["store"] },
+    memmgr.apply {},
     capcheck.apply { deps = ["displayd", "timer", "fs-image"] },
     bigsvc.apply {},
+    # issue #4 probe: >8 startup caps + dynamic RAM via IF_MEMMGR.
+    memcheck.apply { deps = ["memmgr", "timer"] },
   ],
 }

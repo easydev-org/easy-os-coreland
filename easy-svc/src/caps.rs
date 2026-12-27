@@ -66,19 +66,62 @@ pub fn alloc_slots(n: u64) -> u64 {
     }
 }
 
-/// Find the boot untyped capability: the first non-device untyped slot listed
-/// in BootInfo.
-pub fn boot_untyped() -> u64 {
+/// DebugCapIdentify tag for an untyped capability (seL4 `untyped_cap`).
+pub const CAP_KIND_UNTYPED: u64 = 2;
+
+/// Every RAM untyped capability granted to this task, in discovery order.
+/// Combines the BootInfo untyped list (init's legacy range) with every other
+/// untyped cap listed in the startup page (a service declaring more than one
+/// `untyped` requirement, e.g. linuxserver with 512 MiB + 256 MiB, must be
+/// able to allocate from all of them, not just the first). Returns
+/// `(slot, size_bits)` pairs; `size_bits` is 0 when unknown (e.g. an untyped
+/// found through the startup page whose slot is not in BootInfo; its real
+/// size is still in the cap, and `untyped_retype` works regardless).
+pub fn untyped_list() -> ([(u64, u64); 16], usize) {
+    let mut out = [(0u64, 0u64); 16];
+    let mut n = 0usize;
+    let mut add = |slot: u64, bits: u64| {
+        if slot == 0 || n >= out.len() { return; }
+        for k in 0..n { if out[k].0 == slot { return; } }
+        out[n] = (slot, bits);
+        n += 1;
+    };
     unsafe {
         let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
-        let n = (end.saturating_sub(start)).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64) as usize;
-        let mut best = start;
-        let mut best_bits = 0u64;
-        for i in 0..n {
+        let cnt = (end.saturating_sub(start)).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64) as usize;
+        for i in 0..cnt {
             let (_, bits, dev) = e::bootinfo_untyped_desc(i);
-            if !dev && bits > best_bits { best_bits = bits; best = start + i as u64; }
+            if !dev { add(start + i as u64, bits); }
         }
-        best
+    }
+    // Startup page caps: every granted cap is listed; untyped caps are
+    // identified by the seL4 cap kind word (2 == untyped_cap).
+    if let Some((_, _, ncaps)) = crate::startup::header() {
+        for i in 0..ncaps.min(crate::startup::MAX_CAPS) {
+            let slot = match crate::startup::cap_slot(i) { Some(s) if s != 0 => s, _ => continue };
+            if unsafe { e::debug_cap_identify(slot) } == CAP_KIND_UNTYPED {
+                add(slot, 0);
+            }
+        }
+    }
+    (out, n)
+}
+
+/// Find the boot untyped capability: the largest non-device RAM untyped
+/// granted to this task (BootInfo first, then startup-page untypeds).
+pub fn boot_untyped() -> u64 {
+    let (list, n) = untyped_list();
+    let mut best = 0u64;
+    let mut best_bits = 0u64;
+    for i in 0..n {
+        let (slot, bits) = list[i];
+        // Prefer the largest untyped with a known size; fall back to any.
+        if bits > best_bits || (best == 0 && bits == 0) { best_bits = bits; best = slot; }
+    }
+    if best != 0 { return best; }
+    unsafe {
+        let (start, _) = e::bootinfo_region(e::BI_UNTYPED);
+        start
     }
 }
 
@@ -92,22 +135,31 @@ pub fn boot_untyped() -> u64 {
 /// objects from whichever untyped has room).
 pub unsafe fn create(ty: u64, size_bits: u64) -> Result<u64, e::Error> {
     let slot = alloc_slot();
-    let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
-    let n = (end.saturating_sub(start)).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64) as usize;
-    let mut tried = [false; 64];
+    let (list, n) = untyped_list();
+    let mut tried = [false; 16];
     let mut last = e::Error::NotEnoughMemory;
     loop {
+        // Pick the largest untried RAM untyped that is at least big enough.
+        // BootInfo untypeds carry their size bits; startup-page untypeds have
+        // bits == 0 (unknown) and are tried last (the kernel rejects a retype
+        // that does not fit with NotEnoughMemory / InvalidArgument).
         let mut pick = usize::MAX;
         let mut pick_bits = 0u64;
-        for i in 0..n.min(64) {
+        let mut pick_unknown = false;
+        for i in 0..n.min(tried.len()) {
             if tried[i] { continue; }
-            let (_, bits, dev) = e::bootinfo_untyped_desc(i);
-            if dev || bits < size_bits || bits <= pick_bits { continue; }
-            pick_bits = bits; pick = i;
+            let (_, bits) = list[i];
+            if bits == 0 {
+                if pick == usize::MAX && !pick_unknown { pick = i; pick_unknown = true; }
+                continue;
+            }
+            if bits < size_bits || bits <= pick_bits { continue; }
+            pick_bits = bits; pick = i; pick_unknown = false;
         }
         if pick == usize::MAX { return Err(last); }
         tried[pick] = true;
-        match e::untyped_retype(start + pick as u64, ty, size_bits, e::SELF_CNODE, 0, 0, slot, 1) {
+        let (ut, _) = list[pick];
+        match e::untyped_retype(ut, ty, size_bits, e::SELF_CNODE, 0, 0, slot, 1) {
             Ok(()) => return Ok(slot),
             Err(er) => last = er,
         }

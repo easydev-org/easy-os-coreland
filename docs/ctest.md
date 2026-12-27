@@ -13,8 +13,8 @@ ctest --test-dir build/ctest --output-on-failure
 
 | test | what it runs | pass marker | covers |
 |---|---|---|---|
-| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `store`, `fs-image`, `displayd`, `fs-minix`, `fs-sqfs`, `vfsd`, `console`, `timer`, `nameserver`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
-| `coreland_qemu` | `tests/run_qemu.sh` | `QEMU_INTEGRATION_PASS` | real kernel + `init` + coreland services in QEMU/KVM: `CAPCHECK_OK` (startup page, timer Call/Reply, displayd multi-frame arena for 1024x768x32, disk rootfs read through `fs-image` -> `IF_STORE`), `BIGSVC_OK` (>2 MiB ELF loaded straight from the disk store) |
+| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `store`, `fs-image`, `displayd`, `fs-minix`, `fs-sqfs`, `vfsd`, `console`, `timer`, `nameserver`, `memmgr`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
+| `coreland_qemu` | `tests/run_qemu.sh` | `QEMU_INTEGRATION_PASS` | real kernel + `init` + coreland services in QEMU/KVM: `CAPCHECK_OK` (startup page, timer Call/Reply, displayd multi-frame arena for 1024x768x32, disk rootfs read through `fs-image` -> `IF_STORE`), `BIGSVC_OK` (>2 MiB ELF loaded straight from the disk store), `MEMCHECK_OK` (issue #4: >8 startup caps, all granted untypeds usable, `memmgr` alloc/retype/free/stats/quota) |
 
 `coreland_qemu` is enabled automatically when `/dev/kvm` exists or
 `KVM_HOST=kubectl:<ns>:<pod>` is set, and can be forced with
@@ -60,3 +60,26 @@ migration, now guarded:
 * `coreland_qemu` now builds a 2000-entry CUBEIMG1 rootfs; `capcheck` performs
   200 `stat`s through `fs-image` -> `store` and fails if they take more than
   10 seconds (currently ~20 ms, vs. minutes with the old linear scans).
+
+## Dynamic memory manager regression (issue #4)
+
+* `easy-svc` startup page now advertises every granted cap (`MAX_CAPS = 64`,
+  `build()` rejects overflow instead of truncating); `startup_page_many_caps`
+  asserts a 12-cap list round-trips and an overflow is rejected.
+* `memmgr` is a coreland memory broker on `IF_MEMMGR (21)`: it owns a RAM
+  untyped pool from the manifest (`{ kind = "untyped", bits = 24 }`), splits it
+  into arena untypeds, carves power-of-two child untypeds on `OP_ALLOC`,
+  transfers the child cap through the seL4 receive slot, recycles it on
+  `OP_FREE`, and accounts per-client usage/quota (`OP_STATS` / `OP_SET_QUOTA`).
+* `easy_svc::memmgr::MemClient` is the client API (`alloc_pages`,
+  `free_bits`, `stats`, `set_quota_pages`).
+* `tests/memcheck` declares 10 requirements (6 RAM untypeds + 2 interfaces +
+  own ep/reply), asserts `startup::cap_slot(8/9)` are untypeds, retypes from
+  every granted untyped, allocates a 32 KiB child untyped from `memmgr`,
+  retypes Frames from it, frees it, checks accounting, enforces a 64-page
+  quota, and re-allocates 16 pages within quota.
+* Kernel fix (easy-os-kernel `31f8cf1c`): a child untyped carved at offset 0
+  of its parent shared the parent's base and shrank the global untyped
+  extent, so the parent's next retype silently created zero caps. `ktest`
+  covers `cap_untyped_child_small_offset0`, `cap_untyped_big_batch_two_caps_present`
+  and `cap_untyped_overfull_not_enough_memory`.
