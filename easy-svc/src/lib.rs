@@ -28,6 +28,7 @@ pub mod fsd;
 pub mod net;
 pub mod store;
 pub mod memmgr;
+pub mod timer;
 
 pub use easyrt as rt;
 pub use session::{Action, Reply, Request, Server};

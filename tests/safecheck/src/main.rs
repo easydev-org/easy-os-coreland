@@ -66,6 +66,15 @@ fn main() -> ! {
     if reply.word(0) == 0 { fail(b"timer NOW_NS returned 0"); }
     easyrt::console_write(b"[safecheck] safe endpoint call ok\n");
 
+    // 1b) Typed timer client (easy_svc::timer::TimerClient) owning the timer
+    // endpoint capability: the service itself stays safe Rust.
+    let tclient = easy_svc::timer::TimerClient::new(timer);
+    let ns1 = match tclient.now_ns() { Ok(v) if v > 0 => v, _ => fail(b"TimerClient::now_ns") };
+    let hz = match tclient.hz() { Ok(v) if v == 100 => v, _ => fail(b"TimerClient::hz") };
+    let ns2 = match tclient.now_ns() { Ok(v) if v >= ns1 => v, _ => fail(b"TimerClient::now_ns #2") };
+    let _ = (hz, ns2);
+    easyrt::console_write(b"[safecheck] typed timer client ok\n");
+
     // 2) Untyped -> Frame -> MappedFrame (RAII) -> safe byte slices.
     let ut_b = match Untyped::from_slot(ut_b_slot) {
         Ok(u) => u,
@@ -100,14 +109,9 @@ fn main() -> ! {
     easy_alloc::init_memmgr(mm_slot, ut_a_slot);
 
     let mut v: Vec<u64> = Vec::new();
-    let mut last_chunks = 0usize;
-    let mut last_mark = 0u64;
     for i in 0..20_000u64 {
         v.push(i.wrapping_mul(0x9e37_79b9));
-        let ch = easy_alloc::grow_chunks();
-        if ch != last_chunks { last_chunks = ch; }
         if i % 500 == 0 { easyrt::safe::yield_now(); }
-        let _ = last_mark;
     }
     let mut sum = 0u64;
     for (i, &x) in v.iter().enumerate() {
