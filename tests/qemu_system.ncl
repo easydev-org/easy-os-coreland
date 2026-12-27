@@ -9,6 +9,7 @@ let bigsvc = import "../tests/bigsvc/service.ncl" in
 let fs-image = import "../fs-image/service.ncl" in
 let memmgr = import "../memmgr/service.ncl" in
 let memcheck = import "../tests/memcheck/service.ncl" in
+let safecheck = import "../tests/safecheck/service.ncl" in
 {
   generation = 1,
   services = [
@@ -30,5 +31,7 @@ let memcheck = import "../tests/memcheck/service.ncl" in
     bigsvc.apply {},
     # issue #4 probe: >8 startup caps + dynamic RAM via IF_MEMMGR.
     memcheck.apply { deps = ["memmgr", "timer"] },
+    # safe-Rust probe: #![deny(unsafe_code)] service over easyrt::safe/easy-alloc.
+    safecheck.apply { deps = ["memmgr", "timer"] },
   ],
 }

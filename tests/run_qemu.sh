@@ -31,11 +31,11 @@ echo "[qemu] building kernel ($K)"
 ( cd "$K" && bash build.sh >/dev/null )
 echo "[qemu] building coreland services"
 ( cd "$ROOT" && cargo build --release --workspace --target "$TGT" >/dev/null )
-cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr --target "$TGT" >/dev/null
+cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck --target "$TGT" >/dev/null
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer displayd virtio-gpu capcheck bigsvc memcheck memmgr fs-image; do
+for b in init store console timer displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck fs-image; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
@@ -110,11 +110,12 @@ else
 fi
 
 if grep -aq "CAPCHECK_OK" "$OUT/serial.log" && grep -aq "BIGSVC_OK" "$OUT/serial.log" \
-   && grep -aq "MEMCHECK_OK" "$OUT/serial.log"; then
+   && grep -aq "MEMCHECK_OK" "$OUT/serial.log" \
+   && grep -aq "SAFECHECK_OK" "$OUT/serial.log"; then
   echo "QEMU_INTEGRATION_PASS"
   exit 0
 fi
 echo "--- serial tail ---"
-grep -a "\[init\]\|\[capcheck\]\|\[memcheck\]\|\[memmgr\]\|CAPCHECK\|MEMCHECK\|panic\|fail@" "$OUT/serial.log" | tail -25 || true
+grep -a "\[init\]\|\[capcheck\]\|\[memcheck\]\|\[memmgr\]\|\[safecheck\]\|CAPCHECK\|MEMCHECK\|SAFECHECK\|panic\|fail@" "$OUT/serial.log" | tail -30 || true
 echo "QEMU_INTEGRATION_FAIL"
 exit 1

@@ -4,6 +4,7 @@ resolver = "2"
 exclude = ["easy-manifests"]
 members = [
     "easy-svc",
+    "easy-alloc",
     "easy-virtio",
     "init",
     "vfsd",
@@ -31,6 +32,7 @@ members = [
     "tests/capcheck",
     "tests/bigsvc",
     "tests/memcheck",
+    "tests/safecheck",
 ]
 
 [profile.release]

@@ -13,8 +13,8 @@ ctest --test-dir build/ctest --output-on-failure
 
 | test | what it runs | pass marker | covers |
 |---|---|---|---|
-| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `store`, `fs-image`, `displayd`, `fs-minix`, `fs-sqfs`, `vfsd`, `console`, `timer`, `nameserver`, `memmgr`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
-| `coreland_qemu` | `tests/run_qemu.sh` | `QEMU_INTEGRATION_PASS` | real kernel + `init` + coreland services in QEMU/KVM: `CAPCHECK_OK` (startup page, timer Call/Reply, displayd multi-frame arena for 1024x768x32, disk rootfs read through `fs-image` -> `IF_STORE`), `BIGSVC_OK` (>2 MiB ELF loaded straight from the disk store), `MEMCHECK_OK` (issue #4: >8 startup caps, all granted untypeds usable, `memmgr` alloc/retype/free/stats/quota) |
+| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `store`, `fs-image`, `displayd`, `fs-minix`, `fs-sqfs`, `vfsd`, `console`, `timer`, `nameserver`, `memmgr`, `easy-alloc`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
+| `coreland_qemu` | `tests/run_qemu.sh` | `QEMU_INTEGRATION_PASS` | real kernel + `init` + coreland services in QEMU/KVM: `CAPCHECK_OK` (startup page, timer Call/Reply, displayd multi-frame arena for 1024x768x32, disk rootfs read through `fs-image` -> `IF_STORE`), `BIGSVC_OK` (>2 MiB ELF loaded straight from the disk store), `MEMCHECK_OK` (issue #4: >8 startup caps, all granted untypeds usable, `memmgr` alloc/retype/free/stats/quota), `SAFECHECK_OK` (`#![deny(unsafe_code)]` service over `easyrt::safe` + `easy-alloc` growing `Vec`/`BTreeMap` through `memmgr`) |
 
 `coreland_qemu` is enabled automatically when `/dev/kvm` exists or
 `KVM_HOST=kubectl:<ns>:<pod>` is set, and can be forced with

@@ -138,6 +138,10 @@ fn main() -> ! {
         };
         let _ = e::cnode_delete(c2, e::ROOT_DEPTH as u64);
         if !mc.free_bits(b2) { fail(b"memmgr free #2"); }
+        // Restore unlimited quota: unbadged callers share one memmgr client
+        // (seL4 servers cannot distinguish unbadged senders), so other probes
+        // must not inherit the 64-page test quota.
+        if !mc.set_quota_pages(0) { fail(b"memmgr quota clear"); }
         e::console_write(b"[memcheck] memmgr quota+free ok\n");
 
         e::console_write(b"[memcheck] MEMCHECK_OK\n");
