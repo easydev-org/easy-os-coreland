@@ -129,4 +129,13 @@ if [ -x "$ELFDIR/store" ]; then
     --next-nickel examples/system-gen2.ncl "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
   test -s "$FIX/disk.img"
 fi
+# Safe IDL generator: regenerate the checked-in timer client and run the
+# host codec/client round-trip test for the calc interface.
+python3 easy-svc/idlgen_safe.py easy-svc/idl/timer.idl tests/safecheck/src/timer_idl.rs >/dev/null
+python3 easy-svc/idlgen_safe.py easy-svc/idl/calc.idl tests/idl_safe/calc_idl.rs >/dev/null
+mkdir -p /tmp/idl_safe
+rustc --edition 2021 --crate-type rlib --crate-name easyrt -o /tmp/idl_safe/libeasyrt.rlib tests/idl_safe/shim_easyrt.rs
+rustc --edition 2021 --extern easyrt=/tmp/idl_safe/libeasyrt.rlib -o /tmp/idl_safe/test tests/idl_safe/test.rs
+/tmp/idl_safe/test | grep -q IDL_SAFE_CODECS_OK
+echo "IDL_SAFE_CODECS_OK"
 echo "SERVERS_TESTS_PASS"

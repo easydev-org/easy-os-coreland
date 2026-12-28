@@ -1,0 +1,24 @@
+// calc.idl — test interface for the safe IDL client generator (host test).
+enum Color { Red, Green, Blue }
+
+struct Point {
+    x: u16,
+    y: u16,
+}
+
+struct Seg {
+    a: Point,
+    b: Point,
+}
+
+interface calc {
+    add(a: u16, b: u16) -> u32;
+    mul(a: u16, b: u16) -> u32;
+    div(a: u16, b: u16) -> u16 throws DivByZero;
+    norm(p: Point) -> u32;
+    make(x: u16, y: u16) -> Point;
+    next_color(c: Color) -> Color;
+    seg_len2(s: Seg) -> u32;
+    dist2(p: Point, q: Point) -> u32;
+    stop;
+}

@@ -1,0 +1,11 @@
+// timer.idl — typed interface for the coreland `timer` service (IF_TIMER).
+// The explicit opcodes match the timer server's wire protocol
+// (OP_NOW_NS=1, OP_NOW_MS=2, OP_SLEEP_MS=3, OP_HZ=4). Without `@N` an
+// opcode is the FNV-1a hash of the method name (stable across reordering).
+interface timer {
+    now_ns() -> u64 @1;
+    now_ms() -> u64 @2;
+    sleep_ms(ms: u32) -> u32 @3;
+    hz() -> u32 @4;
+    stop;
+}

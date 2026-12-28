@@ -22,10 +22,11 @@
 extern crate alloc;
 
 mod service;
+mod timer_idl;
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use easyrt::safe::{Endpoint, Frame, Message, Rights, Untyped};
+use easyrt::safe::{Dma, Endpoint, Frame, Message, Mmio, ProcessBuilder, Rights, Untyped};
 use easy_svc::startup;
 
 const TIMER_NOW_NS: u64 = 1;
@@ -75,6 +76,23 @@ fn main() -> ! {
     let _ = (hz, ns2);
     easyrt::console_write(b"[safecheck] typed timer client ok\n");
 
+    // 1c) IDL-generated safe client (easy-svc/idlgen_safe.py over
+    // easy-svc/idl/timer.idl): the same timer endpoint through a generated
+    // typed client with pure codecs, in safe Rust.
+    let timer_ep = match Endpoint::borrow_slot(startup::cap_slot(3).unwrap_or(0)) {
+        Ok(e) => e,
+        Err(_) => fail(b"Endpoint::from_slot(timer) #3"),
+    };
+    let idl = timer_idl::TimerClient::new(timer_ep);
+    let ins = idl.now_ns();
+    let ihz = idl.hz();
+    let ims = idl.now_ms();
+    if ins == 0 || ihz != 100 || ims == 0 { fail(b"IDL TimerClient"); }
+    if timer_idl::split_sleep_ms(timer_idl::args_sleep_ms(0x1234)) != (0x1234u32,) {
+        fail(b"IDL codecs");
+    }
+    easyrt::console_write(b"[safecheck] idl generated client ok\n");
+
     // 2) Untyped -> Frame -> MappedFrame (RAII) -> safe byte slices.
     let ut_b = match Untyped::from_slot(ut_b_slot) {
         Ok(u) => u,
@@ -101,8 +119,51 @@ fn main() -> ! {
         if !ok { fail(b"MappedFrame readback"); }
     }
     drop(mapped); // Page_Unmap on Drop
-    drop(ut_b);
     easyrt::console_write(b"[safecheck] safe frame map/unmap ok\n");
+
+    // 2b) Safe MMIO window + DMA buffer over frames retyped from untyped B.
+    // (Device-frame mapping uses the same Page_Map path; RAM frames prove the
+    // volatile register and phys/VA plumbing without a device grant.)
+    let mmio = match ut_b.retype_frame() {
+        Ok(f) => match Mmio::map(f, MAP_VA + 0x1000, Rights::READ_WRITE, &ut_b) {
+            Ok(m) => m, Err(_) => fail(b"Mmio::map"),
+        },
+        Err(_) => fail(b"Mmio retype_frame"),
+    };
+    if mmio.write32(0x10, 0xDEAD_BEEF).is_err() || mmio.read32(0x10) != Ok(0xDEAD_BEEF) {
+        fail(b"Mmio rw32");
+    }
+    if mmio.write64(0x40, 0x0123_4567_89AB_CDEF).is_err()
+        || mmio.read64(0x40) != Ok(0x0123_4567_89AB_CDEF)
+    { fail(b"Mmio rw64"); }
+    if mmio.read32(0x1000).is_ok() { fail(b"Mmio bounds"); }
+    drop(mmio);
+    let dma = match ut_b.retype_frame() {
+        Ok(f) => match Dma::new(f, MAP_VA + 0x2000, Rights::READ_WRITE, &ut_b) {
+            Ok(d) => d, Err(_) => fail(b"Dma::new"),
+        },
+        Err(_) => fail(b"Dma retype_frame"),
+    };
+    if dma.phys() == 0 || dma.phys_at(0x100) != Ok(dma.phys() + 0x100) { fail(b"Dma phys"); }
+    drop(dma);
+    easyrt::console_write(b"[safecheck] safe mmio/dma ok\n");
+
+    // 2c) Safe ProcessBuilder: CNode + TCB + SchedContext + IPC buffer + stack
+    // built entirely through easyrt::safe, then suspended before start.
+    let proc = match ProcessBuilder::new(&ut_b, 0x8000_0000_0000)
+        .ipc_buffer_va(MAP_VA + 0x5000)
+        .stack(MAP_VA + 0x6000, 2)
+        .priority(100)
+        .build()
+    {
+        Ok(p) => p, Err(_) => fail(b"ProcessBuilder::build"),
+    };
+    if proc.ipc_va() != MAP_VA + 0x5000 { fail(b"ProcessBuilder ipc_va"); }
+    if proc.stack_top() != MAP_VA + 0x8000 - 16 { fail(b"ProcessBuilder stack_top"); }
+    if proc.tcb().suspend().is_err() { fail(b"ProcessBuilder suspend"); }
+    drop(proc);
+    drop(ut_b);
+    easyrt::console_write(b"[safecheck] safe process builder ok\n");
 
     // 3) Safe allocator: Vec/BTreeMap grow through memmgr. The allocator
     // adopts the page-table untyped (slot 4) on first growth.
