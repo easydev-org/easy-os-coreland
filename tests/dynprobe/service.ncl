@@ -14,5 +14,6 @@ lib.mkService {
     { kind = "interface", kind_id = 7 },  # IF_NAME (NameClient)
     { kind = "untyped", bits = 20 },      # Frame for NameClient::list
     { kind = "interface", kind_id = 4 },  # IF_NET_REQ (netstack policy)
+    { kind = "interface", kind_id = 22 }, # IF_PLATFORM (device inventory)
   ],
 }

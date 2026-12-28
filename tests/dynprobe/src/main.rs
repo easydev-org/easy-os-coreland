@@ -200,6 +200,24 @@ fn main() -> ! {
             let _ = admin.clear(0);
             e::console_write(b"[dynprobe] netstack policy ok\n");
         }
+        // Issue #1: platform device-inventory client (IF_PLATFORM = 22).
+        {
+            let pslot = startup::cap_slot(8).unwrap_or(0);
+            let pl = match easy_svc::platform::PlatformClient::from_slot(pslot) {
+                Ok(p) => p,
+                Err(_) => fail(b"PlatformClient::from_slot"),
+            };
+            let (n, ver) = match pl.info() { Ok(v) => v, Err(_) => fail(b"PlatformClient::info") };
+            if ver != easy_svc::platform::PROTOCOL_VERSION { fail(b"platform version"); }
+            if pl.device_count().unwrap_or(0) != n as usize { fail(b"platform count"); }
+            // The x86 microvm has virtio-gpu (16) and virtio-blk (2); at
+            // least the block device used by init is not in the manifest's
+            // inventory, so a missing id must be ENOENT and bad ids rejected.
+            if pl.device_by_id(0).is_ok() { fail(b"platform id 0 accepted"); }
+            let _ = pl.list(0);
+            e::console_write(b"[dynprobe] PlatformClient ok devices="); put_num(n as u64);
+            e::console_write(b"\n");
+        }
         e::console_write(b"[dynprobe] spawn/wait/kill + typed clients ok\n");
         e::console_write(b"DYNPROBE_OK\n");
     }

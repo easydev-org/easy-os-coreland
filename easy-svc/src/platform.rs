@@ -1,0 +1,110 @@
+//! Typed client for the coreland `platform` mechanism service
+//! (`IF_PLATFORM = 22`, interface kind 22).
+//!
+//! `platform` owns the discovery of platform devices (virtio-mmio windows
+//! found by scanning the boot device untypeds) and serves an inventory over
+//! IPC, so drivers no longer hard-code a scan in `init`:
+//!
+//! ```text
+//! OP_DEVICE_COUNT (1) -> device count
+//! OP_INFO         (4) -> (devices & 0xffff) | (protocol_version << 16)
+//! OP_LIST         (3): word0 = index -> (did | window_off<<16), u64::MAX = none
+//! OP_DEVICE_BY_ID (2): word0 = virtio DeviceID -> owned Frame cap (MMIO)
+//! ```
+//!
+//! `PlatformClient::device_by_id` returns an owned
+//! [`easyrt::safe::Frame`] capability for the device's MMIO window.
+
+use crate::errno;
+use crate::session::Reply;
+use easyrt::safe::{Endpoint, Frame, ReceivedCap};
+
+pub const IF_PLATFORM: u16 = 22;
+pub const OP_DEVICE_COUNT: u32 = 1;
+pub const OP_DEVICE_BY_ID: u32 = 2;
+pub const OP_LIST: u32 = 3;
+pub const OP_INFO: u32 = 4;
+pub const PROTOCOL_VERSION: u64 = 1;
+
+/// One discovered platform device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PlatformDevice {
+    pub did: u8,
+    pub window_off: u32,
+}
+
+impl PlatformDevice {
+    pub fn decode(w: u64) -> Option<PlatformDevice> {
+        if w == u64::MAX { return None; }
+        Some(PlatformDevice { did: (w & 0xff) as u8, window_off: (w >> 16) as u32 })
+    }
+    pub fn encode(&self) -> u64 {
+        self.did as u64 | ((self.window_off as u64) << 16)
+    }
+}
+
+/// Typed client over a `platform` request endpoint capability.
+pub struct PlatformClient {
+    ep: Endpoint,
+}
+
+impl PlatformClient {
+    /// Wrap the endpoint granted for `IF_PLATFORM`.
+    pub fn new(ep: Endpoint) -> PlatformClient { PlatformClient { ep } }
+
+    /// Borrow a platform endpoint cap at `slot` (not deleted on drop).
+    pub fn from_slot(slot: u64) -> Result<PlatformClient, u32> {
+        Endpoint::borrow_slot(slot).map(PlatformClient::new).map_err(|_| errno::EINVAL)
+    }
+
+    fn call(&self, op: u32, words: &[u64]) -> Result<u64, u32> {
+        let m = self.ep.call(op as u64, words);
+        let r = Reply(m.word(0));
+        if r.is_err() { Err(r.errno()) } else { Ok(r.value()) }
+    }
+
+    /// Number of discovered devices.
+    pub fn device_count(&self) -> Result<usize, u32> {
+        self.call(OP_DEVICE_COUNT, &[]).map(|v| v as usize)
+    }
+
+    /// Protocol info word: devices | protocol<<16. Returns `(count, version)`.
+    pub fn info(&self) -> Result<(u32, u64), u32> {
+        self.call(OP_INFO, &[]).map(|v| ((v & 0xffff) as u32, v >> 16))
+    }
+
+    /// List device `index`.
+    pub fn list(&self, index: usize) -> Result<Option<PlatformDevice>, u32> {
+        self.call(OP_LIST, &[index as u64]).map(PlatformDevice::decode)
+    }
+
+    /// Get the owned MMIO Frame cap of the device with virtio `did`.
+    pub fn device_by_id(&self, did: u8) -> Result<Frame, u32> {
+        let m = self.ep.call(OP_DEVICE_BY_ID as u64, &[did as u64]);
+        let r = Reply(m.word(0));
+        if r.is_err() { return Err(r.errno()); }
+        match m.cap {
+            Some(ReceivedCap::Frame(f)) => Ok(f),
+            _ => Err(errno::ENOENT),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_encoding_roundtrip() {
+        let d = PlatformDevice { did: 16, window_off: 0x200 };
+        assert_eq!(PlatformDevice::decode(d.encode()), Some(d));
+        assert_eq!(PlatformDevice::decode(u64::MAX), None);
+        assert_eq!(PlatformDevice::decode(0), Some(PlatformDevice { did: 0, window_off: 0 }));
+    }
+
+    #[test]
+    fn opcodes_stable() {
+        assert_eq!((IF_PLATFORM, OP_DEVICE_COUNT, OP_DEVICE_BY_ID, OP_LIST, OP_INFO),
+                   (22, 1, 2, 3, 4));
+    }
+}

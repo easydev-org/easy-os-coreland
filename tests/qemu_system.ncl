@@ -51,7 +51,7 @@ let vfsprobe = import "../tests/vfsprobe/service.ncl" in
     memmgr.apply { options = { pool_bits = 25 } },
     capcheck.apply { deps = ["displayd", "timer", "fs-image"] },
     # issue #10 probe: IF_INIT_CTL dynamic OP_SPAWN / OP_WAIT / OP_KILL.
-    dynprobe.apply { deps = ["timer", "displayd", "nameserver", "netstack"] },
+    dynprobe.apply { deps = ["timer", "displayd", "nameserver", "netstack", "platform"] },
     bigsvc.apply {},
     # issue #4 probe: >8 startup caps + dynamic RAM via IF_MEMMGR.
     memcheck.apply { deps = ["memmgr", "timer"] },
