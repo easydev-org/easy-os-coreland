@@ -76,7 +76,46 @@ unsafe fn find_window(page_va: u64, did: u32) -> u64 {
 pub unsafe fn init(did: u32) -> u64 {
     let cap0 = startup::cap_slot(0).unwrap_or(0);
     let cap1 = startup::cap_slot(1).unwrap_or(0);
+    // cap[0] is the IF_PLATFORM endpoint (kind 22): the platform service owns
+    // the device inventory and returns the MMIO Frame cap for our DeviceID.
+    // Fall back to the legacy direct device cap/frame when cap[0] is not an
+    // endpoint.
+    if cap0 != 0 && e::debug_cap_identify(cap0) == 4 {
+        if let Some(frame) = platform_device_frame(cap0, did) {
+            return init_caps(frame, cap1, did);
+        }
+    }
     init_caps(cap0, cap1, did)
+}
+
+/// Ask the `platform` service (endpoint cap `ep`) for the MMIO Frame of the
+/// virtio device `did` (`IF_PLATFORM OP_DEVICE_BY_ID = 2`). The reply carries
+/// the Frame cap into our receive slot (`easy_svc::ipc::RECV_SLOT`); the cap
+/// stays there for the task lifetime (it backs the MMIO mapping).
+unsafe fn platform_device_frame(ep: u64, did: u32) -> Option<u64> {
+    e::ipc_set_receive_slot(e::SELF_CNODE, easy_svc::ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
+    let info = e::mi_new(2, 0, 0, 1);
+    e::call(ep, info, &[did as u64], &[]);
+    let mut rep = [0u64; 4];
+    let (ri, _) = e::ipc_get_msg(&mut rep);
+    let word = rep[0];
+    let err = if word & (1u64 << 63) != 0 { true } else { false };
+    let _ = ri;
+    if err { return None; }
+    let rslot = easy_svc::ipc::RECV_SLOT;
+    if e::debug_cap_identify(rslot) != 1 { return None; }
+    // Move the Frame cap out of the reserved receive slot into a fresh slot:
+    // RECV_SLOT is reused by session::serve for every incoming capability
+    // transfer, and leaving the MMIO Frame there would corrupt both the
+    // device mapping and later transfers.
+    let slot = easy_svc::caps::alloc_slot();
+    let rights = e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT;
+    if e::cnode_copy(slot, e::ROOT_DEPTH as u64, e::SELF_CNODE, rslot,
+                     e::ROOT_DEPTH as u64, rights, e::SELF_CNODE).is_err() {
+        return None;
+    }
+    let _ = e::cnode_delete(rslot, e::ROOT_DEPTH as u64);
+    Some(slot)
 }
 
 /// Initialise the platform glue from explicit device / DMA capability slots

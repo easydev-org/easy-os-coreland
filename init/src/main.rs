@@ -1179,6 +1179,28 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
             if ngranted < granted.len() { granted[ngranted] = 16 + i as u64; ngranted += 1; }
         }
 
+        // Platform mechanism service: the device inventory frames are granted
+        // to `platform` (fixed child slots 64..) so drivers obtain their MMIO
+        // Frame from it via IF_PLATFORM OP_DEVICE_BY_ID instead of init
+        // wiring frames directly. They are appended to the startup cap list
+        // after the service's declared caps.
+        if svc.name == b"platform" {
+            let mut k = 0usize;
+            for v in 0..VIRTIO_N {
+                if k >= 32 || ngranted >= granted.len() { break; }
+                let frame = VIRTIO_DEVS[v].frame;
+                if frame == 0 { continue; }
+                let slot = 64 + k as u64;
+                if e::cnode_copy(slot, CHILD_CNODE_DEPTH, e::SELF_CNODE, frame,
+                                 e::ROOT_DEPTH as u64,
+                                 e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode).is_ok() {
+                    granted[ngranted] = slot;
+                    ngranted += 1;
+                    k += 1;
+                }
+            }
+        }
+
         // Startup page frame: argv/env/cap list. argv[0] is always the service
         // name; argv[1..] come from the manifest, followed by NUL-separated env.
         let sp = match caps::create_frame() { Ok(v) => v, Err(_) => return fail_at(b'C') };

@@ -22,9 +22,10 @@ let vfsprobe = import "../tests/vfsprobe/service.ncl" in
 {
   generation = 1,
   services = [
-    store.apply {},
     # platform mechanism service: device inventory endpoint (IF_PLATFORM).
+    # Listed first so drivers obtain their MMIO Frame caps from it at startup.
     platform.apply {},
+    store.apply {},
     console.apply {},
     # issue #11 probe: a declared 128 MiB untyped (== the old arena cap) must
     # be carved from init's boot untyped, not sized into the service arena.

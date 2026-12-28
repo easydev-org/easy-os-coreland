@@ -2,6 +2,7 @@
 # (no JSON intermediate). Each repository's `service.ncl` is imported and
 # parameterized through its `options`; `apply` merges the override over the
 # defaults and derives env/argv/resources.
+let platform = import "../platform/service.ncl" in
 let store = import "../store/service.ncl" in
 let console = import "../console/service.ncl" in
 let timer = import "../timer/service.ncl" in
@@ -10,6 +11,7 @@ let displayd = import "../displayd/service.ncl" in
 {
   generation = 1,
   services = [
+    platform.apply {},
     store.apply {},
     console.apply {},
     timer.apply {},
