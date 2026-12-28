@@ -33,6 +33,7 @@ members = [
     "tests/bigsvc",
     "tests/memcheck",
     "tests/safecheck",
+    "tests/resilience",
 ]
 
 [profile.release]

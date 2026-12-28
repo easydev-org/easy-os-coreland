@@ -25,8 +25,9 @@
 #![allow(unsafe_code)]
 
 use easyrt as e;
-use easy_svc::{caps, loader, manifest, startup};
-use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK, CAP_UNTYPED};
+use easy_svc::{caps, initctl, loader, manifest, startup};
+use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK, CAP_UNTYPED, RESTART_ALWAYS, RESTART_ON_FAULT};
+use easy_svc::proto::IF_INIT_CTL;
 
 /// VA in init's VSpace where the active manifest read from the boot disk is
 /// mapped (one 2 MiB scratch frame).
@@ -43,7 +44,76 @@ const DISK_MANIFEST_VA: u64 = 0x88_0000_0000;
 // root cap resolves them directly for any radix.
 const CHILD_CNODE_DEPTH: u64 = 16;
 
+/// Per-service object-arena untyped size bounds. Every object of a service
+/// (VSpace, CNode, image/stack/arena Frames, TCB, SC, PageTables, declared
+/// child untypeds) is carved from the service's own arena untyped so that
+/// `CNode_Revoke` on the arena reclaims the whole service atomically when it
+/// faults and is restarted.
+const MIN_ARENA_BITS: u32 = 24; // 16 MiB
+const MAX_ARENA_BITS: u32 = 27; // 128 MiB
+const HDR_FRAME_BYTES: u64 = 2 << 20;
+
+/// Fixed VAs in init's VSpace used while copying a clean service image frame
+/// into the per-spawn working frame (both 2 MiB aligned, below USER_TOP).
+const CLEAN_VA: u64 = 0x8A_0000_0000;
+const WORK_TMP_VA: u64 = 0x8B_0000_0000;
+
 static mut MANIFEST_VA: u64 = 0;
+/// Manifest parameters of the active generation (for supervised restarts).
+static mut MANIFEST_N: usize = 0;
+static mut MANIFEST_V2: bool = false;
+/// First transient (per-service, arena-reclaimable) slot in init's CNode.
+static mut INIT_SLOT_BASE: u64 = 0;
+
+/// Provided-interface endpoints (permanent for the boot lifetime), including
+/// the `IF_INIT_CTL` control endpoint.
+static mut IFACES: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
+static mut NIFACES: usize = 0;
+
+/// Shared request endpoint receiving every service fault (`TCB_SetSchedParams`
+/// fault endpoint, badged per service with `service_index + 1`).
+static mut FAULT_EP: u64 = 0;
+/// `init` control endpoint (`IF_INIT_CTL`).
+static mut CTL_EP: u64 = 0;
+/// Reply objects owned by init for its fault/control receive loops.
+static mut FAULT_REPLY: u64 = 0;
+static mut CTL_REPLY: u64 = 0;
+
+const MAX_SVC: usize = 64;
+/// Persistent service image frames (2 MiB each) kept across restarts so a
+/// respawned service is loaded without touching the disk (which `store` owns
+/// after boot).
+const MAX_SVC_IMG: usize = 64;
+
+#[derive(Clone, Copy)]
+struct SvcState {
+    present: bool,
+    /// Permanent request endpoint cap in init's CNode (own_ep).
+    ep: u64,
+    /// Permanent Reply object cap in init's CNode (own_reply).
+    reply: u64,
+    /// Badged fault-endpoint cap in init's CNode installed in the service TCB.
+    fault_cap: u64,
+    /// Persistent object-arena child untyped cap slot in init's CNode.
+    arena: u64,
+    arena_bits: u32,
+    tcb: u64,
+    restarts: u32,
+    /// Persistent image frame caps in init's CNode (loaded once at first spawn).
+    img_n: u16,
+    img_frames: u16,
+    img_slots: [u64; MAX_SVC_IMG],
+    /// Per-spawn derived mapping cap slots (init CNode) mapped into the
+    /// current child VSpace; deleted before the next respawn.
+    map_n: u16,
+    map_slots: [u64; MAX_SVC_IMG],
+}
+const EMPTY_SVC: SvcState = SvcState {
+    present: false, ep: 0, reply: 0, fault_cap: 0, arena: 0, arena_bits: 0, tcb: 0,
+    restarts: 0, img_n: 0, img_frames: 0, img_slots: [0; MAX_SVC_IMG],
+    map_n: 0, map_slots: [0; MAX_SVC_IMG],
+};
+static mut SVC_ST: [SvcState; MAX_SVC] = [EMPTY_SVC; MAX_SVC];
 /// VAs in init's VSpace used to temporarily map each child image frame (one
 /// 2 MiB page per slot) while init reads the ELF segment bytes straight from
 /// the disk content store into it. No whole-image staging buffer exists.
@@ -298,8 +368,16 @@ fn ram_untyped_slot() -> Option<u64> {
 /// seL4 tracks the used prefix (free_index) per untyped capability, so a
 /// retype into an exhausted untyped fails with NotEnoughMemory; try the other
 /// RAM untypeds in descending size order instead of failing the service.
+///
+/// While a service is being spawned `caps::active_untyped()` names that
+/// service's arena untyped; all objects then come from the arena (so a
+/// restart can reclaim them all with one `CNode_Revoke`).
 fn ram_retype(ty: u64, size_bits: u64, dest_slot: u64) -> bool {
     unsafe {
+        let arena = caps::active_untyped();
+        if arena != 0 {
+            return e::untyped_retype(arena, ty, size_bits, e::SELF_CNODE, 0, 0, dest_slot, 1).is_ok();
+        }
         let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
         let cnt = end.saturating_sub(start).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64);
         let mut tried = [false; 64];
@@ -352,6 +430,7 @@ struct Svc<'a> {
     image_len64: u64,
     rootfs_hash: u64,
     rootfs_len: u64,
+    restart: u8,
 }
 
 /// Parse the manifest header. Returns (service_count, generation, is_v2).
@@ -418,6 +497,7 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
                 image_len64: if v3 { rd64(va, base + 104) } else { img_len as u64 },
                 rootfs_hash: if v3 { rd64(va, base + 112) } else { 0 },
                 rootfs_len: if v3 { rd64(va, base + 120) } else { 0 },
+                restart: rd32(va, base + 84) as u8,
             }
         } else {
             Svc {
@@ -431,6 +511,7 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
                 caps: core::slice::from_raw_parts(p.add(cap_off) as *const u64, cap_n),
                 sc_budget: 0, sc_period: 0, priority: 0, image_hash: 0,
                 image_len64: img_len as u64, rootfs_hash: 0, rootfs_len: 0,
+                restart: 0,
             }
         }
     };
@@ -560,8 +641,192 @@ fn fail_at(tag: u8) -> Option<u64> {
     None
 }
 
-fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, own_ep_hint: u64) -> Option<u64> {
+/// Choose the object-arena untyped size (bits) for a service: the service
+/// root CNode (2 MiB), stack (2 MiB), default child untyped (1 MiB) and small
+/// objects need ~8 MiB, plus the clean image working copies and every declared
+/// `alloc_frame` and `untyped` cap. Rounded up to a power of two in
+/// [MIN_ARENA_BITS, MAX_ARENA_BITS].
+fn arena_bits_for(svc: &Svc, img_frames: usize) -> Option<u32> {
+    // Base: CNode (2 MiB) + stack (2 MiB) + default child untyped (1 MiB) +
+    // small objects + power-of-two alignment padding.
+    let mut need: u64 = 8 << 20;
+    // Two sets of 2 MiB image frames: fresh working frames mapped into the
+    // child, copied from the persistent clean frames (which live outside the
+    // arena so a restart can reuse them).
+    need = need.saturating_add((img_frames as u64).saturating_mul(4 << 20));
+    for &cap in svc.caps {
+        if cap & startup::CAP_ALLOC_FRAME != 0 || cap & CAP_UNTYPED != 0 {
+            let bits = (cap & 0xff) as u32;
+            if bits >= 40 { return None; }
+            need = need.saturating_add(1u64 << bits);
+        }
+    }
+    let mut bits = MIN_ARENA_BITS;
+    while (1u64 << bits) < need && bits < MAX_ARENA_BITS { bits += 1; }
+    if (1u64 << bits) < need { return None; }
+    Some(bits)
+}
+
+/// Allocate a 2 MiB image frame from init's permanent boot untyped (outside
+/// any service arena) so it survives service restarts.
+unsafe fn alloc_perm_image_frame() -> Option<u64> {
+    let saved = caps::active_untyped();
+    caps::set_active_untyped(0);
+    let r = alloc_init_frame(21);
+    caps::set_active_untyped(saved);
+    r
+}
+
+/// Load a service's ELF from the disk content store into persistent "clean"
+/// 2 MiB image frames (kept in init's CNode, never mapped into a service), so
+/// a restarted service is reloaded without touching the disk (owned by
+/// `store` after boot). Returns true when every image frame was loaded.
+unsafe fn load_clean_image(
+    dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore,
+    svc: &Svc, idx: usize,
+) -> bool {
+    let hash = svc.image_hash;
+    let ilen = svc.image_len64 as usize;
+    let mut hdr = [0u8; 64];
+    if ilen < 64 || !read_img(dev, cs, hash, 0, &mut hdr) { return false; }
+    let eh = match elf_header(&hdr) { Some(v) => v, None => return false };
+    let span = match elf_span_end(dev, cs, hash, ilen, &eh) { Some(v) => v, None => return false };
+    let fsz = loader::IMAGE_FRAME_SIZE as usize;
+    let frames = ((span + fsz - 1) / fsz).max(1);
+    if frames > MAX_SVC_IMG { return false; }
+    let mut slots = [0u64; MAX_SVC_IMG];
+    let mut copies = [0u64; MAX_SVC_IMG];
+    for i in 0..frames {
+        let slot = match alloc_perm_image_frame() { Some(s) => s, None => return false };
+        let copy = caps::alloc_slot();
+        if e::cnode_copy(copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, slot, e::ROOT_DEPTH as u64,
+                         e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return false; }
+        let va = IMG_LOAD_VA + (i as u64) * fsz as u64;
+        if caps::frame_map(copy, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
+            let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
+            return false;
+        }
+        core::ptr::write_bytes(va as *mut u8, 0, fsz);
+        slots[i] = slot;
+        copies[i] = copy;
+    }
+    let mut pht = [0u8; 8192];
+    let mut nph = 0usize;
+    let mut nloaded = 0usize;
+    while nph < eh.phnum {
+        let ph_file_off = eh.phoff + nph * eh.phentsize;
+        if ph_file_off >= ilen { break; }
+        let want = eh.phentsize.min(56).min(ilen - ph_file_off).min(pht.len() - nph * 56);
+        if want < 56 || !read_img(dev, cs, hash, ph_file_off, &mut pht[nph * 56..nph * 56 + 56]) { break; }
+        if let Some(p) = phdr_at(&pht[nph * 56..nph * 56 + 56]) {
+            if p.filesz > 0 {
+                let rel = match p.vaddr.checked_sub(loader::IMAGE_BASE) {
+                    Some(r) if (r as usize) + p.memsz <= span => r as usize,
+                    _ => break,
+                };
+                let mut done = 0usize;
+                while done < p.filesz {
+                    let m = (p.filesz - done).min(32 * 1024);
+                    let dst = (IMG_LOAD_VA as usize + rel + done) as *mut u8;
+                    let slice = core::slice::from_raw_parts_mut(dst, m);
+                    if !read_img(dev, cs, hash, p.off + done, slice) { break; }
+                    done += m;
+                }
+            }
+            nloaded += 1;
+        }
+        nph += 1;
+    }
+    for i in 0..frames {
+        let _ = e::frame_unmap(copies[i]);
+        let _ = e::cnode_delete(copies[i], e::ROOT_DEPTH as u64);
+    }
+    if nloaded == 0 { return false; }
+    SVC_ST[idx].img_n = frames as u16;
+    SVC_ST[idx].img_frames = frames as u16;
+    let mut k = 0;
+    while k < frames {
+        SVC_ST[idx].img_slots[k] = slots[k];
+        k += 1;
+    }
+    true
+}
+
+/// Revoke every object carved from the service's arena: the service's VSpace,
+/// CNode, TCB, SchedContext, image/stack/arena Frames, PageTables and child
+/// untypeds are all MDB descendants of the arena untyped cap, so one
+/// `CNode_Revoke` destroys them and resets the arena free index. Permanent
+/// caps (request endpoint, Reply object, interface caps, device untypeds)
+/// live outside the arena and survive the restart.
+unsafe fn reclaim_service(idx: usize) {
+    if idx >= MAX_SVC { return; }
+    let a = SVC_ST[idx].arena;
+    if a != 0 {
+        let _ = e::cnode_revoke(a, e::ROOT_DEPTH as u64);
+    }
+    SVC_ST[idx].tcb = 0;
+    SVC_ST[idx].present = false;
+}
+
+/// True when a service's object arena contains live descendants (cleared on
+/// reclaim). Used by tests via OP_SERVICE_INFO? Not needed.
+fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) -> Option<u64> {
     unsafe {
+        let img_frames = SVC_ST[idx].img_n as usize;
+        if img_frames == 0 || img_frames > MAX_SVC_IMG { return fail_at(b'0'); }
+        let arena_bits = match arena_bits_for(svc, img_frames) { Some(b) => b, None => return fail_at(b'0') };
+        let arena_slot = if SVC_ST[idx].arena == 0 {
+            let slot = caps::alloc_slot();
+            if !ram_retype(e::OT_UNTYPED, arena_bits as u64, slot) { return fail_at(b'0'); }
+            SVC_ST[idx].arena = slot;
+            SVC_ST[idx].arena_bits = arena_bits;
+            slot
+        } else {
+            SVC_ST[idx].arena
+        };
+        // Route every object this spawn creates to the service's arena.
+        caps::set_active_untyped(arena_slot);
+
+        // Carve declared RAM untypeds first, at the arena's offset 0, so a
+        // large power-of-two child untyped (e.g. memmgr's 32 MiB pool) is
+        // naturally aligned without wasting padding.
+        let mut declared_ut = [0u64; MAX_SVC];
+        for (i, &cap) in svc.caps.iter().enumerate() {
+            if i >= declared_ut.len() { break; }
+            if cap & CAP_UNTYPED == 0 { continue; }
+            let bits = cap & 0xff;
+            let uslot = caps::alloc_slot();
+            if ram_retype(e::OT_UNTYPED, bits, uslot) {
+                declared_ut[i] = uslot;
+            } else {
+                e::console_write(b"[init] untyped retype failed for "); e::console_write(svc.name); e::console_write(b"\n");
+            }
+        }
+
+        // Stack frame first: a 2 MiB frame needs 2 MiB-aligned arena space, so
+        // carve it right after the declared untypeds.
+        #[cfg(target_arch = "x86_64")]
+        let (fty, fsize) = (e::OT_X86_LARGE_PAGE, 21u64);
+        #[cfg(target_arch = "aarch64")]
+        let (fty, fsize) = (e::OT_ARM_LARGE_PAGE, 21u64);
+        #[cfg(target_arch = "riscv64")]
+        let (fty, fsize) = (e::OT_RISCV_MEGA_PAGE, 21u64);
+        let alloc_frame = |ty: u64, bits: u64| -> Option<u64> {
+            let slot = caps::alloc_slot();
+            if ram_retype(ty, bits, slot) { Some(slot) } else { None }
+        };
+        let stack = match alloc_frame(fty, fsize) { Some(v) => v, None => return fail_at(b'4') };
+        // Two sets of 2 MiB working image frames at the start as well.
+        let img_work = {
+            let mut w = [0u64; MAX_SVC_IMG];
+            let mut ok = true;
+            for i in 0..img_frames {
+                match alloc_frame(fty, fsize) { Some(v) => w[i] = v, None => { ok = false; break; } }
+            }
+            if !ok { return fail_at(b'3'); }
+            w
+        };
+
         // New VSpace root (per-arch object type).
         #[cfg(target_arch = "x86_64")]
         let (vty, vsize) = (e::OT_X64_PML4, 12u64);
@@ -573,109 +838,45 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         // it can be derived/copied or installed in a TCB (isValidVTableRoot).
         let vspace = match caps::create_vspace(vty, vsize) { Ok(v) => v, Err(_) => return fail_at(b'1') };
 
-        // Root CNode (4096 slots) for the child. seL4's root CNode cap carries
+        // Root CNode (65536 slots) for the child. seL4's root CNode cap carries
         // the guard that makes 64-bit CPtrs resolve directly into the table
-        // (guard_size = 64 - radix, guard = 0, see `create_root_cnode`). The
-        // same guard must be on the cap installed at the child's
-        // InitThreadCNode slot so receiveCNode=SELF_CNODE resolves with
-        // depth 64 (seL4 CNode lookup is guard-aware).
-        let cnode = match caps::create(e::OT_CAP_TABLE, CHILD_CNODE_DEPTH) { Ok(v) => v, Err(_) => return fail_at(b'2') };
-        // Guarded view of the same CNode (seL4 root CNode caps carry
-        // guardSize = wordBits - sizeBits so 64-bit CPtrs resolve directly).
-        // Installed at the child's InitThreadCNode slot so receiveCNode =
+        // (guard_size = 64 - radix, guard = 0). The same guard must be on the
+        // cap installed at the child's InitThreadCNode slot so receiveCNode =
         // SELF_CNODE resolves with depth 64 (seL4 CNode lookup is guard-aware).
+        let cnode = match caps::create(e::OT_CAP_TABLE, CHILD_CNODE_DEPTH) { Ok(v) => v, Err(_) => return fail_at(b'2') };
         let cnode_guarded = caps::alloc_slot();
-        // CNode mint: capData = (guard << 6) | guard_size; guard_size = 52,
-        // guard = 0 (the seL4 root-CNode guard encoding).
         let guard_data = (64u64 - CHILD_CNODE_DEPTH) & 0x3f;
         if e::cnode_mint(cnode_guarded, e::ROOT_DEPTH as u64, e::SELF_CNODE,
                          cnode, e::ROOT_DEPTH as u64,
                          e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT,
                          guard_data, e::SELF_CNODE).is_err() { return fail_at(b'2'); }
 
-        // Image + stack frames from the boot untyped.
-        // 2 MiB large page frames (size bits 21); the 1 GiB types are bits 30.
-        // A service image may span several 2 MiB frames (e.g. a >2 MiB static
-        // ELF embedding a rootfs): map only the frames its segments use.
-        #[cfg(target_arch = "x86_64")]
-        let (fty, fsize) = (e::OT_X86_LARGE_PAGE, 21u64);
-        #[cfg(target_arch = "aarch64")]
-        let (fty, fsize) = (e::OT_ARM_LARGE_PAGE, 21u64);
-        #[cfg(target_arch = "riscv64")]
-        let (fty, fsize) = (e::OT_RISCV_MEGA_PAGE, 21u64);
-        // seL4 loading model: no contiguous user-space staging copy of the
-        // whole service image. Read the ELF header + program headers from the
-        // disk content store, allocate one 2 MiB Frame per image frame the
-        // PT_LOAD segments need, map it into the child VSpace at
-        // IMAGE_BASE + i*2MiB, and read each segment's file bytes straight
-        // from the disk into the frame (temporarily mapped in init's VSpace).
-        let alloc_frame = |ty: u64, bits: u64| -> Option<u64> {
-            let slot = caps::alloc_slot();
-            if ram_retype(ty, bits, slot) { Some(slot) } else { None }
-        };
-        let stack = match alloc_frame(fty, fsize) { Some(v) => v, None => return fail_at(b'4') };
         if caps::frame_map(stack, vspace, loader::STACK_BASE, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'6'); }
-        let hash = svc.image_hash;
-        let ilen = svc.image_len64 as usize;
-        let mut hdr = [0u8; 64];
-        if ilen < 64 || !read_img(dev, cs, hash, 0, &mut hdr) { return fail_at(b'k'); }
-        let eh = match elf_header(&hdr) { Some(v) => v, None => return fail_at(b'k') };
-        let span = match elf_span_end(dev, cs, hash, ilen, &eh) { Some(v) => v, None => return fail_at(b'k') };
-        let fsz = loader::IMAGE_FRAME_SIZE;
-        let frames = ((span + fsz as usize - 1) / fsz as usize).max(1);
-        if frames > loader::IMAGE_MAX_FRAMES { return fail_at(b'k'); }
-        let mut img_caps = [0u64; loader::IMAGE_MAX_FRAMES];
-        for i in 0..frames {
-            let img = match alloc_frame(fty, fsize) { Some(v) => v, None => return fail_at(b'3') };
-            if caps::frame_map(img, vspace, loader::IMAGE_BASE + (i as u64) * fsz, e::CAP_READ_WRITE, 0).is_err() {
-                return fail_at(b'5');
-            }
-            let img_copy = caps::alloc_slot();
-            if e::cnode_copy(img_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, img, e::ROOT_DEPTH as u64,
-                             e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'j'); }
-            let va = IMG_LOAD_VA + (i as u64) * fsz;
-            if caps::frame_map(img_copy, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'k'); }
-            core::ptr::write_bytes(va as *mut u8, 0, fsz as usize);
-            img_caps[i] = img_copy;
-        }
-        // Load every PT_LOAD segment: copy its filesz bytes from the disk
-        // content store directly into the child's image frames (which init
-        // currently has mapped at IMG_LOAD_VA + frame*2MiB).
-        let mut pht = [0u8; 8192];
-        let mut nph = 0usize;
-        let mut nloaded = 0usize;
-        while nph < eh.phnum {
-            let ph_file_off = eh.phoff + nph * eh.phentsize;
-            if ph_file_off >= ilen { break; }
-            let want = eh.phentsize.min(56).min(ilen - ph_file_off).min(pht.len() - nph * 56);
-            if want < 56 || !read_img(dev, cs, hash, ph_file_off, &mut pht[nph * 56..nph * 56 + 56]) { break; }
-            if let Some(p) = phdr_at(&pht[nph * 56..nph * 56 + 56]) {
-                if p.filesz > 0 {
-                    let rel = match p.vaddr.checked_sub(loader::IMAGE_BASE) {
-                        Some(r) if (r as usize) + p.memsz <= span => r as usize,
-                        _ => return fail_at(b'k'),
-                    };
-                    // Read the segment's file bytes straight into the child
-                    // image frames (mapped contiguously in init at IMG_LOAD_VA
-                    // for the duration of the load).
-                    let mut done = 0usize;
-                    while done < p.filesz {
-                        let m = (p.filesz - done).min(32 * 1024);
-                        let dst = (IMG_LOAD_VA as usize + rel + done) as *mut u8;
-                        let slice = core::slice::from_raw_parts_mut(dst, m);
-                        if !read_img(dev, cs, hash, p.off + done, slice) { return fail_at(b'k'); }
-                        done += m;
-                    }
-                }
-                nloaded += 1;
-            }
-            nph += 1;
-        }
-        if nloaded == 0 { return fail_at(b'k'); }
-        // Unmap the temporary mappings of the child image frames from init.
-        for i in 0..frames { let _ = e::frame_unmap(img_caps[i]); }
 
-        // TCB + SC.
+        // Copy the clean persistent image frames into the fresh arena working
+        // frames mapped into the child VSpace at IMAGE_BASE + i*2MiB.
+        let fsz = loader::IMAGE_FRAME_SIZE;
+        for i in 0..img_frames {
+            let img = img_work[i];
+            let clean = SVC_ST[idx].img_slots[i];
+            let off = (i as u64) * fsz;
+            let cc = caps::alloc_slot();
+            if e::cnode_copy(cc, e::ROOT_DEPTH as u64, e::SELF_CNODE, clean, e::ROOT_DEPTH as u64,
+                             e::CAP_READ, e::SELF_CNODE).is_err() { return fail_at(b'j'); }
+            if caps::frame_map(cc, e::SELF_VSPACE, CLEAN_VA + off, e::CAP_READ, 0).is_err() { return fail_at(b'j'); }
+            let wc = caps::alloc_slot();
+            if e::cnode_copy(wc, e::ROOT_DEPTH as u64, e::SELF_CNODE, img, e::ROOT_DEPTH as u64,
+                             e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'j'); }
+            if caps::frame_map(wc, e::SELF_VSPACE, WORK_TMP_VA + off, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'j'); }
+            core::ptr::copy_nonoverlapping((CLEAN_VA + off) as *const u8, (WORK_TMP_VA + off) as *mut u8, fsz as usize);
+            let _ = e::frame_unmap(wc);
+            let _ = e::cnode_delete(wc, e::ROOT_DEPTH as u64);
+            let _ = e::frame_unmap(cc);
+            let _ = e::cnode_delete(cc, e::ROOT_DEPTH as u64);
+            if caps::frame_map(img, vspace, loader::IMAGE_BASE + off, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'5'); }
+        }
+
+        // TCB + SC (from the arena).
         let tcb = match caps::create(e::OT_TCB, 0) { Ok(v) => v, Err(_) => return fail_at(b'8') };
         // seL4 fixed root-CNode slots for every spawned thread:
         //   1 = InitThreadTCB, 2 = InitThreadCNode, 3 = InitThreadVSpace,
@@ -697,7 +898,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         //   slot 13 = SchedControl cap (child configures SCs for its own child
         //             TCBs; BootInfo.BI_SCHEDCONTROL points here)
         //   slot 14 = InitThreadSC (child's own SC capability)
-        //   slot 15 = RAM untyped cap carved from init's boot untyped; its
+        //   slot 15 = RAM untyped cap carved from the service arena; its
         //             BootInfo untyped range is [15,16) so easy-svc::caps
         //             `boot_untyped`/`create` operate on the child's own memory.
         let _ = e::cnode_copy(6, CHILD_CNODE_DEPTH, e::SELF_CNODE, e::ASIDPOOL_SLOT,
@@ -715,8 +916,8 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         // Every child needs a RAM untyped: seL4 Page_Map no longer allocates
         // intermediate page tables implicitly, so the service must retype
         // PageTable objects itself (`easy_svc::caps::frame_map`). Default to a
-        // 1 MiB untyped at slot 15; a service declaring `CapDecl::Untyped(bits)`
-        // gets its declared size at slot 16+i instead (recorded below).
+        // 1 MiB untyped at slot 15 (carved from the arena); a service declaring
+        // `CapDecl::Untyped(bits)` gets its declared size at slot 16+i instead.
         let mut child_ut_slot: u64 = 0;
         let mut child_ut_bits: u64 = 0;
         {
@@ -734,24 +935,19 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         if caps::frame_map(ipb, vspace, ipb_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'B'); }
 
         // Grant the service its declared capability list into its CNode at
-        // slots 16.. . Manifest cap entries are init slots, except entries with
-        // CAP_DEV_UNTYPED set: the low bits select the n-th device untyped from
-        // BootInfo (seL4 device untyped for a virtio-mmio window).
-        // The provider endpoint was created in the pre-pass in main() so all
-        // interface capabilities resolve regardless of spawn order. Services
-        // that provide no interface still get one lazily if they require it.
-        let mut own_ep: u64 = own_ep_hint;
-        // Track which declared requirements were actually granted so the
-        // startup page advertises exactly the populated CNode slots (no
-        // 8-cap truncation: services declaring >8 caps must discover all).
+        // slots 16.. . Permanent caps (own endpoint, own reply, interface
+        // endpoints, device untypeds) are derived from init's own caps;
+        // arena-backed requests (alloc_frame, untyped) are carved from the
+        // service's arena.
+        let own_ep = SVC_ST[idx].ep;
+        let own_reply = SVC_ST[idx].reply;
         let mut granted = [0u64; startup::MAX_CAPS];
         let mut ngranted = 0usize;
         for (i, &cap) in svc.caps.iter().enumerate() {
             let src = if cap & CAP_OWN_EP != 0 {
-                if own_ep == 0 { own_ep = caps::create_endpoint().ok()?; }
                 own_ep
             } else if cap & CAP_OWN_REPLY != 0 {
-                caps::create_reply().ok()?
+                own_reply
             } else if cap & CAP_IF_KIND != 0 {
                 let kind = (cap & 0xffff) as u16;
                 let mut found = 0u64;
@@ -773,16 +969,16 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
                 match alloc_init_frame(bits) { Some(s) => s, None => continue }
             } else if cap & CAP_UNTYPED != 0 {
                 let bits = cap & 0xff;
-                let uslot = caps::alloc_slot();
-                if !ram_retype(e::OT_UNTYPED, bits, uslot) {
-                    e::console_write(b"[init] untyped retype failed for "); e::console_write(svc.name); e::console_write(b"\n");
-                    continue;
-                }
+                let uslot = if i < declared_ut.len() && declared_ut[i] != 0 {
+                    declared_ut[i]
+                } else {
+                    let u = caps::alloc_slot();
+                    if !ram_retype(e::OT_UNTYPED, bits, u) { continue; }
+                    u
+                };
                 if child_ut_slot == 15 { child_ut_slot = 16 + i as u64; child_ut_bits = bits; }
                 uslot
             } else { cap };
-            // The child CNode has radix 12 and no guard: seL4 depth = 12.
-            // The child CNode has radix 12 and no guard: seL4 depth = 12.
             let _ = e::cnode_copy(16 + i as u64, CHILD_CNODE_DEPTH,
                                   e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
                                   e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
@@ -793,8 +989,6 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         // name; argv[1..] come from the manifest, followed by NUL-separated env.
         let sp = match caps::create_frame() { Ok(v) => v, Err(_) => return fail_at(b'C') };
         let sp_va = 0x7400_0000_1000u64;
-        // seL4: one Frame cap maps at one place; map a copy into init's own
-        // VSpace for writing the startup page, keep the original for the child.
         let sp_copy = caps::alloc_slot();
         if e::cnode_copy(sp_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, sp, e::ROOT_DEPTH as u64,
                          e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'D'); }
@@ -819,6 +1013,21 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
             if q > st { envs[nenv] = &svc.env[st..q]; nenv += 1; }
             q += 1;
         }
+        // Restart generation env (`SVC_RESTART=<n>`), appended on respawn so a
+        // restarted service can tell its first start from a recovery start.
+        let mut rst_buf = [0u8; 32];
+        if SVC_ST[idx].restarts > 0 {
+            let mut n = 0usize;
+            for &b in initctl::RESTART_ENV_KEY { rst_buf[n] = b; n += 1; }
+            let mut digits = [0u8; 12];
+            let mut nd = 0usize;
+            let mut v = SVC_ST[idx].restarts as u64;
+            if v == 0 { digits[0] = b'0'; nd = 1; }
+            while v > 0 { digits[nd] = b'0' + (v % 10) as u8; nd += 1; v /= 10; }
+            while nd > 0 { nd -= 1; rst_buf[n] = digits[nd]; n += 1; }
+            rst_buf[n] = 0; n += 1;
+            if nenv < 32 { envs[nenv] = &rst_buf[..n]; nenv += 1; }
+        }
         // Rootfs blob descriptor (content-store hash/len) is passed as env so
         // the fs service reads it on demand through the store server.
         let mut rfs_buf = [0u8; 96];
@@ -832,8 +1041,6 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
             for i in 0..16 { let n = ((svc.rootfs_hash >> (60 - i * 4)) & 0xf) as u8; hex[i] = if n < 10 { b'0' + n } else { b'a' + n - 10 }; }
             put(&hex); put(b"\0");
             if nenv < 32 { envs[nenv] = &rfs_buf[..rfs_len]; nenv += 1; }
-            // ROOTFS_LEN=<decimal> bounds the BlobFs so malformed offsets are
-            // rejected against the real blob length.
             for &b in b"ROOTFS_LEN=" { rlen_buf[rlen_len] = b; rlen_len += 1; }
             let mut digits = [0u8; 20];
             let mut nd = 0usize;
@@ -846,18 +1053,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         }
         startup::build(page, &args[..nargs], &envs[..nenv], &granted[..ngranted]);
         let _ = e::frame_unmap(sp_copy);
-        match caps::frame_map(sp, vspace, startup::STARTUP_VA, e::CAP_READ, 0) {
-            Ok(()) => {}
-            Err(er) => {
-                e::console_write(b"[init] sp map err "); put_num(er as u64);
-                e::console_write(b" sp="); put_num(sp);
-                e::console_write(b" tag="); put_num(e::debug_cap_identify(sp));
-                e::console_write(b" vs="); put_num(vspace);
-                e::console_write(b" vstag="); put_num(e::debug_cap_identify(vspace));
-                e::console_write(b"\n");
-                return fail_at(b'E');
-            }
-        }
+        if caps::frame_map(sp, vspace, startup::STARTUP_VA, e::CAP_READ, 0).is_err() { return fail_at(b'E'); }
 
         // seL4 child BootInfo page (read-only): at minimum BI_IPC_BUFFER so
         // the service runtime (easyrt) binds its IPC buffer. The page is
@@ -876,11 +1072,6 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
             put(e::BI_IPC_BUFFER, ipb_va);
             put(e::BI_SCHEDCONTROL, 13);
             put(e::BI_SCHEDCONTROL + 1, 14);
-            // Legacy BootInfo untyped range: the first RAM untyped granted to
-            // the child (slot 15 default, or the first declared `untyped`
-            // requirement). Services with several declared untypeds discover
-            // all of them through the startup page cap list (every granted
-            // cap is listed there; easy-svc filters kind untyped_cap).
             if child_ut_slot != 0 {
                 put(e::BI_UNTYPED, child_ut_slot);
                 put(e::BI_UNTYPED + 1, child_ut_slot + 1);
@@ -895,36 +1086,118 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         let _ = e::cnode_delete(bi_copy, e::ROOT_DEPTH as u64);
         if caps::frame_map(bi_frame, vspace, CHILD_BOOTINFO_VA, e::CAP_READ, 0).is_err() { return fail_at(b'M'); }
 
-        // Configure TCB: CSpace, VSpace, IPC buffer, scheduling params. The
-        // CSpace data encodes the root CNode guard: guard_size = 64 - radix
-        // (12) = 52, guard = 0, so full 64-bit CPtrs resolve directly to slots.
+        // Configure TCB: CSpace, VSpace, IPC buffer, scheduling params.
         if e::tcb_configure(tcb, cnode_guarded, 0, vspace, 0, ipb_va, ipb).is_err() { return fail_at(b'F'); }
-        // Declared scheduler resources (0 = init defaults 100/100/prio 100).
         let budget = if svc.sc_budget == 0 { 100 } else { svc.sc_budget };
         let period = if svc.sc_period == 0 { 100 } else { svc.sc_period };
         let prio = if svc.priority == 0 { 100 } else { svc.priority as u64 };
-        // Always configure the SC (default 100/100) so services without an
-        // explicit manifest resource declaration still get a schedulable SC.
         let _ = caps::configure_sc(sc, budget, period);
-        if e::tcb_set_sched_params(tcb, e::SELF_TCB, prio, prio, sc, 0).is_err() { return fail_at(b'G'); }
+        // Install the badged fault-endpoint cap into the TCB (seL4
+        // TCB_SetSchedParams fault-handler extra cap): a faulting service
+        // delivers its seL4 fault to init's shared supervisor endpoint.
+        let fault_cap = SVC_ST[idx].fault_cap;
+        if e::tcb_set_sched_params(tcb, e::SELF_TCB, prio, prio, sc, fault_cap).is_err() { return fail_at(b'G'); }
         let sp_top = loader::STACK_BASE + loader::STACK_SIZE - 16;
-        // Register frame order (x86 ctx_set): 0=FaultIP(entry), 1=RSP, 2=FLAGS,
-        // ... 8=RDI (bootinfo pointer). Write 9 registers so rdi is set.
         if e::tcb_write_registers(tcb, false, 9,
             &[svc.entry, sp_top, 0x202, 0, 0, 0, 0, 0, CHILD_BOOTINFO_VA]).is_err() { return fail_at(b'H'); }
         if e::tcb_resume(tcb).is_err() { return fail_at(b'I'); }
+        SVC_ST[idx].tcb = tcb;
+        SVC_ST[idx].present = true;
         Some(tcb)
     }
 }
 
+/// Spawn (or respawn) service `idx` from the active manifest, always clearing
+/// the arena routing afterwards so init's own allocations use boot untypeds.
+fn spawn_svc(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) -> Option<u64> {
+    unsafe {
+        caps::reset_slot_allocator(INIT_SLOT_BASE);
+        let r = spawn_inner(svc, ifaces, nifaces, idx);
+        caps::set_active_untyped(0);
+        caps::reset_slot_allocator(INIT_SLOT_BASE);
+        r
+    }
+}
+
+/// Reclaim and respawn service `idx` from the active manifest (fault
+/// supervision or OP_RESTART). Restarts use the persistent clean image frames
+/// and the same permanent endpoint/Reply/interface caps.
+unsafe fn restart_service(idx: usize) -> bool {
+    if idx >= MANIFEST_N.min(MAX_SVC) { return false; }
+    let (svc, _prov) = service(MANIFEST_VA as usize, idx, MANIFEST_V2);
+    reclaim_service(idx);
+    SVC_ST[idx].restarts = SVC_ST[idx].restarts.wrapping_add(1);
+    e::console_write(b"[init] restarting "); e::console_write(svc.name);
+    e::console_write(b" (restarts="); put_num(SVC_ST[idx].restarts as u64); e::console_write(b")\n");
+    let ifaces = IFACES;
+    if spawn_svc(&svc, &ifaces, NIFACES, idx).is_some() {
+        e::console_write(b"[init] restarted "); e::console_write(svc.name); e::console_write(b"\n");
+        true
+    } else {
+        e::console_write(b"[init] restart failed "); e::console_write(svc.name); e::console_write(b"\n");
+        false
+    }
+}
+
+/// Reply envelope for the init control endpoint (matches `easy_svc::session::Reply`).
+const REPLY_ERR_BIT: u64 = 1 << 63;
+const EINVAL_ERR: u64 = 22;
+const ENOSYS_ERR: u64 = 38;
+fn reply_err(code: u64) -> u64 { REPLY_ERR_BIT | code }
+fn reply_result(r: Result<u64, u64>) -> u64 {
+    match r { Ok(v) => v & !REPLY_ERR_BIT, Err(code) => reply_err(code) }
+}
+
+/// Handle one `IF_INIT_CTL` request (argument in MR0, optional MR1.. in
+/// `words`). Returns the reply words written to `out`.
+unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64]) -> usize {
+    let arg = if words.is_empty() { 0 } else { words[0] };
+    match op as u32 {
+        initctl::OP_PING => { out[0] = reply_result(Ok(initctl::PING_MAGIC)); 1 }
+        initctl::OP_STAT => {
+            let mut restarts = 0u64;
+            for i in 0..MANIFEST_N.min(MAX_SVC) { restarts += SVC_ST[i].restarts as u64; }
+            out[0] = reply_result(Ok(initctl::pack_stat(MANIFEST_N as u64, restarts)));
+            1
+        }
+        initctl::OP_SERVICE_INFO => {
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let (svc, _prov) = service(MANIFEST_VA as usize, idx, MANIFEST_V2);
+            out[0] = reply_result(Ok(initctl::pack_service_info(
+                SVC_ST[idx].restarts as u64, svc.restart)));
+            1
+        }
+        initctl::OP_SERVICE_NAME => {
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let (svc, _prov) = service(MANIFEST_VA as usize, idx, MANIFEST_V2);
+            let n = svc.name.len().min(24);
+            out[0] = reply_result(Ok(n as u64));
+            let mut w = [0u8; 16];
+            let k = n.min(16);
+            let mut j = 0;
+            while j < k { w[j] = svc.name[j]; j += 1; }
+            out[1] = u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]);
+            out[2] = u64::from_le_bytes([w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]]);
+            3
+        }
+        initctl::OP_RESTART => {
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) || !SVC_ST[idx].present {
+                out[0] = reply_err(EINVAL_ERR); return 1;
+            }
+            let ok = restart_service(idx);
+            out[0] = if ok { reply_result(Ok(0)) } else { reply_err(ENOSYS_ERR) };
+            1
+        }
+        _ => { out[0] = reply_err(ENOSYS_ERR); 1 }
+    }
+}
 
 fn main() -> ! {
     unsafe {
         e::console_write(b"[init] boot: disk-only (seL4 boot model, no boot payload)\n");
-        // The kernel only starts the root task ELF. Every service image and
-        // the manifest live on the virtio-blk disk; init drives virtio-blk
-        // directly with seL4 device/DMA Frame caps before spawning `store`,
-        // which then owns the same disk device.
         scan_virtio_devices();
         let dev_frame = match virtio_device_frame(2) {
             Some(f) => f,
@@ -956,7 +1229,6 @@ fn main() -> ! {
             Some(v) => v,
             None => { e::console_write(b"[init] no active disk generation\n"); e::exit(1); }
         };
-        // Read the active manifest from the boot region into a scratch frame.
         let mframe = match alloc_init_frame(21) {
             Some(f) => f,
             None => { e::console_write(b"[init] no manifest frame\n"); e::exit(1); }
@@ -965,7 +1237,6 @@ fn main() -> ! {
         let mapped = e::cnode_copy(mc, e::ROOT_DEPTH as u64, e::SELF_CNODE, mframe, e::ROOT_DEPTH as u64,
                                    e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
             && caps::frame_map(mc, e::SELF_VSPACE, DISK_MANIFEST_VA, e::CAP_READ_WRITE, 0).is_ok();
-
         if !mapped { e::console_write(b"[init] manifest frame map failed\n"); e::exit(1); }
         let mbuf = core::slice::from_raw_parts_mut(DISK_MANIFEST_VA as *mut u8, 2 << 20);
         let (gen, mlen) = match boot.read_payload(&mut dev, cur_slot, mbuf) {
@@ -982,8 +1253,9 @@ fn main() -> ! {
         let (n, generation, v2) = match parse(va) {
             Some(v) => v, None => { e::console_write(b"[init] bad manifest\n"); e::exit(1); }
         };
+        MANIFEST_N = n;
+        MANIFEST_V2 = v2;
         let mflags = manifest::boot_flags(&mbuf[..mlen]);
-        // Optional A/B switch: activate the staged slot straight on the disk.
         if (mflags & manifest::PFLAG_SWITCH) != 0 {
             let other = cur_slot ^ 1;
             if let Some((og, _, ok)) = boot.read_slot(&mut dev, other) {
@@ -999,44 +1271,68 @@ fn main() -> ! {
         e::console_write(b" services=");
         put_num(n as u64);
         e::console_write(if v2 { b" (v2)\n" } else { b" (v1)\n" });
+
+        // Permanent boot objects: the supervisor fault endpoint, the init
+        // control endpoint (`IF_INIT_CTL`), their Reply objects, and per
+        // service request/reply/fault caps (all outside service arenas).
+        let fault_ep = match caps::create_endpoint_perm() { Ok(v) => v, Err(_) => e::exit(1) };
+        // The control endpoint capability (IF_INIT_CTL) is an unbadged copy
+        // of the same endpoint: faults arrive badged with service_index+1,
+        // control Calls carry badge 0, so one blocking receive serves both.
+        let ctl_ep = caps::alloc_slot();
+        if e::cnode_mint(ctl_ep, e::ROOT_DEPTH as u64, e::SELF_CNODE, fault_ep, e::ROOT_DEPTH as u64,
+                         e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, 0, e::SELF_CNODE).is_err() {
+            e::console_write(b"[init] ctl cap mint failed\n"); e::exit(1);
+        }
+        let fault_reply = match caps::create_reply_perm() { Ok(v) => v, Err(_) => e::exit(1) };
+        let ctl_reply = match caps::create_reply_perm() { Ok(v) => v, Err(_) => e::exit(1) };
+        FAULT_EP = fault_ep; CTL_EP = ctl_ep;
+        FAULT_REPLY = fault_reply; CTL_REPLY = ctl_reply;
         let mut ifaces: [IfaceEp; 32] = [IfaceEp { kind: 0, ep_slot: 0 }; 32];
         let mut nifaces = 0usize;
+        ifaces[nifaces] = IfaceEp { kind: IF_INIT_CTL, ep_slot: ctl_ep };
+        nifaces += 1;
         let cs = easy_svc::store::ContentStore::new(&layout);
-        // Spawn every service except `store` first, then `store` last (it
-        // takes ownership of the virtio-blk device after init's last disk
-        // read). Each service ELF is loaded from the disk content store
-        // straight into its child image frames (no whole-image staging copy).
-        // Create every provider's request endpoint up front so services spawned
-        // earlier (e.g. fs-image needing IF_STORE) can resolve interface caps
-        // regardless of the manifest's spawn order (store is spawned last).
-        // One endpoint per service is shared by all interfaces it provides, and
-        // the same endpoint is handed to spawn() as the service's own_ep.
-        let mut svc_eps: [u64; 64] = [0; 64];
-        for i in 0..n.min(64) {
-            let (_svc, provides) = service(va, i, v2);
-            if provides == 0 { continue; }
-            if let Ok(ep) = caps::create_endpoint() {
-                svc_eps[i] = ep;
-                for k in 0..32u32 {
-                    if provides & (1 << k) == 0 { continue; }
-                    if nifaces >= 32 { break; }
-                    ifaces[nifaces] = IfaceEp { kind: k as u16, ep_slot: ep };
-                    nifaces += 1;
-                }
+
+        // Per-service permanent caps + interface endpoints.
+        let mut svc_ok = [false; MAX_SVC];
+        for i in 0..n.min(MAX_SVC) {
+            let (svc, provides) = service(va, i, v2);
+            let ep = match caps::create_endpoint_perm() { Ok(v) => v, Err(_) => { e::console_write(b"[init] ep alloc failed\n"); e::exit(1) } };
+            let rep = match caps::create_reply_perm() { Ok(v) => v, Err(_) => e::exit(1) };
+            let fc = caps::alloc_slot();
+            if e::cnode_mint(fc, e::ROOT_DEPTH as u64, e::SELF_CNODE, fault_ep, e::ROOT_DEPTH as u64,
+                             e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, (i as u64) + 1, e::SELF_CNODE).is_err() {
+                e::console_write(b"[init] fault cap mint failed\n"); e::exit(1);
+            }
+            SVC_ST[i].ep = ep;
+            SVC_ST[i].reply = rep;
+            SVC_ST[i].fault_cap = fc;
+            for k in 0..32u32 {
+                if provides & (1 << k) == 0 { continue; }
+                if nifaces >= 32 { break; }
+                ifaces[nifaces] = IfaceEp { kind: k as u16, ep_slot: ep };
+                nifaces += 1;
+            }
+            // Load the persistent clean image frames from the disk now (init
+            // owns the disk until `store` is spawned).
+            svc_ok[i] = load_clean_image(&mut dev, &cs, &svc, i);
+            if !svc_ok[i] {
+                e::console_write(b"[init] image load failed for "); e::console_write(svc.name); e::console_write(b"\n");
             }
         }
+        IFACES = ifaces;
+        NIFACES = nifaces;
+        // Everything allocated from here until the next reset is transient
+        // per-service state reclaimed by `CNode_Revoke` on the service arena.
+        INIT_SLOT_BASE = caps::next_slot();
+
         let mut store_idx: Option<usize> = None;
-        for i in 0..n.min(64) {
+        for i in 0..n.min(MAX_SVC) {
             let (svc, _provides) = service(va, i, v2);
-            if svc.name == b"store" {
-                // Check the store image exists now; spawn it after the loop.
-                let _ = cs.entry(&mut dev, svc.image_hash);
-                store_idx = Some(i);
-                continue;
-            }
-            let snap = ifaces;
-            let nsnap = nifaces;
-            if spawn(&mut dev, &cs, &svc, &snap, nsnap, svc_eps[i]).is_none() {
+            if svc.name == b"store" { store_idx = Some(i); continue; }
+            if !svc_ok[i] { continue; }
+            if spawn_svc(&svc, &ifaces, nifaces, i).is_none() {
                 e::console_write(b"[init] spawn failed\n");
             } else {
                 e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
@@ -1044,22 +1340,55 @@ fn main() -> ! {
         }
         if let Some(i) = store_idx {
             let (svc, _provides) = service(va, i, v2);
-            let snap = ifaces;
-            let nsnap = nifaces;
-            if spawn(&mut dev, &cs, &svc, &snap, nsnap, svc_eps[i]).is_none() {
-                e::console_write(b"[init] spawn failed\n");
-            } else {
-                e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
+            if svc_ok[i] {
+                if spawn_svc(&svc, &ifaces, nifaces, i).is_none() {
+                    e::console_write(b"[init] spawn failed\n");
+                } else {
+                    e::console_write(b"[init] spawned "); e::console_write(svc.name); e::console_write(b"\n");
+                }
             }
         }
         e::console_write(b"[init] spawning done, nifaces="); put_num(nifaces as u64); e::console_write(b"\n");
-        // seL4 MCS: the boot thread has a round-robin SC at MAX_PRIO, so a
-        // yield loop at that priority would never let the lower-priority
-        // services run. Drop below the service priorities (default 100) and
-        // then yield forever (fault supervision handled by init's fault
-        // endpoints in full deployments).
-        let _ = e::tcb_set_priority(e::SELF_TCB, e::SELF_TCB, 1);
-        loop { e::yield_now(); }
+
+        // seL4 MCS: init blocks in Recv while idle, so it can stay above the
+        // service priorities and respond promptly to faults/control Calls
+        // without spinning (a yield loop would starve itself or the services).
+        let _ = e::tcb_set_priority(e::SELF_TCB, e::SELF_TCB, 240);
+
+        // Supervisor loop: blocking receive on the shared fault/control
+        // endpoint. badge == 0 is an IF_INIT_CTL Call (must be replied to);
+        // badge == idx+1 is a service fault (reclaim + respawn when allowed).
+        loop {
+            let (info, badge) = e::recv_with_badge(FAULT_EP, FAULT_REPLY);
+            let len = e::mi_length(info) as usize;
+            let mut words = [0u64; 4];
+            let nw = len.min(4);
+            let mut k = 0;
+            while k < nw { words[k] = e::ipc_buf_get(e::IPC_W_MSG + k); k += 1; }
+            if badge == 0 {
+                let op = e::mi_label(info);
+                let mut out = [0u64; 4];
+                let nout = handle_initctl(op, &words[..nw], &mut out);
+                let oinfo = e::mi_new(0, 0, 0, nout as u64);
+                e::reply_send(FAULT_REPLY, oinfo, &out[..nout], &[]);
+            } else {
+                let idx = badge.saturating_sub(1) as usize;
+                let fault_kind = e::mi_label(info);
+                e::console_write(b"[init] fault "); put_num(idx as u64);
+                e::console_write(b" kind="); put_num(fault_kind);
+                e::console_write(b"\n");
+                if idx < n.min(MAX_SVC) {
+                    let (svc, _p) = service(va, idx, v2);
+                    let policy = svc.restart;
+                    if policy == RESTART_ON_FAULT || policy == RESTART_ALWAYS {
+                        let _ = restart_service(idx);
+                    } else {
+                        SVC_ST[idx].present = false;
+                        e::console_write(b"[init] no restart policy for "); e::console_write(svc.name); e::console_write(b"\n");
+                    }
+                }
+            }
+        }
     }
 }
 

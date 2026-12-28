@@ -57,6 +57,11 @@ pub const OP_GEN_SWITCH: u32 = 0x7B;
 pub const OP_GEN_ROLLBACK: u32 = 0x7C;
 pub const OP_READ_BLK: u32 = 0x7E;
 pub const OP_WRITE_BLK: u32 = 0x7F;
+/// Read `len` bytes at content-store offset `off` of `hash` directly into a
+/// caller-supplied Frame (extra cap 0): `words = [hash, off, len]`.
+pub const OP_GET_FRAME: u32 = 0x81;
+/// Fixed VA in the store server's VSpace where the caller Frame is mapped.
+pub const STORE_FRAME_VA: u64 = 0x7500_2000_0000;
 
 /// Error codes returned by the store (match `easy_svc::errno`).
 pub const E_NOENT: u32 = 2;

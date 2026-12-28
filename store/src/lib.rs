@@ -21,9 +21,9 @@ use easy_svc::store::STAGE_MAX;
 /// `OP_GET_FRAME` (0x81): read `len` bytes of `hash` at `off` directly into a
 /// caller-supplied Frame (extra cap 0), mapped in the store's VSpace. Used by
 /// fs services to pull rootfs pages from the disk without per-chunk IPC.
-pub const OP_GET_FRAME: u32 = 0x81;
+pub const OP_GET_FRAME: u32 = easy_svc::store::OP_GET_FRAME;
 /// Fixed VA in the store's VSpace where the caller's Frame is mapped.
-pub const STORE_FRAME_VA: u64 = 0x7500_2000_0000;
+pub const STORE_FRAME_VA: u64 = easy_svc::store::STORE_FRAME_VA;
 
 /// The ring-3 `store` server's disk: a real virtio-blk device (blocks) or a
 /// host-test memory buffer (`Disk`). Both implement `easy_svc::store::BlockDev`.
@@ -196,7 +196,10 @@ impl<'a> StoreServer<'a> {
                 let hash = w(0);
                 let off = w(1) as usize;
                 let len = w(2) as usize;
-                if len == 0 {
+                // Optional word 3 = destination offset inside the received
+                // frame (default 0). The frame is a 4 KiB or 2 MiB Frame cap.
+                let dst_off = if words.len() > 3 { w(3) as usize } else { 0 };
+                if len == 0 || dst_off.saturating_add(len) > (2 << 20) {
                     reply[0] = 1u64 << 63 | E_INVAL as u64;
                     return 1;
                 }
@@ -204,7 +207,9 @@ impl<'a> StoreServer<'a> {
                     Ok(()) => {}
                     Err(_) => { reply[0] = 1u64 << 63 | E_IO as u64; return 1; }
                 }
-                let out = unsafe { core::slice::from_raw_parts_mut(STORE_FRAME_VA as *mut u8, len) };
+                let out = unsafe {
+                    core::slice::from_raw_parts_mut((STORE_FRAME_VA as *mut u8).add(dst_off), len)
+                };
                 let r = self.cs.read(&mut *self.disk, hash, off, out);
                 unsafe { let _ = e::frame_unmap(128); }
                 match r {

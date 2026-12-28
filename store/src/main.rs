@@ -53,6 +53,12 @@ fn main() -> ! {
             let rlen = srv.dispatch(op, &words[..nwords.min(120)], &mut reply);
             let info2 = e::mi_new(0, 0, 0, rlen as u64);
             e::reply_send(rep, info2, &reply[..rlen], &[]);
+            // A Frame cap delivered with the request (OP_GET_FRAME) was
+            // installed into RECV_SLOT and mapped by the handler; release it
+            // so the next transfer can install a new capability.
+            if easy_svc::caps::slot_occupied(128) {
+                easy_svc::session::release_recv_slot();
+            }
         }
     }
 }

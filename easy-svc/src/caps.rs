@@ -35,6 +35,43 @@ impl SlotPool {
 
 static NEXT_SLOT: AtomicU64 = AtomicU64::new(DYNAMIC_SLOT_BASE);
 
+/// When non-zero, `create` allocates only from this untyped capability slot
+/// (a per-service arena) instead of scanning all RAM untypeds. `init` sets it
+/// around child-service construction so every object of a service (VSpace,
+/// CNode, image/stack/arena Frames, PageTables, TCB, SC, child untyped) is
+/// carved from that service's arena and can be reclaimed atomically with
+/// `CNode_Revoke` on the arena capability.
+static ACTIVE_UNTYPED: AtomicU64 = AtomicU64::new(0);
+
+/// Route object creation to `slot` (0 = normal boot-untyped scan).
+pub fn set_active_untyped(slot: u64) {
+    ACTIVE_UNTYPED.store(slot, Ordering::Relaxed);
+}
+/// Current arena untyped slot (0 = none).
+pub fn active_untyped() -> u64 {
+    ACTIVE_UNTYPED.load(Ordering::Relaxed)
+}
+
+/// Reset the monotonic slot allocator down to `min` after a service's object
+/// arena was revoked (all slots >= `min` are then free). `alloc_slot` still
+/// skips occupied slots, so a leaked slot above `min` is never overwritten.
+pub fn reset_slot_allocator(min: u64) {
+    let min = min.max(DYNAMIC_SLOT_BASE);
+    let cur = NEXT_SLOT.load(Ordering::Relaxed);
+    if min < cur { NEXT_SLOT.store(min, Ordering::Relaxed); }
+}
+
+/// Next slot the allocator would hand out (used by init to record the
+/// permanent-capability boundary before spawning children).
+pub fn next_slot() -> u64 {
+    NEXT_SLOT.load(Ordering::Relaxed)
+}
+/// Advance the allocator so the next dynamic slot is at least `slot`.
+pub fn bump_slot_allocator(slot: u64) {
+    let cur = NEXT_SLOT.load(Ordering::Relaxed);
+    if slot > cur { NEXT_SLOT.store(slot, Ordering::Relaxed); }
+}
+
 /// True when a slot currently holds a capability (DebugCapIdentify != 0).
 pub unsafe fn slot_occupied(slot: u64) -> bool { e::debug_cap_identify(slot) != 0 }
 
@@ -135,6 +172,13 @@ pub fn boot_untyped() -> u64 {
 /// objects from whichever untyped has room).
 pub unsafe fn create(ty: u64, size_bits: u64) -> Result<u64, e::Error> {
     let slot = alloc_slot();
+    let arena = ACTIVE_UNTYPED.load(Ordering::Relaxed);
+    if arena != 0 {
+        return match e::untyped_retype(arena, ty, size_bits, e::SELF_CNODE, 0, 0, slot, 1) {
+            Ok(()) => Ok(slot),
+            Err(er) => Err(er),
+        };
+    }
     let (list, n) = untyped_list();
     let mut tried = [false; 16];
     let mut last = e::Error::NotEnoughMemory;
@@ -165,6 +209,19 @@ pub unsafe fn create(ty: u64, size_bits: u64) -> Result<u64, e::Error> {
         }
     }
 }
+
+/// Allocate an object from the permanent boot untypeds even while a service
+/// arena is active (`create` would otherwise carve it from the arena and the
+/// object would be destroyed with the service on restart). Used for shared
+/// capabilities: interface endpoints, per-service request/reply/fault objects.
+pub unsafe fn create_perm(ty: u64, size_bits: u64) -> Result<u64, e::Error> {
+    let saved = ACTIVE_UNTYPED.swap(0, Ordering::Relaxed);
+    let r = create(ty, size_bits);
+    ACTIVE_UNTYPED.store(saved, Ordering::Relaxed);
+    r
+}
+pub unsafe fn create_endpoint_perm() -> Result<u64, e::Error> { create_perm(e::OT_ENDPOINT, e::ENDPOINT_BITS as u64) }
+pub unsafe fn create_reply_perm() -> Result<u64, e::Error> { create_perm(e::OT_REPLY, e::REPLY_BITS as u64) }
 
 pub unsafe fn create_endpoint() -> Result<u64, e::Error> { create(e::OT_ENDPOINT, e::ENDPOINT_BITS as u64) }
 pub unsafe fn create_notification() -> Result<u64, e::Error> { create(e::OT_NOTIFICATION, e::NOTIFICATION_BITS as u64) }

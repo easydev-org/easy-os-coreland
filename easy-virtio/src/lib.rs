@@ -123,6 +123,13 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
 
 pub unsafe fn mmio_base() -> u64 { MMIO_BASE.load(Ordering::Relaxed) }
 
+/// Reset the DMA bump allocator after the device was re-initialised (the old
+/// virtqueues are abandoned once the device is reset, so their frames are free
+/// again). Only the root task's direct-disk path uses this.
+pub unsafe fn reset_dma() {
+    if DMA_VA.load(Ordering::Relaxed) != 0 { DMA_OFF.store(0, Ordering::Relaxed); }
+}
+
 /// Allocate a DMA buffer from the bump arena. `align` must be a power of two.
 pub unsafe fn dma_alloc(len: usize, align: usize) -> Option<DmaBuf> {
     let va = DMA_VA.load(Ordering::Relaxed);

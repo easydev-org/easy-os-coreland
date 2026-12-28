@@ -621,11 +621,14 @@ fn main() {
                     _ => {}
                 }
             }
-            // interface requirements must have a provider in the manifest
+            // interface requirements must have a provider in the manifest;
+            // IF_INIT_CTL (12) is always provided by the root task `init`
+            // (its control endpoint, see easy_svc::initctl).
             for &c in &o.caps {
                 if c & easy_svc::service::CAP_IF_KIND != 0 {
                     let kind = (c & 0xffff) as usize;
-                    if kind < 32 && !provided[kind] {
+                    let root_provided = kind == easy_svc::proto::IF_INIT_CTL as usize;
+                    if kind < 32 && !provided[kind] && !root_provided {
                         eprintln!("easy-manifests: '{}' requires interface {} but no service provides it",
                             names[i], kind);
                         err = true;

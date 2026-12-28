@@ -10,6 +10,7 @@ let fs-image = import "../fs-image/service.ncl" in
 let memmgr = import "../memmgr/service.ncl" in
 let memcheck = import "../tests/memcheck/service.ncl" in
 let safecheck = import "../tests/safecheck/service.ncl" in
+let resilience = import "../tests/resilience/service.ncl" in
 {
   generation = 1,
   services = [
@@ -35,5 +36,7 @@ let safecheck = import "../tests/safecheck/service.ncl" in
     memcheck.apply { deps = ["memmgr", "timer"] },
     # safe-Rust probe: #![deny(unsafe_code)] service over easyrt::safe/easy-alloc.
     safecheck.apply { deps = ["memmgr", "timer"] },
+    # fault-supervision / IF_INIT_CTL probe: faults once, init respawns it.
+    resilience.apply {},
   ],
 }

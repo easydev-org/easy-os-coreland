@@ -74,14 +74,39 @@ grow past the RAM untypeds its parent carved at spawn time. coreland now has:
 * **`tests/memcheck`**: QEMU regression for >8 startup caps, all granted
   untypeds, and the full `memmgr` alloc/retype/free/stats/quota cycle.
 
+## Fault supervision, restart and `IF_INIT_CTL` (issue #1)
+
+* **Per-service object arena**: each service gets one child RAM untyped
+  (16..128 MiB, sized from its declared `alloc_frame`/`untyped` caps and image
+  frames). Every service object (VSpace, root CNode, image/stack/arena Frames,
+  TCB, SchedContext, PageTables, declared child untypeds) is carved from that
+  arena, so `CNode_Revoke` on the arena reclaims the whole service atomically.
+  Permanent caps (request endpoint, Reply object, interface endpoints, badged
+  fault-endpoint cap, device untypeds, persistent clean image Frames) live
+  outside the arena and survive restarts.
+* **Fault supervision**: every service TCB is configured with an init fault
+  endpoint (`TCB_SetSchedParams` fault cap, badged `service_index + 1`). Init
+  blocks on the shared fault/control endpoint; a fault message triggers the
+  manifest restart policy (`on_fault` / `always`): reclaim the arena and
+  respawn the service from its cached clean image frames with
+  `SVC_RESTART=<n>` in the startup env (`never` leaves it stopped).
+* **`IF_INIT_CTL` (`easy-svc::initctl`, kind 12)**: init's control endpoint is
+  an unbadged copy of the same endpoint (faults carry a non-zero badge, Calls
+  badge 0; one blocking receive serves both). Ops: `OP_PING`, `OP_STAT`
+  (service count + total restarts), `OP_SERVICE_INFO` (restart count + policy),
+  `OP_SERVICE_NAME`, `OP_RESTART` (reclaim + respawn a service on demand).
+  Manifest validation accepts `IF_INIT_CTL` as root-provided.
+* **QEMU regression**: `tests/resilience` first verifies the control endpoint
+  calls, faults on purpose, and the restarted instance checks `SVC_RESTART=1`
+  and the advanced restart counter before printing `RESILIENCE_OK`
+  (`run_qemu.sh` requires `CAPCHECK_OK`, `BIGSVC_OK`, `MEMCHECK_OK`,
+  `SAFECHECK_OK` and `RESILIENCE_OK`).
+
 ## Known remaining work
 
-* `init` exposes no `IF_INIT_CTL` / `IF_ZONE_ADMIN` control endpoint yet
-  (dynamic zones/manifest reconcile are pending).
+* `IF_ZONE_ADMIN` / dynamic zone create-destroy policy lives in userland zone
+  managers (manifest fragments); init exposes only the mechanism endpoint above.
 * Platform mechanism services (PCI/ECAM, IRQ/MSI routing, IOMMU/DMA, power/ACPI)
   are not split out yet; `init` currently scans device untypeds directly.
-* `store` maps a fixed 2 MiB boot-disk Frame; align with the declared
-  `device_untyped` (virtio DeviceID 2) + a DMA arena Frame; `init` drives the
-  same device directly to read the manifest/images before spawning `store`.
 * aarch64/riscv64 DTB virtio scan needs on-hardware verification (the x86
   microvm path is the one exercised so far).
