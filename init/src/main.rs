@@ -1729,6 +1729,30 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
             out[0] = reply_result(Ok(0));
             1
         }
+        initctl::OP_IRQ_ISSUE => {
+            // seL4 IRQControl is not derivable (deriveCap -> null): the root
+            // task issues the IRQHandler on request and transfers the cap back.
+            let irq = words[0];
+            let flags = words[1];
+            let dest = easy_svc::caps::alloc_slot();
+            #[cfg(target_arch = "x86_64")]
+            let res = e::irq_control_get_ioapic(dest, e::ROOT_DEPTH as u64,
+                (flags >> 16) & 0xff, (flags >> 8) & 0xff, (flags >> 1) & 1,
+                flags & 1, irq, e::SELF_CNODE);
+            #[cfg(not(target_arch = "x86_64"))]
+            let res = e::irq_control_get_trigger(irq, (flags & 1) != 0, e::SELF_CNODE,
+                dest, e::ROOT_DEPTH as u64);
+            if res.is_err() {
+                let _ = e::cnode_delete(dest, e::ROOT_DEPTH as u64);
+                out[0] = reply_err(EINVAL_ERR);
+                out[1] = 0;
+                1
+            } else {
+                out[0] = reply_result(Ok(0));
+                out[1] = dest;  // transferred by the supervisor reply path
+                2
+            }
+        }
         initctl::OP_EXIT => {
             let idx = arg as usize;
             let Some(di) = idx.checked_sub(MANIFEST_N.min(MAX_SVC)) else { out[0] = reply_err(EINVAL_ERR); return 1; };
@@ -1930,8 +1954,15 @@ fn main() -> ! {
                 // Release any capability installed into the receive slot
                 // before replying (otherwise the next receive cannot install).
                 if n_installed > 0 { easy_svc::session::release_recv_slot(); }
-                let oinfo = e::mi_new(0, 0, 0, nout as u64);
-                e::reply_send(FAULT_REPLY, oinfo, &out[..nout], &[]);
+                if op == initctl::OP_IRQ_ISSUE as u64 && nout == 2 && out[1] != 0 {
+                    let cap_slot = out[1];
+                    let oinfo = e::mi_new(0, 0, 1, 1);
+                    e::reply_send(FAULT_REPLY, oinfo, &out[..1], &[cap_slot]);
+                    let _ = e::cnode_delete(cap_slot, e::ROOT_DEPTH as u64);
+                } else {
+                    let oinfo = e::mi_new(0, 0, 0, nout as u64);
+                    e::reply_send(FAULT_REPLY, oinfo, &out[..nout], &[]);
+                }
             } else if badge >= DYN_BADGE_BASE {
                 // Dynamic child exit notification (OP_EXIT) or fault.
                 let di = (badge - DYN_BADGE_BASE) as usize;

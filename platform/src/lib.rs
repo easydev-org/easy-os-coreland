@@ -20,6 +20,11 @@ pub const OP_DEVICE_COUNT: u32 = 1;
 pub const OP_DEVICE_BY_ID: u32 = 2;
 pub const OP_LIST: u32 = 3;
 pub const OP_INFO: u32 = 4;
+/// Issue an seL4 IRQ handler for a device interrupt (IRQ/MSI routing outside
+/// init). word0 = irq, word1 = flags (x86: ioapic<<16 | pin<<8 | level<<1 |
+/// polarity; aarch64/riscv: bit0 = trigger), word2.. = arch payload.
+/// The issued IRQHandler cap is returned to the caller in its receive slot.
+pub const OP_IRQ_ISSUE: u32 = 5;
 pub const PROTOCOL_VERSION: u64 = 1;
 pub const MAX_DEVICES: usize = 32;
 
@@ -61,6 +66,22 @@ impl Inventory {
     }
 }
 
+/// Encode an `OP_IRQ_ISSUE` request for x86 IOAPIC:
+/// word0 = irq (0-relative to irq_user_min=8), word1 = flags
+/// (ioapic<<16 | pin<<8 | level<<1 | polarity), word2 = destination IRQHandler
+/// slot index in the caller's root CNode.
+pub const fn irq_issue_words(irq: u16, ioapic: u8, pin: u8, level: u8, polarity: u8,
+                            dest_slot: u16) -> [u64; 3] {
+    let flags = (ioapic as u64) << 16 | (pin as u64) << 8 | (level as u64) << 1 | (polarity as u64 & 1);
+    [irq as u64, flags, dest_slot as u64]
+}
+
+/// Encode an `OP_IRQ_ISSUE` request for aarch64/riscv trigger IRQs:
+/// word0 = irq, word1 = trigger flag (bit0), word2 = destination slot.
+pub const fn irq_trigger_words(irq: u16, trigger: bool, dest_slot: u16) -> [u64; 3] {
+    [irq as u64, if trigger { 1 } else { 0 }, dest_slot as u64]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +100,15 @@ mod tests {
         assert_eq!(inv.at(9), None);
         assert_eq!(inv.info_word() & 0xffff, 3);
         assert_eq!(inv.info_word() >> 16, PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn irq_issue_wire_packing() {
+        let w = irq_issue_words(5, 0, 11, 1, 0, 96);
+        assert_eq!(w[0], 5);
+        assert_eq!(w[1], (11 << 8) | (1 << 1));
+        assert_eq!(w[2], 96);
+        let t = irq_trigger_words(50, true, 97);
+        assert_eq!(t, [50, 1, 97]);
     }
 }

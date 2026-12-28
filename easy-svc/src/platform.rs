@@ -24,6 +24,11 @@ pub const OP_DEVICE_COUNT: u32 = 1;
 pub const OP_DEVICE_BY_ID: u32 = 2;
 pub const OP_LIST: u32 = 3;
 pub const OP_INFO: u32 = 4;
+/// Issue an IRQ handler via the platform service (IRQ/MSI routing outside
+/// init). See `platform::irq_issue_words` / `irq_trigger_words` for the wire
+/// layout; returns the caller's IRQHandler cap slot (x86 receiver slot) or an
+/// errno.
+pub const OP_IRQ_ISSUE: u32 = 5;
 pub const PROTOCOL_VERSION: u64 = 1;
 
 /// One discovered platform device.
@@ -41,6 +46,20 @@ impl PlatformDevice {
     pub fn encode(&self) -> u64 {
         self.did as u64 | ((self.window_off as u64) << 16)
     }
+}
+
+/// Encode an `OP_IRQ_ISSUE` request for x86 IOAPIC:
+/// word0 = irq (0-relative), word1 = flags (ioapic<<16 | pin<<8 | level<<1 |
+/// polarity), word2 = destination slot (0 = server-allocated, cap returned).
+pub const fn irq_issue_words(irq: u16, ioapic: u8, pin: u8, level: u8, polarity: u8,
+                            dest_slot: u16) -> [u64; 3] {
+    let flags = (ioapic as u64) << 16 | (pin as u64) << 8 | (level as u64) << 1 | (polarity as u64 & 1);
+    [irq as u64, flags, dest_slot as u64]
+}
+
+/// Encode an `OP_IRQ_ISSUE` request for aarch64/riscv trigger IRQs.
+pub const fn irq_trigger_words(irq: u16, trigger: bool, dest_slot: u16) -> [u64; 3] {
+    [irq as u64, if trigger { 1 } else { 0 }, dest_slot as u64]
 }
 
 /// Typed client over a `platform` request endpoint capability.
@@ -78,6 +97,20 @@ impl PlatformClient {
         self.call(OP_LIST, &[index as u64]).map(PlatformDevice::decode)
     }
 
+    /// Issue an IRQ handler through the platform service. `words` is the
+    /// 3-word payload from `platform::irq_issue_words` / `irq_trigger_words`.
+    /// Returns the raw CPtr of the IRQHandler capability transferred back
+    /// (`easy_svc::ipc::RECV_SLOT`), or an errno.
+    pub fn issue_irq(&self, words: &[u64; 3]) -> Result<u64, u32> {
+        let m = self.ep.call(OP_IRQ_ISSUE as u64, words);
+        let r = Reply(m.word(0));
+        if r.is_err() { return Err(r.errno()); }
+        match m.cap {
+            Some(_) => Ok(m.cap_slot().unwrap_or(0)),
+            None => Err(errno::EINVAL),
+        }
+    }
+
     /// Get the owned MMIO Frame cap of the device with virtio `did`.
     pub fn device_by_id(&self, did: u8) -> Result<Frame, u32> {
         let m = self.ep.call(OP_DEVICE_BY_ID as u64, &[did as u64]);
@@ -104,7 +137,7 @@ mod tests {
 
     #[test]
     fn opcodes_stable() {
-        assert_eq!((IF_PLATFORM, OP_DEVICE_COUNT, OP_DEVICE_BY_ID, OP_LIST, OP_INFO),
-                   (22, 1, 2, 3, 4));
+        assert_eq!((IF_PLATFORM, OP_DEVICE_COUNT, OP_DEVICE_BY_ID, OP_LIST, OP_INFO, OP_IRQ_ISSUE),
+                   (22, 1, 2, 3, 4, 5));
     }
 }

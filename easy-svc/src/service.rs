@@ -32,6 +32,9 @@ pub const CAP_ALLOC_FRAME: u64 = 1 << 62;
 /// (Frames, TCBs, VSpaces, Reply objects, Endpoints, SchedContexts, ...).
 /// Low byte = size bits.
 pub const CAP_UNTYPED: u64 = 1 << 55;
+/// The seL4 iRqControl capability (slot 4 of the root task), granted to a
+/// platform mechanism service so IRQ/MSI routing is invoked outside init.
+pub const CAP_IRQ_CONTROL: u64 = 1 << 54;
 /// A device untyped selected by physical address: payload = base address
 /// (low 52 bits). Matches the BootInfo device untyped whose range covers it.
 pub const CAP_DEV_BASE: u64 = 1 << 57;
@@ -71,6 +74,8 @@ pub enum CapDecl {
     /// A RAM untyped region of `1 << size_bits` bytes carved by init from its
     /// boot untyped; lets the service retype its own objects.
     Untyped(u8),
+    /// The root task's seL4 `IRQControl` capability (IRQ/MSI routing).
+    IrqControl,
 }
 
 impl CapDecl {
@@ -86,6 +91,7 @@ impl CapDecl {
                     | (base & CAP_DEV_VIRTIO_BASE_MASK),
             CapDecl::AllocFrame(bits) => CAP_ALLOC_FRAME | bits as u64,
             CapDecl::Untyped(bits) => CAP_UNTYPED | bits as u64,
+            CapDecl::IrqControl => CAP_IRQ_CONTROL,
         }
     }
     pub const fn decode(w: u64) -> CapDecl {
@@ -102,6 +108,7 @@ impl CapDecl {
         }
         else if w & CAP_ALLOC_FRAME != 0 { CapDecl::AllocFrame((w & 0xff) as u8) }
         else if w & CAP_UNTYPED != 0 { CapDecl::Untyped((w & 0xff) as u8) }
+        else if w == CAP_IRQ_CONTROL { CapDecl::IrqControl }
         else { CapDecl::Interface((w & 0xffff) as u16) }
     }
 }

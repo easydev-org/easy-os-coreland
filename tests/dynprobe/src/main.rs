@@ -215,8 +215,34 @@ fn main() -> ! {
             // inventory, so a missing id must be ENOENT and bad ids rejected.
             if pl.device_by_id(0).is_ok() { fail(b"platform id 0 accepted"); }
             let _ = pl.list(0);
+            if n > 0 {
+                // Every advertised device must yield an owned MMIO Frame cap.
+                let d0 = match pl.list(0) {
+                    Ok(Some(d)) => d,
+                    _ => fail(b"platform list 0"),
+                };
+                let _f = match pl.device_by_id(d0.did) {
+                    Ok(f) => f,
+                    Err(_) => fail(b"platform device_by_id"),
+                };
+            }
             e::console_write(b"[dynprobe] PlatformClient ok devices="); put_num(n as u64);
             e::console_write(b"\n");
+            // IRQ routing mechanism outside init: issue an IRQHandler via the
+            // platform service's delegated IRQControl cap.
+            let words = if cfg!(target_arch = "x86_64") {
+                easy_svc::platform::irq_issue_words(20, 0, 5, 1, 0, 0)
+            } else {
+                easy_svc::platform::irq_trigger_words(60, true, 0)
+            };
+            match pl.issue_irq(&words) {
+                Ok(slot) => {
+                    if slot == 0 { fail(b"platform irq slot"); }
+                    let _ = e::cnode_delete(slot, e::ROOT_DEPTH as u64);
+                    e::console_write(b"[dynprobe] platform irq issue ok\n");
+                }
+                Err(_) => fail(b"platform irq issue"),
+            }
         }
         e::console_write(b"[dynprobe] spawn/wait/kill + typed clients ok\n");
         e::console_write(b"DYNPROBE_OK\n");

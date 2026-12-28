@@ -16,13 +16,15 @@ mod service;
 
 use easyrt as e;
 use easy_svc::{session, startup, Request, Server};
-use platform::{Inventory, OP_DEVICE_BY_ID, OP_DEVICE_COUNT, OP_INFO, OP_LIST};
+use platform::{Inventory, OP_DEVICE_BY_ID, OP_DEVICE_COUNT, OP_INFO, OP_IRQ_ISSUE, OP_LIST};
 
 struct PlatformSrv {
     inv: Inventory,
     /// Startup cap slots for the device frames (indexed like the inventory).
     frames: [u64; platform::MAX_DEVICES],
     nframes: usize,
+    /// seL4 IRQControl capability (delegated by init; slot 3).
+    irq_control: u64,
 }
 
 impl Server for PlatformSrv {
@@ -54,6 +56,30 @@ impl Server for PlatformSrv {
                     None => Err(easy_svc::errno::ENOENT),
                 }
             }
+            OP_IRQ_ISSUE => unsafe {
+                // seL4 IRQControl is non-derivable; the root task issues the
+                // IRQHandler on request (IF_INIT_CTL OP_IRQ_ISSUE) and
+                // transfers the resulting capability back to us, which we
+                // forward to the caller via the reply receive slot.
+                if self.irq_control == 0 { Err(easy_svc::errno::ENOSYS) } else {
+                    let words = [req.word(0), req.word(1), req.word(2)];
+                    e::ipc_set_receive_slot(e::SELF_CNODE, easy_svc::ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
+                    let info = e::mi_new(easy_svc::initctl::OP_IRQ_ISSUE as u64, 0, 0, 3);
+                    e::call(self.irq_control, info, &words, &[]);
+                    let mut rep = [0u64; 2];
+                    let _ = e::ipc_get_msg(&mut rep);
+                    let r = session::Reply(rep[0]);
+                    if r.is_err() { Err(r.errno()) } else {
+                        let slot = easy_svc::ipc::RECV_SLOT;
+                        if e::debug_cap_identify(slot) != 16 {
+                            let _ = e::cnode_delete(slot, e::ROOT_DEPTH as u64);
+                            Err(easy_svc::errno::EINVAL)
+                        } else {
+                            return session::Action::ReplyCaps(session::Reply::ok(0), [slot, 0, 0], 1);
+                        }
+                    }
+                }
+            },
             _ => Err(easy_svc::errno::ENOSYS),
         };
         session::Action::Reply(session::reply_result(r))
@@ -64,6 +90,9 @@ fn main() -> ! {
     unsafe {
         let ep = startup::cap_slot(0).unwrap_or(0);
         let rep = startup::cap_slot(1).unwrap_or(0);
+        // cap[2] = IF_INIT_CTL endpoint (root-task IRQ issue); device MMIO
+        // Frames follow at cap[3..].
+        let irq_control = startup::cap_slot(2).unwrap_or(0);
         if ep == 0 || rep == 0 { e::console_write(b"[platform] missing caps\n"); e::exit(1); }
         let mut inv = Inventory::new();
         let mut frames = [0u64; platform::MAX_DEVICES];
@@ -80,7 +109,7 @@ fn main() -> ! {
                     if c == b':' { part = 1; }
                     else if c == b',' {
                         if did != 0 {
-                            let cap = startup::cap_slot(2 + inv.len()).unwrap_or(0);
+                            let cap = startup::cap_slot(3 + inv.len()).unwrap_or(0);
                             if cap != 0 && inv.add(did as u8, off) {
                                 frames[nframes] = cap; nframes += 1;
                             }
@@ -96,7 +125,7 @@ fn main() -> ! {
             }
         }
         // Satisfy the inventory-order frame lookup.
-        session::serve(ep, rep, PlatformSrv { inv, frames, nframes })
+        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control })
     }
 }
 

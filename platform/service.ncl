@@ -11,5 +11,6 @@ lib.mkService {
   requires = [
     { kind = "own_ep" },
     { kind = "own_reply" },
+    { kind = "interface", kind_id = 12 }, # IF_INIT_CTL: root-task IRQ issue
   ],
 }

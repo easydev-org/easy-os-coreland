@@ -54,6 +54,11 @@ pub const OP_SPAWN: u32 = 6;
 pub const OP_WAIT: u32 = 7;
 pub const OP_KILL: u32 = 8;
 pub const OP_EXIT: u32 = 9;
+/// Issue an seL4 IRQHandler (x86: X86IRQIssueIRQHandlerIOAPIC, arm/riscv:
+/// IRQIssueIRQHandlerTrigger) via the root task's non-derivable IRQControl
+/// capability. word0 = irq, word1 = flags (arch payload), word2 = dest slot
+/// hint; the issued IRQHandler capability is transferred back in the reply.
+pub const OP_IRQ_ISSUE: u32 = 10;
 
 /// `OP_SPAWN` flags.
 pub const SPAWN_FROM_MANIFEST: u64 = 1 << 0;
