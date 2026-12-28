@@ -36,7 +36,7 @@ pub const OP_STATS: u32 = proto::OP_STATS;
 pub const OP_SET_QUOTA: u32 = proto::OP_SET_QUOTA;
 
 /// One child untyped lease.
-pub const MAX_LEASES: usize = 128;
+pub const MAX_LEASES: usize = 1024;
 /// Default arena size: the pool is split into `2^(pool_bits - ARENA_BITS)`
 /// arena untypeds so each arena can be reset and reused independently.
 /// Large pools are split into larger arenas so a single child request can
@@ -445,6 +445,33 @@ mod tests {
         assert_eq!(s.arenas[0].next_bytes, 0);
         // Unknown token -> None.
         assert_eq!(s.free_lease(1, 15, 99), None);
+    }
+
+    #[test]
+    fn lease_table_holds_8mib_of_64kib_chunks() {
+        // issue #7: growing incrementally with 64 KiB chunks must not hit the
+        // lease table cap before several MiB. 128 chunks of 64 KiB = 8 MiB;
+        // the widened table allows 1024 leases = 64 MiB of small chunks.
+        assert!(MAX_LEASES >= 1024);
+        let mut s = MemMgrSrv {
+            arenas: [EMPTY_ARENA; MAX_ARENAS],
+            n_arenas: 0,
+            leases: [EMPTY_LEASE; MAX_LEASES],
+            clients: [EMPTY_CLIENT; MAX_CLIENTS],
+            next_client: 1,
+            next_token: 1,
+            unbadged_id: 0,
+            admin: 0,
+            used_pages: 0,
+        };
+        for i in 0..MAX_LEASES {
+            s.leases[i] = Lease { used: true, size_bits: 16, arena: 0, owner: 1, cap_slot: 100 + i as u64, token: (i + 1) as u32 };
+        }
+        assert_eq!(s.leases.iter().position(|l| !l.used), None);
+        assert_eq!(s.free_lease(1, 16, 1), Some(16));
+        assert_eq!(s.leases.iter().position(|l| !l.used), Some(0));
+        // Free all remaining via size fallback would touch kernel slots; the
+        // table slot reuse on free is enough for the host test.
     }
 
     #[test]

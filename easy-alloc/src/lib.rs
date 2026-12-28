@@ -46,8 +46,11 @@ pub const STATIC_HEAP_SIZE: usize = 64 * 1024;
 /// Virtual address window used for growth arenas (far from the service image,
 /// startup page, IPC buffer and displayd's arena).
 pub const HEAP_VA_BASE: u64 = 0x6000_0000_0000;
-/// Default growth chunk in 4 KiB pages (64 KiB).
-pub const GROW_PAGES: u64 = 16;
+/// Default minimum growth chunk in 4 KiB pages: 256 KiB (64 pages). A 64 KiB
+/// floor exhausted a fixed lease table after 128 * 64 KiB = 8 MiB when a
+/// service grew incrementally (issue #7); 256 KiB keeps the lease count low
+/// while still allowing small pools to satisfy a request (fallback halves).
+pub const GROW_PAGES: u64 = 64;
 /// Default cap on the number of growth chunks (each chunk is sized to the
 /// request, up to [`MAX_CHUNK_PAGES`]); real heap size is bounded by the
 /// memmgr quota, not this chunk count.
