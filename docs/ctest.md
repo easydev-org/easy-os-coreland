@@ -108,5 +108,10 @@ migration, now guarded:
   Host tests in `displayd/src/tests_host.rs` cover two heads with independent
   pools, presentation and damage.
 * **platform service** — `platform` exposes the virtio-mmio device inventory
-  (`IF_PLATFORM = 22`) so drivers can query MMIO Frame caps by DeviceID; the
-  inventory logic is host-testable (`platform/src/lib.rs`).
+  (`IF_PLATFORM = 22`, `OP_DEVICE_BY_ID` returns the MMIO Frame cap, `OP_IRQ_ISSUE`
+  issues an IRQHandler via the root task's `IF_INIT_CTL OP_IRQ_ISSUE`); every
+  virtio driver and `store` obtain their MMIO frame from `platform` at startup
+  instead of `init` wiring `VirtioDevice` caps. Host tests live in
+  `platform/src/lib.rs`, `easy-svc/src/platform.rs` and `easy-svc/src/initctl.rs`.
+  DTB scan verification: kernel `ktest` on aarch64 reports `[mk-arm] virtio
+  slots=32` (506 passed), on riscv64 `[mk-rv] virtio slots=8` (501 passed).
