@@ -101,7 +101,19 @@ qemu-system-x86_64 \
 QPID=\$!
 DEADLINE=\$(($(date +%s) + ${QEMU_TIMEOUT:-45}))
 while kill -0 \$QPID 2>/dev/null; do
-  if grep -aq "CAPCHECK_OK" serial.log 2>/dev/null && grep -aq "SAFECHECK_OK" serial.log 2>/dev/null; then
+  # Wait for every service/probe verdict before taking the screendump; a
+  # fixed short timeout raced under load (CI failure: probes still running at
+  # timeout). DYNPROBE_OK implies the probe's display present + spawn tests
+  # completed; VFSPROBE_OK the filesystem chain.
+  if grep -aq "CAPCHECK_OK" serial.log 2>/dev/null \
+     && grep -aq "SAFECHECK_OK" serial.log 2>/dev/null \
+     && grep -aq "BIGSVC_OK" serial.log 2>/dev/null \
+     && grep -aq "MEMCHECK_OK" serial.log 2>/dev/null \
+     && grep -aq "RESILIENCE_OK" serial.log 2>/dev/null \
+     && grep -aq "BIGPOOL_OK" serial.log 2>/dev/null \
+     && grep -aq "DYNPROBE_OK" serial.log 2>/dev/null \
+     && grep -aq "VFSPROBE_OK" serial.log 2>/dev/null \
+     && grep -aq "DYNCHILD_STARTUP_OK" serial.log 2>/dev/null; then
     # Let the host scanout flush settle before taking the screendump.
     sleep 0.5
     python3 - <<'PYQMP'
