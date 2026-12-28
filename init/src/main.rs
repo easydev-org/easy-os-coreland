@@ -1228,6 +1228,33 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         let mut rfs_len = 0usize;
         let mut rlen_buf = [0u8; 48];
         let mut rlen_len = 0usize;
+        // Platform inventory service: describe the scanned virtio devices as
+        // a startup env (did:window_off,...). The MMIO Frame caps are not
+        // forwarded yet (drivers still receive them directly from init).
+        let mut plat_buf = [0u8; 256];
+        let mut plat_len = 0usize;
+        if svc.name == b"platform" {
+            let mut first = true;
+            let mut put = |b: u8, len: &mut usize| { if *len < plat_buf.len() { plat_buf[*len] = b; *len += 1; } };
+            for &b in b"PLATFORM_DEVS=" { put(b, &mut plat_len); }
+            for k in 0..VIRTIO_N {
+                let d = VIRTIO_DEVS[k];
+                if d.did == 0 { continue; }
+                if !first { put(b',', &mut plat_len); }
+                first = false;
+                let mut db = [0u8; 4]; let mut dn = 0usize; let mut v = d.did as u64;
+                if v == 0 { db[0] = b'0'; dn = 1; }
+                while v > 0 { db[dn] = b'0' + (v % 10) as u8; dn += 1; v /= 10; }
+                while dn > 0 { dn -= 1; put(db[dn], &mut plat_len); }
+                put(b':', &mut plat_len);
+                let mut ob = [0u8; 8]; let mut on = 0usize; let mut v = d.window_off;
+                if v == 0 { ob[0] = b'0'; on = 1; }
+                while v > 0 { ob[on] = b'0' + (v % 10) as u8; on += 1; v /= 10; }
+                while on > 0 { on -= 1; put(ob[on], &mut plat_len); }
+            }
+            put(0, &mut plat_len);
+            if nenv < 32 { envs[nenv] = &plat_buf[..plat_len]; nenv += 1; }
+        }
         if svc.rootfs_hash != 0 {
             let mut put = |s: &[u8]| { for &b in s { if rfs_len < rfs_buf.len() { rfs_buf[rfs_len] = b; rfs_len += 1; } } };
             put(b"ROOTFS_HASH=");
