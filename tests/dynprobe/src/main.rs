@@ -159,42 +159,42 @@ fn main() -> ! {
             // ACL for badge 0 (the unbadged netstack endpoint cap): allow
             // connect to port 80 only, no listen; quota 1 concurrent socket.
             let rules = [easy_svc::net::pack_rule(80, 0, false)];
-            if admin.set(0, true, 1, &rules).is_err() { fail(b"p1"); }
+            if admin.set(0, true, 1, &rules).is_err() { fail(b"policy set"); }
             let denied = net.connect(99, [10, 0, 2, 2]);
-            if denied != Err(easy_svc::errno::EACCES) { fail(b"p2"); }
-            if net.listen(8080) != Err(easy_svc::errno::EACCES) { fail(b"p3"); }
+            if denied != Err(easy_svc::errno::EACCES) { fail(b"policy connect ACL"); }
+            if net.listen(8080) != Err(easy_svc::errno::EACCES) { fail(b"policy listen ACL"); }
             // NB: the policy table is keyed by the request's **badge** (the
             // endpoint cap's badge). dynprobe holds an unbadged cap, so
             // badge == 0. Check the ACL path with badge 0 and the quota on
             // a badged client cap (badge 0x55).
             let rules2 = [easy_svc::net::pack_rule(80, 0, false)];
-            if admin.set(0x55, true, 1, &rules2).is_err() { fail(b"p4"); }
+            if admin.set(0x55, true, 1, &rules2).is_err() { fail(b"policy set #2"); }
             let client_slot = easy_svc::caps::alloc_slot();
             if easy_svc::caps::mint(net_slot, client_slot, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_GRANT_REPLY, 0x55).is_err() {
-                fail(b"p5");
+                fail(b"mint client cap");
             }
             let c2 = match easy_svc::net::NetClient::from_slot(client_slot) {
                 Ok(c) => c,
-                Err(_) => fail(b"p6"),
+                Err(_) => fail(b"client2 from_slot"),
             };
             let h1 = match c2.connect(80, [10, 0, 2, 2]) {
                 Ok(h) if h != 0 => h,
-                _ => fail(b"p7"),
+                _ => fail(b"policy connect allowed"),
             };
             // Concurrent quota = 1: a second connect is refused with ENOSPC.
             let h2 = c2.connect(80, [10, 0, 2, 2]);
-            if h2 != Err(easy_svc::errno::ENOSPC) { fail(b"p8"); }
+            if h2 != Err(easy_svc::errno::ENOSPC) { fail(b"policy quota"); }
             let (active, quota, denied_n) = match admin.stats(0x55) {
                 Ok(s) => s,
-                Err(_) => fail(b"p9"),
+                Err(_) => fail(b"policy stats"),
             };
-            if active != 1 || quota != 1 || denied_n < 1 { fail(b"p10"); }
-            if c2.close(h1).is_err() { fail(b"p11"); }
-            if admin.clear(0x55).is_err() { fail(b"p12"); }
+            if active != 1 || quota != 1 || denied_n < 1 { fail(b"policy stats values"); }
+            if c2.close(h1).is_err() { fail(b"policy close"); }
+            if admin.clear(0x55).is_err() { fail(b"policy clear"); }
             // default allow-all restored for badge 0x55
             let lh = match c2.listen(18080) {
                 Ok(h) if h != 0 => h,
-                _ => fail(b"p13"),
+                _ => fail(b"policy clear listen"),
             };
             let _ = c2.close(lh);
             let _ = admin.clear(0);
@@ -243,6 +243,92 @@ fn main() -> ! {
                 }
                 Err(_) => fail(b"platform irq issue"),
             }
+        }
+        // Issue #15: OP_SPAWN with SPAWN_HAS_STARTUP (manifest mode, single
+        // startup-strings frame in cap0) must deliver argv/env to the child.
+        {
+            // Build startup strings [u32 argv_len][u32 env_len][argv][env]
+            // in a Frame and transfer it as the single extra cap.
+            let sp_cap = match easy_svc::caps::create_frame() {
+                Ok(c) => c,
+                Err(_) => fail(b"spawn15 create frame"),
+            };
+            let sp_va = 0x7000_C000_0000u64;
+            if easy_svc::caps::frame_map(sp_cap, e::SELF_VSPACE, sp_va, e::CAP_READ_WRITE, 0).is_err() {
+                fail(b"spawn15 map frame");
+            }
+            let page = core::slice::from_raw_parts_mut(sp_va as *mut u8, 4096);
+            // init prepends the service name as argv[0]; argv[1..] are the
+            // caller-supplied args from this startup frame.
+            let argv = b"dyn-marker\0";
+            let env = b"DYNCHILD=1\0";
+            let n = easy_svc::initctl::encode_startup_strings(page, argv, env);
+            if n == 0 { fail(b"spawn15 encode"); }
+            let nh = easy_svc::initctl::name_hash(b"dynchild") as u64;
+            let caps = [easy_svc::service::CAP_OWN_EP, easy_svc::service::CAP_OWN_REPLY];
+            let w = easy_svc::initctl::spawn_words(
+                easy_svc::initctl::SPAWN_FROM_MANIFEST | easy_svc::initctl::SPAWN_HAS_STARTUP,
+                0, nh, 100, 100, 100, &caps);
+            let sm = ipc::call(ctl_ep, easy_svc::initctl::OP_SPAWN as u64, &w, &[sp_cap]);
+            let sr = session::Reply(sm.get(0));
+            if sr.is_err() { fail(b"spawn15 OP_SPAWN"); }
+            let child_pid = sr.value();
+            // The child prints DYNCHILD_STARTUP_OK to serial; wait briefly so
+            // it runs, then kill it.
+            for _ in 0..200 { e::yield_now(); }
+            let km = ipc::call(ctl_ep, easy_svc::initctl::OP_KILL as u64, &[child_pid], &[]);
+            if session::Reply(km.get(0)).is_err() { fail(b"spawn15 OP_KILL"); }
+            let _ = e::frame_unmap(sp_cap);
+            let _ = e::cnode_delete(sp_cap, e::ROOT_DEPTH as u64);
+            e::console_write(b"[dynprobe] spawn with startup strings ok\n");
+        }
+        // Issue #15: single-cap SPAWN_BLOB mode (ELF image + startup strings in
+        // one Frame, cap0), needed because seL4 delivers only one transferred
+        // capability per message.
+        {
+            let fs_slot = startup::cap_slot(9).unwrap_or(0);
+            let mut fs = match unsafe { easy_svc::fs::FsClient::open(fs_slot) } {
+                Some(f) => f,
+                None => fail(b"spawn15 FsClient"),
+            };
+            let mut elf = [0u8; 65536];
+            let n = match fs.read_at(b"/dynchild.elf", 0, &mut elf) {
+                Ok(n) if n > 0 => n,
+                _ => fail(b"spawn15 read dynchild.elf"),
+            };
+            let blob_cap = match easy_svc::caps::create_large_frame() {
+                Ok(c) => c,
+                Err(_) => fail(b"spawn15 large frame"),
+            };
+            let blob_va = 0x7000_D000_0000u64;
+            // 2 MiB Frame needs the PDPT/PD page tables under `blob_va` first
+            // (same pattern as capcheck's bulk FsSession frame).
+            for level in 1u8..=2 {
+                if let Ok(pt) = easy_svc::caps::create_pagetable(level) {
+                    if easy_svc::caps::pt_map(pt, e::SELF_VSPACE, blob_va, level).is_err() {
+                        let _ = easy_svc::caps::delete(pt);
+                    }
+                }
+            }
+            if easy_svc::caps::frame_map(blob_cap, e::SELF_VSPACE, blob_va, e::CAP_READ_WRITE, 0).is_err() {
+                fail(b"spawn15 map blob");
+            }
+            let page = core::slice::from_raw_parts_mut(blob_va as *mut u8, 2 << 20);
+            let nblob = easy_svc::initctl::encode_spawn_blob(page, &elf[..n], b"dyn-marker\0", b"DYNCHILD=1\0");
+            if nblob == 0 { fail(b"spawn15 encode blob"); }
+            let caps = [easy_svc::service::CAP_OWN_EP, easy_svc::service::CAP_OWN_REPLY];
+            let w = easy_svc::initctl::spawn_words(
+                easy_svc::initctl::SPAWN_BLOB, 0, 0, 100, 100, 100, &caps);
+            let sm = ipc::call(ctl_ep, easy_svc::initctl::OP_SPAWN as u64, &w, &[blob_cap]);
+            let sr = session::Reply(sm.get(0));
+            if sr.is_err() { fail(b"spawn15 blob OP_SPAWN"); }
+            let child_pid = sr.value();
+            for _ in 0..200 { e::yield_now(); }
+            let km = ipc::call(ctl_ep, easy_svc::initctl::OP_KILL as u64, &[child_pid], &[]);
+            if session::Reply(km.get(0)).is_err() { fail(b"spawn15 blob OP_KILL"); }
+            let _ = e::frame_unmap(blob_cap);
+            let _ = e::cnode_delete(blob_cap, e::ROOT_DEPTH as u64);
+            e::console_write(b"[dynprobe] spawn blob ok\n");
         }
         e::console_write(b"[dynprobe] spawn/wait/kill + typed clients ok\n");
         e::console_write(b"DYNPROBE_OK\n");

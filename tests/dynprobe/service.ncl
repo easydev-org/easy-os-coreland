@@ -12,8 +12,9 @@ lib.mkService {
     { kind = "interface", kind_id = 6 },  # IF_TIMER
     { kind = "interface", kind_id = 14 }, # IF_DISPLAY_MGR (DisplayClient)
     { kind = "interface", kind_id = 7 },  # IF_NAME (NameClient)
-    { kind = "untyped", bits = 20 },      # Frame for NameClient::list
+    { kind = "untyped", bits = 22 },      # Frames for NameClient::list + SPAWN_BLOB
     { kind = "interface", kind_id = 4 },  # IF_NET_REQ (netstack policy)
     { kind = "interface", kind_id = 22 }, # IF_PLATFORM (device inventory)
+    { kind = "interface", kind_id = 2 },  # IF_FS_OPEN (rootfs: dynchild ELF for SPAWN_BLOB)
   ],
 }

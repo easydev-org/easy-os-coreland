@@ -63,6 +63,12 @@ pub const OP_IRQ_ISSUE: u32 = 10;
 /// `OP_SPAWN` flags.
 pub const SPAWN_FROM_MANIFEST: u64 = 1 << 0;
 pub const SPAWN_HAS_STARTUP: u64 = 1 << 1;
+/// Single-cap spawn blob (issue #15): cap0 is one Frame holding
+/// `[u64 magic "EASYSPN1"][u64 elf_len][elf bytes padded to 8][u32 argv_len]
+/// [u32 env_len][argv bytes][env bytes]`. Works with seL4's single
+/// receive-slot capability transfer (ELF image and startup strings together).
+pub const SPAWN_BLOB: u64 = 1 << 2;
+pub const SPAWN_BLOB_MAGIC: u64 = u64::from_le_bytes(*b"EASYSPN1");
 
 /// Maximum capability words accepted by one `OP_SPAWN` request.
 pub const SPAWN_MAX_CAPS: usize = 9;
@@ -91,6 +97,38 @@ pub fn spawn_words(flags: u64, image_len: u64, name_hash_or_entry: u64,
     w[6] = n as u64;
     for i in 0..n { w[7 + i] = caps[i]; }
     w
+}
+
+/// Encode a spawn blob: ELF image + startup strings in one Frame.
+/// Returns the number of bytes written, or 0 if `out` is too small.
+pub fn encode_spawn_blob(out: &mut [u8], elf: &[u8], argv: &[u8], env: &[u8]) -> usize {
+    let elf_pad = (elf.len() + 7) & !7;
+    let need = 16 + elf_pad + 8 + argv.len() + env.len();
+    if out.len() < need { return 0; }
+    out[0..8].copy_from_slice(&SPAWN_BLOB_MAGIC.to_le_bytes());
+    out[8..16].copy_from_slice(&(elf.len() as u64).to_le_bytes());
+    out[16..16 + elf.len()].copy_from_slice(elf);
+    for b in &mut out[16 + elf.len()..16 + elf_pad] { *b = 0; }
+    let o = 16 + elf_pad;
+    out[o..o + 4].copy_from_slice(&(argv.len() as u32).to_le_bytes());
+    out[o + 4..o + 8].copy_from_slice(&(env.len() as u32).to_le_bytes());
+    out[o + 8..o + 8 + argv.len()].copy_from_slice(argv);
+    out[o + 8 + argv.len()..need].copy_from_slice(env);
+    need
+}
+
+/// Decode a spawn blob: returns `(elf, argv, env)` slices.
+pub fn decode_spawn_blob(buf: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    if buf.len() < 24 { return None; }
+    if u64::from_le_bytes(buf[0..8].try_into().unwrap()) != SPAWN_BLOB_MAGIC { return None; }
+    let elf_len = u64::from_le_bytes(buf[8..16].try_into().unwrap()) as usize;
+    let elf_pad = (elf_len + 7) & !7;
+    let o = 16usize.checked_add(elf_pad)?.checked_add(8)?;
+    if o > buf.len() { return None; }
+    let al = u32::from_le_bytes(buf[o - 8..o - 4].try_into().unwrap()) as usize;
+    let el = u32::from_le_bytes(buf[o - 4..o].try_into().unwrap()) as usize;
+    if o + al + el > buf.len() { return None; }
+    Some((&buf[16..16 + elf_len], &buf[o..o + al], &buf[o + al..o + al + el]))
 }
 
 /// Decode the startup strings frame passed to `OP_SPAWN`:
@@ -204,5 +242,15 @@ mod tests {
         assert_eq!(a, b"child\0--x\0");
         assert_eq!(e, b"DYN=1\0");
         assert!(decode_startup_strings(&buf[..4]).is_none());
+        // Single-cap spawn blob carries ELF + argv + env together (issue #15).
+        let mut blob = [0u8; 128];
+        let elf = b"\x7fELFxyz";
+        let n = encode_spawn_blob(&mut blob, elf, b"child\0--x\0", b"DYN=1\0");
+        assert!(n > 0);
+        let (e, a, v) = decode_spawn_blob(&blob[..n]).unwrap();
+        assert_eq!(e, elf);
+        assert_eq!(a, b"child\0--x\0");
+        assert_eq!(v, b"DYN=1\0");
+        assert!(decode_spawn_blob(&blob[..8]).is_none());
     }
 }

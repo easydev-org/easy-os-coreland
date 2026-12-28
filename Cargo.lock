@@ -67,6 +67,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dynchild"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
 name = "dynprobe"
 version = "0.1.0"
 dependencies = [

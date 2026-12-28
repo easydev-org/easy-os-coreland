@@ -19,6 +19,7 @@ let bigpool = import "../tests/bigpool/service.ncl" in
 let dynprobe = import "../tests/dynprobe/service.ncl" in
 let vfsd = import "../vfsd/service.ncl" in
 let vfsprobe = import "../tests/vfsprobe/service.ncl" in
+let dynchild = import "../tests/dynchild/service.ncl" in
 {
   generation = 1,
   services = [
@@ -53,6 +54,8 @@ let vfsprobe = import "../tests/vfsprobe/service.ncl" in
     capcheck.apply { deps = ["displayd", "timer", "fs-image"] },
     # issue #10 probe: IF_INIT_CTL dynamic OP_SPAWN / OP_WAIT / OP_KILL.
     dynprobe.apply { deps = ["timer", "displayd", "nameserver", "netstack", "platform"] },
+    # issue #15 spawn-with-startup-strings child (idle unless spawned with marker)
+    dynchild.apply {},
     bigsvc.apply {},
     # issue #4 probe: >8 startup caps + dynamic RAM via IF_MEMMGR.
     memcheck.apply { deps = ["memmgr", "timer"] },

@@ -31,11 +31,11 @@ echo "[qemu] building kernel ($K)"
 ( cd "$K" && bash build.sh >/dev/null )
 echo "[qemu] building coreland services"
 ( cd "$ROOT" && cargo build --release --workspace --target "$TGT" >/dev/null )
-cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -p resilience -p bigpool --target "$TGT" >/dev/null
+cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -p resilience -p bigpool -p dynchild --target "$TGT" >/dev/null
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool dynprobe vfsd vfsprobe virtio-net netstack platform; do
+for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool dynprobe dynchild vfsd vfsprobe virtio-net netstack platform; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
@@ -47,6 +47,9 @@ python3 - "$OUT/rootfs.img" <<'PYEOF'
 import struct, sys
 files = {b"/hello.txt": b"hello rootfs from the disk store\n", b"/dir/a.bin": bytes(range(256)) * 4,
          b"/big.bin": (bytes(range(256)) * 512)}  # 128 KiB bulk-read regression (issue #8)
+# dynchild ELF on the rootfs: used by dynprobe's SPAWN_BLOB test (#15).
+import os
+files[b"/dynchild.elf"] = open(os.path.join(os.path.dirname(sys.argv[1]), "elfs", "dynchild"), "rb").read()
 ents = [(b"/", 1, 0o040755, b"")]
 for p, d in files.items():
     ents.append((p, 0, 0o100644, d))
@@ -200,6 +203,7 @@ if [ "$SCANOUT_OK" = "1" ] && grep -aq "CAPCHECK_OK" "$OUT/serial.log" && grep -
    && grep -aq "RESILIENCE_OK" "$OUT/serial.log" \
    && grep -aq "BIGPOOL_OK" "$OUT/serial.log" \
    && grep -aq "DYNPROBE_OK" "$OUT/serial.log" \
+   && grep -aq "DYNCHILD_STARTUP_OK" "$OUT/serial.log" \
    && grep -aq "VFSPROBE_OK" "$OUT/serial.log"; then
   echo "QEMU_INTEGRATION_PASS"
   exit 0

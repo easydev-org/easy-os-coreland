@@ -1468,8 +1468,71 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
             for k in 0..n { d.caps[k] = svc.caps[k]; }
         }
     } else {
-        // Image Frame mode: cap0 = ELF image Frame.
-        if fs_cap == 0 || image_len == 0 { out[0] = reply_err(EINVAL_ERR); return 1; }
+        // Image Frame mode: cap0 = ELF image Frame (or a single SPAWN_BLOB
+        // Frame carrying the ELF image + startup strings, issue #15).
+        let blob_mode = flags & initctl::SPAWN_BLOB != 0;
+        let mut blob_elf_len = 0usize;
+        if blob_mode {
+            // Map the blob Frame and decode its header + raw ELF slice.
+            if fs_cap == 0 { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let c = caps::alloc_slot();
+            let va = 0x8F_0000_0000u64;
+            // The blob may be a 2 MiB Frame: create the intermediate page
+            // tables under `va` before Page_Map (4 KiB Frames are unaffected).
+            // A fresh VA is required: 0x8E already has a 4 KiB PT leaf from
+            // the startup-strings frame, and a 2 MiB leaf conflicts with it.
+            for level in 1u8..=2 {
+                if let Ok(pt) = caps::create_pagetable(level) {
+                    if caps::pt_map(pt, e::SELF_VSPACE, va, level).is_err() { let _ = caps::delete(pt); }
+                }
+            }
+            if e::cnode_copy(c, e::ROOT_DEPTH as u64, e::SELF_CNODE, fs_cap, e::ROOT_DEPTH as u64,
+                             e::CAP_READ, e::SELF_CNODE).is_err()
+                || caps::frame_map(c, e::SELF_VSPACE, va, e::CAP_READ, 0).is_err()
+            { out[0] = reply_err(EINVAL_ERR); return 1; }
+            // The blob is a 2 MiB Frame (ELF + startup strings together);
+            // decode over the full frame window.
+            let page = core::slice::from_raw_parts(va as *const u8, 2 << 20);
+            match initctl::decode_spawn_blob(page) {
+                Some((elf, argv, env)) => {
+                    blob_elf_len = elf.len();
+                    // Copy ELF bytes to a temporary self-mapped scratch region
+                    // so the normal image loader can read it via fs_cap... but
+                    // fs_cap is the blob frame; instead store ELF+strings and
+                    // load from the blob mapping below.
+                    let an = argv.len().min(d.argv.len());
+                    d.argv[..an].copy_from_slice(&argv[..an]);
+                    d.argv_len = an as u16;
+                    let en = env.len().min(d.env.len());
+                    d.env[..en].copy_from_slice(&env[..en]);
+                    d.env_len = en as u16;
+                    // Remember the mapped ELF location: copy into clean frames
+                    // in the image-loading loop below; the blob is mapped at
+                    // `va`, ELF at offset 16.
+                    let _ = (&page, blob_elf_len);
+                    let _ = e::frame_unmap(c);
+                    let _ = e::cnode_delete(c, e::ROOT_DEPTH as u64);
+                    // Use the blob frame directly as the ELF source: the
+                    // caller's image_len is the ELF length (header included);
+                    // map it read-only at src_va when loading segments.
+                    // (We re-map fs_cap read-only in the loader.)
+                    if blob_elf_len == 0 { out[0] = reply_err(EINVAL_ERR); return 1; }
+                }
+                None => {
+                    let _ = e::frame_unmap(c);
+                    let _ = e::cnode_delete(c, e::ROOT_DEPTH as u64);
+                    out[0] = reply_err(EINVAL_ERR);
+                    return 1;
+                }
+            }
+        }
+        if fs_cap == 0 || (image_len == 0 && !blob_mode) { out[0] = reply_err(EINVAL_ERR); return 1; }
+        // In blob mode the ELF starts at offset 16 in the blob Frame; the
+        // loader maps the blob Frame at `src_va` and reads ELF at +16. We
+        // implement that by keeping `image_len = blob_elf_len` and using the
+        // existing loader with a source offset.
+        let blob_src_off: usize = if blob_mode { 16 } else { 0 };
+        let image_len = if blob_mode { blob_elf_len } else { image_len };
         let fsz = loader::IMAGE_FRAME_SIZE as usize;
         let frames = (image_len + fsz - 1) / fsz;
         if frames == 0 || frames > MAX_SVC_IMG { out[0] = reply_err(EINVAL_ERR); return 1; }
@@ -1500,7 +1563,7 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
                 ok = false; break;
             }
             let n = core::cmp::min(fsz, image_len - i * fsz);
-            core::ptr::copy_nonoverlapping(src_va as *const u8, va as *mut u8, n);
+            core::ptr::copy_nonoverlapping((src_va as *const u8).add(blob_src_off), va as *mut u8, n);
             let _ = e::frame_unmap(src_copy);
             let _ = e::cnode_delete(src_copy, e::ROOT_DEPTH as u64);
             let _ = e::frame_unmap(copy);
@@ -1521,6 +1584,8 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
             && caps::frame_map(hcopy, e::SELF_VSPACE, hdr_va, e::CAP_READ, 0).is_ok();
         let mut phoff = 0usize; let mut phentsize = 0usize; let mut phnum = 0usize;
         if hdr_ok {
+            // Header always starts at offset 0 of the clean frame (in blob
+            // mode the ELF was copied starting at frame offset 0 by the loop).
             let h = core::slice::from_raw_parts(hdr_va as *const u8, 64);
             phoff = u64::from_le_bytes(h[0x20..0x28].try_into().unwrap()) as usize;
             phentsize = u16::from_le_bytes(h[0x36..0x38].try_into().unwrap()) as usize;
@@ -1539,7 +1604,14 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
         // Load segments: map each clean frame RW at IMG_LOAD_VA, read the
         // header's program headers from the source Frame (mapped read-only).
         let src_copy = caps::alloc_slot();
-        let src_va = 0x8C_0000_0000u64;
+        let src_va = if blob_mode { 0x8F_0000_0000u64 } else { 0x8C_0000_0000u64 };
+        if blob_mode {
+            for level in 1u8..=2 {
+                if let Ok(pt) = caps::create_pagetable(level) {
+                    if caps::pt_map(pt, e::SELF_VSPACE, src_va, level).is_err() { let _ = caps::delete(pt); }
+                }
+            }
+        }
         if e::cnode_copy(src_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, fs_cap, e::ROOT_DEPTH as u64,
                          e::CAP_READ, e::SELF_CNODE).is_ok()
             && caps::frame_map(src_copy, e::SELF_VSPACE, src_va, e::CAP_READ, 0).is_ok()
@@ -1557,7 +1629,7 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
                     let ph_off = phoff + k * phentsize;
                     if ph_off + 56 > image_len { break; }
                     let mut ph = [0u8; 56];
-                    let src = core::slice::from_raw_parts(src_va as *const u8, image_len);
+                    let src = core::slice::from_raw_parts((src_va as *const u8).add(blob_src_off), image_len);
                     ph.copy_from_slice(&src[ph_off..ph_off + 56]);
                     if u32::from_le_bytes(ph[0..4].try_into().unwrap()) != 1 { continue; }
                     let off = u64::from_le_bytes(ph[8..16].try_into().unwrap()) as usize;
@@ -1603,11 +1675,16 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
             return 1;
         }
     }
-    // Startup strings frame (optional): extra cap 1.
-    if flags & SPAWN_HAS_STARTUP != 0 && startup_cap != 0 {
+    // Startup strings frame (optional): extra cap 1; with seL4's single
+    // receive slot a lone transfer (manifest mode) lands in cap0, so fall back
+    // to `fs_cap` when `startup_cap` is 0 and the mode has no image cap.
+    if flags & SPAWN_HAS_STARTUP != 0 && flags & initctl::SPAWN_BLOB == 0 {
+        let sc = if startup_cap != 0 { startup_cap }
+                 else if flags & SPAWN_FROM_MANIFEST != 0 { fs_cap } else { 0 };
+        if sc != 0 {
         let c = caps::alloc_slot();
         let va = 0x8E_0000_0000u64;
-        if e::cnode_copy(c, e::ROOT_DEPTH as u64, e::SELF_CNODE, startup_cap, e::ROOT_DEPTH as u64,
+        if e::cnode_copy(c, e::ROOT_DEPTH as u64, e::SELF_CNODE, sc, e::ROOT_DEPTH as u64,
                          e::CAP_READ, e::SELF_CNODE).is_ok()
             && caps::frame_map(c, e::SELF_VSPACE, va, e::CAP_READ, 0).is_ok()
         {
@@ -1623,6 +1700,7 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
             let _ = e::frame_unmap(c);
         }
         let _ = e::cnode_delete(c, e::ROOT_DEPTH as u64);
+        }
     }
     // Per-slot permanent endpoint/Reply/fault caps for the dynamic child.
     let ep = match caps::create_endpoint_perm() { Ok(v) => v, Err(_) => { out[0] = reply_err(ENOMEM_ERR); return 1; } };
@@ -1928,6 +2006,10 @@ fn main() -> ! {
         // endpoint. badge == 0 is an IF_INIT_CTL Call (must be replied to);
         // badge == idx+1 is a service fault (reclaim + respawn when allowed).
         loop {
+            // Configure the receive slot before each receive so transferred
+            // capabilities (OP_SPAWN image/startup/blob Frame, IRQHandler)
+            // are installed into RECV_SLOT (seL4 single receive slot).
+            easy_svc::ipc::set_recv_slot(e::SELF_CNODE, easy_svc::ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
             let (info, badge) = e::recv_with_badge(FAULT_EP, FAULT_REPLY);
             let len = e::mi_length(info) as usize;
             let mut words = [0u64; 16];

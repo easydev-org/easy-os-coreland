@@ -37,6 +37,7 @@ members = [
     "tests/resilience",
     "tests/bigpool",
     "tests/dynprobe",
+    "tests/dynchild",
     "tests/vfsprobe",
 ]
 
