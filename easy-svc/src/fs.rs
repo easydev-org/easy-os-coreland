@@ -48,6 +48,10 @@ pub const OP_MKDIR: u32 = 0x5C;
 pub const OP_UNLINK: u32 = 0x5D;
 pub const OP_RENAME: u32 = 0x5E;
 pub const OP_TRUNCATE: u32 = 0x5F;
+/// Dump the writable overlay as `CUBELAYER1` into the data frame
+/// (`data_len` bytes returned; 0 if the frame is too small). Implemented by
+/// `vfsd`; other fs servers return ENOSYS. Issue #16.
+pub const OP_DUMP_OVERLAY: u32 = 0x60;
 
 /// Bytes reserved at the start of a buffer for the path/filename header.
 pub const SESS_HDR: usize = 256;
@@ -166,6 +170,13 @@ pub trait Lower {
     fn truncate(&mut self, path: &[u8], len: usize) -> Result<(), u32> {
         let _ = (path, len);
         Err(crate::errno::EROFS)
+    }
+    /// Export the writable overlay as `CUBELAYER1` (issue #16). Returns
+    /// `Some(bytes_written)` when this backend has an overlay (0 when the
+    /// buffer is too small), `None` when unsupported (fs servers return ENOSYS).
+    fn dump_overlay(&mut self, out: &mut [u8]) -> Option<usize> {
+        let _ = out;
+        None
     }
     fn mkdir(&mut self, path: &[u8]) -> Result<(), u32> {
         let _ = path;
@@ -310,6 +321,22 @@ impl FsClient {
         if max == 0 { return Err(crate::errno::EINVAL); }
         self.put_path(path)?;
         let n = self.call(OP_READ, want as u64, 0, want)? as usize;
+        let n = core::cmp::min(n, want);
+        out[..n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
+        Ok(n)
+    }
+
+    /// Dump the server's writable overlay as `CUBELAYER1` into `out`
+    /// (`OP_DUMP_OVERLAY`, issue #16). Returns the number of bytes written.
+    pub fn dump_overlay(&mut self, out: &mut [u8]) -> Result<usize, u32> {
+        let max = self.max_data();
+        let want = core::cmp::min(out.len(), max);
+        if max == 0 || want == 0 { return Err(crate::errno::EINVAL); }
+        // Path header is unused for the dump; zero it.
+        for b in &mut self.frame()[..SESS_HDR] { *b = 0; }
+        // `stage` = want so MR2 = SESS_HDR + want (the server sizes its data
+        // slice from MR2; 0 would make data_len == 0).
+        let n = self.call(OP_DUMP_OVERLAY, want as u64, 0, want)? as usize;
         let n = core::cmp::min(n, want);
         out[..n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
         Ok(n)

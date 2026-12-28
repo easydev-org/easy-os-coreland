@@ -121,6 +121,13 @@ DTB virtio scan coverage lives in `easy-os-kernel`'s ktest workflow
   opcodes (`DISPLAY_HEADS` env); `DisplayClient` has matching head methods.
   Host tests in `displayd/src/tests_host.rs` cover two heads with independent
   pools, presentation and damage.
+* **vfsd overlay limits + dump (issue #16)** — `MAX_ENTRIES = 1024`,
+  per-entry path/data free-lists (unlink/rename/overwrite reclaim both),
+  `vfsd` path storage 2 MiB and 4 x 2 MiB arena Frames (`service.ncl`), and
+  `FsSession OP_DUMP_OVERLAY (0x60)` + `FsClient::dump_overlay` exporting the
+  overlay as `CUBELAYER1` (whiteouts as `KIND_WHITEOUT`, empty data). Host
+  tests cover 300-entry/18 KiB-path desktop-shaped workload, space reuse and
+  dump round-trip; QEMU `vfsprobe` verifies the dump end-to-end.
 * **platform service** — `platform` exposes the virtio-mmio device inventory
   (`IF_PLATFORM = 22`, `OP_DEVICE_BY_ID` returns the MMIO Frame cap, `OP_IRQ_ISSUE`
   issues an IRQHandler via the root task's `IF_INIT_CTL OP_IRQ_ISSUE`); every

@@ -5,6 +5,7 @@
 use super::*;
 use core::prelude::v1::*;
 use std::string::String;
+use std::format;
 use std::vec;
 use std::vec::Vec;
 use std::boxed::Box;
@@ -210,4 +211,81 @@ fn fs_session_through_overlay() {
     let r = unsafe { s.handle(&mut ov, &req(fs::OP_WRITE, 2, 0), f.as_mut_ptr(), f.len()) };
     assert_eq!(r.value(), 2);
     assert_eq!(ov.stat(b"/etc/d/f.txt").unwrap(), (KIND_FILE, 2));
+}
+
+#[test]
+fn overlay_scales_to_desktop_workload_and_dumps() {
+    // Issue #16: >200 overlay entries with >10 KiB of paths (a real XFCE
+    // desktop session reached 201 entries / ~400 KB / 29 whiteouts).
+    let big_arena = Box::leak(vec![0u8; 4 << 20].into_boxed_slice());
+    let big_paths = Box::leak(vec![0u8; 64 * 1024].into_boxed_slice());
+    let mut ov = Overlay::new(lower(), big_arena, big_paths);
+    // 300 nested paths (~60 bytes each => ~18 KiB of path storage).
+    for i in 0..300u32 {
+        let p = format!("/sys/devices/pci0000:00/0000:00:02.0/drm/renderD{:03}/entry{:03}", i % 16, i);
+        let mut d = [0u8; 8];
+        d[..4].copy_from_slice(&i.to_le_bytes());
+        // Create the parent chain in the overlay first (desktop synthetic
+        // /sys tree is created by mkdir through vfsd).
+        let mut parent = String::new();
+        for comp in p.split('/').skip(1).take(6) {
+            parent.push('/'); parent.push_str(comp);
+            let _ = ov.mkdir(parent.as_bytes());
+        }
+        assert_eq!(ov.write_at(p.as_bytes(), 0, &d).unwrap(), 8, "entry {}", i);
+    }
+    assert_eq!(ov.stat(b"/sys/devices/pci0000:00/0000:00:02.0/drm/renderD005/entry005").unwrap().1, 8);
+    // Unlink frees both path and data space; creating new entries reuses it.
+    for i in 0..100u32 {
+        let p = format!("/sys/devices/pci0000:00/0000:00:02.0/drm/renderD{:03}/entry{:03}", i % 16, i);
+        ov.unlink(p.as_bytes()).unwrap();
+    }
+    ov.mkdir(b"/tmp").unwrap();
+    for i in 0..100u32 {
+        let p = format!("/tmp/reuse{:03}", i);
+        assert_eq!(ov.write_at(p.as_bytes(), 0, b"reused").unwrap(), 6);
+    }
+    // Whiteout of a lower file is recorded and exported in the dump.
+    ov.unlink(b"/etc/hosts").unwrap();
+    // Dump as CUBELAYER1 and parse the same way easy-os-cube builder does.
+    let mut out = vec![0u8; 64 * 1024];
+    let n = ov.dump_upper(&mut out);
+    assert!(n > 14);
+    assert_eq!(&out[0..10], b"CUBELAYER1");
+    let count = u32::from_le_bytes(out[10..14].try_into().unwrap()) as usize;
+    let mut o = 14usize;
+    let mut seen_hosts_whiteout = false;
+    let mut seen_reuse = false;
+    for _ in 0..count {
+        let pl = u16::from_le_bytes(out[o..o + 2].try_into().unwrap()) as usize; o += 2;
+        let path = &out[o..o + pl]; o += pl;
+        let kind = out[o]; o += 1;
+        let _mode = u32::from_le_bytes(out[o..o + 4].try_into().unwrap()); o += 4;
+        let dl = u32::from_le_bytes(out[o..o + 4].try_into().unwrap()) as usize; o += 4;
+        let data = &out[o..o + dl]; o += dl;
+        if path == b"/etc/hosts" { assert_eq!(kind, easy_svc::fs::KIND_WHITEOUT); assert_eq!(dl, 0); seen_hosts_whiteout = true; }
+        if path == b"/tmp/reuse000" { assert_eq!(kind, KIND_FILE); assert_eq!(data, b"reused"); seen_reuse = true; }
+    }
+    assert!(seen_hosts_whiteout && seen_reuse);
+    assert_eq!(o, n);
+    // Too-small output buffer reports 0 (ENOSPC at the FsSession layer).
+    let mut tiny = [0u8; 32];
+    assert_eq!(ov.dump_upper(&mut tiny), 0);
+}
+
+#[test]
+fn dump_overlay_through_fs_session() {
+    let mut ov = Overlay::new(lower(), arena(), paths());
+    ov.write_at(b"/etc/newfile", 0, b"data").unwrap();
+    let mut s = FsSession::new();
+    let mut f = frame("/", 4096);
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_DUMP_OVERLAY, 4096, 0), f.as_mut_ptr(), f.len()) };
+    let n = r.value() as usize;
+    assert!(n > 14);
+    assert_eq!(&f[SESS_HDR..SESS_HDR + 10], b"CUBELAYER1");
+    // A non-overlay backend returns ENOSYS.
+    let mut plain = lower();
+    let r = unsafe { s.handle(&mut plain, &req(fs::OP_DUMP_OVERLAY, 4096, 0), f.as_mut_ptr(), f.len()) };
+    assert!(r.is_err());
+    assert_eq!(r.errno(), easy_svc::errno::ENOSYS);
 }

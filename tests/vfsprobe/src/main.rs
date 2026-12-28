@@ -57,6 +57,47 @@ fn main() -> ! {
             Err(_) => fail(b"vfsd second session read"),
         };
         if n2 != want.len() || &buf2[..n2] != want { fail(b"second session content"); }
+        // Issue #16: overlay dump via FsSession OP_DUMP_OVERLAY (CUBELAYER1).
+        // Create a file in the overlay through the FsSession, then dump the
+        // overlay and verify the CUBELAYER1 header + the created entry.
+        let mut fs3 = match easy_svc::fs::FsClient::open(fs_ep) {
+            Some(f) => f,
+            None => fail(b"FsClient::open(vfsd) #3"),
+        };
+        let _ = fs3.mkdir(b"/ov");
+        let mut fs4 = match easy_svc::fs::FsClient::open(fs_ep) {
+            Some(f) => f,
+            None => fail(b"FsClient::open(vfsd) #4"),
+        };
+        let mut data = [0u8; 16];
+        for i in 0..16usize { data[i] = b'a' + (i as u8); }
+        if fs4.write_at(b"/ov/dump.txt", 0, &data).is_err() { fail(b"vfsd overlay write"); }
+        let mut dump = [0u8; 4096];
+        let dn = match fs4.dump_overlay(&mut dump) {
+            Ok(n) => n,
+            Err(_) => fail(b"vfsd OP_DUMP_OVERLAY"),
+        };
+        if dn < 14 || &dump[0..10] != b"CUBELAYER1" { fail(b"overlay dump magic"); }
+        let cnt = u32::from_le_bytes(dump[10..14].try_into().unwrap()) as usize;
+        if cnt == 0 { fail(b"overlay dump empty"); }
+        let mut o = 14usize;
+        let mut found = false;
+        for _ in 0..cnt {
+            if o + 2 > dn { break; }
+            let pl = u16::from_le_bytes(dump[o..o + 2].try_into().unwrap()) as usize; o += 2;
+            if o + pl + 9 > dn { break; }
+            let path = &dump[o..o + pl]; o += pl;
+            let kind = dump[o]; o += 1;
+            let _mode = u32::from_le_bytes(dump[o..o + 4].try_into().unwrap()); o += 4;
+            let dl = u32::from_le_bytes(dump[o..o + 4].try_into().unwrap()) as usize; o += 4;
+            if o + dl > dn { break; }
+            if path == b"/ov/dump.txt" && kind == fs::KIND_FILE && dl == 16 && &dump[o..o + 16] == &data {
+                found = true;
+            }
+            o += dl;
+        }
+        if !found { fail(b"overlay dump entry missing"); }
+        e::console_write(b"[vfsprobe] overlay dump ok\n");
         e::console_write(b"[vfsprobe] fs-image -> vfsd -> client ok\n");
         e::console_write(b"VFSPROBE_OK\n");
     }

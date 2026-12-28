@@ -287,6 +287,16 @@ impl FsSession {
                     None => Err(errno::ENAMETOOLONG),
                 }
             }
+            fs::OP_DUMP_OVERLAY => {
+                // The path header is ignored; the whole data area is the
+                // CUBELAYER1 output buffer. `arg` is the caller's buffer size.
+                let cap = arg.min(data_len);
+                match b.dump_overlay(&mut data[..cap]) {
+                    Some(n) if n > 0 => Ok(n as u64),
+                    Some(_) => Err(errno::ENOSPC),
+                    None => Err(errno::ENOSYS),
+                }
+            }
             _ => Err(errno::ENOSYS),
         };
         match r {

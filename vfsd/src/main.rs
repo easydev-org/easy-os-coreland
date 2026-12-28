@@ -14,7 +14,7 @@
 //!            server (shared session data frame for forwarded requests)
 //!   cap[5..7] = two 2 MiB Frames: 4 MiB overlay data arena (mapped
 //!               contiguously at ARENA_VA)
-//!   cap[7] = a 4 KiB frame: overlay path storage
+//!   cap[7] = a 2 MiB frame: overlay path storage (issue #16)
 
 #![no_std]
 #![no_main]
@@ -35,7 +35,9 @@ const ARENA_FRAME_BYTES: u64 = 2 << 20;
 const ARENA_FRAMES: usize = 2;
 const ARENA_LEN: usize = 4 << 20;
 const PATHS_VA: u64 = 0x7000_2000_0000;
-const PATHS_LEN: usize = 4 << 10;
+/// Path storage: one 2 MiB Frame (issue #16: a real desktop needs >10 KiB of
+/// paths; 4 KiB was too small). Mapped at PATHS_VA.
+const PATHS_LEN: usize = 2 << 20;
 
 /// Lower filesystem reached by IPC to a lower fs server.
 struct IpcLower { ep: u64, rep: u64, shm: *mut u8, shm_cap: u64 }

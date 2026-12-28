@@ -24,17 +24,23 @@ extern crate std;
 use easy_svc::errno;
 use easy_svc::fs::{self, Lower, KIND_DIR, KIND_FILE, KIND_SYMLINK, KIND_WHITEOUT, PATH_MAX};
 
-const MAX_ENTRIES: usize = 128;
+/// Maximum overlay entries (issue #16: a real Arch XFCE desktop session needs
+/// >200 overlay entries plus whiteouts; 128 was too small).
+pub const MAX_ENTRIES: usize = 1024;
 
 #[derive(Clone, Copy)]
 struct OvEnt {
     used: bool,
     kind: u8,
-    name_off: u16,
-    name_len: u16,
+    name_off: u32,
+    name_len: u32,
     data_off: usize,
     data_len: usize,
 }
+/// A free range (offset, length) in the path or data arena; coalesced on
+/// insert when adjacent.
+#[derive(Clone, Copy)]
+struct FreeRange { off: u32, len: u32 }
 const EMPTY_ENT: OvEnt = OvEnt { used: false, kind: 0, name_off: 0, name_len: 0, data_off: 0, data_len: 0 };
 
 /// Overlay root + writable byte arena. All entries are addressed by canonical
@@ -46,15 +52,55 @@ pub struct Overlay<L: Lower> {
     arena_used: usize,
     paths: &'static mut [u8],
     path_used: usize,
+    free_paths: [FreeRange; 128],
+    nfree: usize,
+    free_arena: [FreeRange; 128],
+    nfree_arena: usize,
 }
 
 impl<L: Lower> Overlay<L> {
     pub fn new(lower: L, arena: &'static mut [u8], paths: &'static mut [u8]) -> Overlay<L> {
-        Overlay { lower, entries: [EMPTY_ENT; MAX_ENTRIES], arena, arena_used: 0, paths, path_used: 0 }
+        Overlay { lower, entries: [EMPTY_ENT; MAX_ENTRIES], arena, arena_used: 0, paths, path_used: 0,
+                   free_paths: [FreeRange { off: 0, len: 0 }; 128], nfree: 0,
+                   free_arena: [FreeRange { off: 0, len: 0 }; 128], nfree_arena: 0 }
     }
 
     fn name_of(&self, e: &OvEnt) -> &[u8] {
         &self.paths[e.name_off as usize..e.name_off as usize + e.name_len as usize]
+    }
+    /// Allocate `len` bytes in the data arena, reusing a freed range when one
+    /// fits (issue #16: unlink/overwrite must not leak arena space forever).
+    fn alloc_arena(&mut self, len: usize) -> Option<usize> {
+        for i in 0..self.nfree_arena {
+            if self.free_arena[i].len as usize >= len {
+                let off = self.free_arena[i].off as usize;
+                let old = self.free_arena[i].len as usize;
+                if old > len {
+                    self.free_arena[i] = FreeRange { off: (off + len) as u32, len: (old - len) as u32 };
+                } else {
+                    self.free_arena[i] = self.free_arena[self.nfree_arena - 1];
+                    self.nfree_arena -= 1;
+                }
+                return Some(off);
+            }
+        }
+        if self.arena_used + len > self.arena.len() { return None; }
+        let off = self.arena_used;
+        self.arena_used += len;
+        Some(off)
+    }
+    fn free_arena_range(&mut self, off: usize, len: usize) {
+        if len == 0 { return; }
+        let (o, l) = (off as u32, len as u32);
+        for i in 0..self.nfree_arena {
+            let r = self.free_arena[i];
+            if r.off + r.len == o { self.free_arena[i].len += l; return; }
+            if o + l == r.off { self.free_arena[i].off = o; self.free_arena[i].len += l; return; }
+        }
+        if self.nfree_arena < self.free_arena.len() {
+            self.free_arena[self.nfree_arena] = FreeRange { off: o, len: l };
+            self.nfree_arena += 1;
+        }
     }
     fn find_index(&self, path: &[u8]) -> Option<usize> {
         (0..MAX_ENTRIES).find(|&i| self.entries[i].used && self.name_of(&self.entries[i]) == path)
@@ -62,43 +108,95 @@ impl<L: Lower> Overlay<L> {
     fn is_whiteout(&self, path: &[u8]) -> bool {
         matches!(self.find_index(path), Some(i) if self.entries[i].kind == KIND_WHITEOUT)
     }
-    fn store_path(&mut self, path: &[u8]) -> Option<(u16, u16)> {
+    fn store_path(&mut self, path: &[u8]) -> Option<(u32, u32)> {
+        // Reuse a freed range when one is big enough (issue #16: paths are
+        // reclaimed on unlink/rename; without reuse the arena filled up).
+        for i in 0..self.nfree {
+            if self.free_paths[i].len as usize >= path.len() {
+                let off = self.free_paths[i].off;
+                let old_len = self.free_paths[i].len;
+                if old_len as usize > path.len() {
+                    self.free_paths[i] = FreeRange { off: off + path.len() as u32, len: old_len - path.len() as u32 };
+                } else {
+                    self.free_paths[i] = self.free_paths[self.nfree - 1];
+                    self.nfree -= 1;
+                }
+                let o = off as usize;
+                self.paths[o..o + path.len()].copy_from_slice(path);
+                return Some((off, path.len() as u32));
+            }
+        }
         if self.path_used + path.len() > self.paths.len() { return None; }
         let off = self.path_used;
         self.paths[off..off + path.len()].copy_from_slice(path);
         self.path_used += path.len();
-        Some((off as u16, path.len() as u16))
+        Some((off as u32, path.len() as u32))
+    }
+
+    fn free_path(&mut self, off: u32, len: u32) {
+        if len == 0 { return; }
+        // Coalesce with an adjacent existing range (before/after), else add.
+        for i in 0..self.nfree {
+            let r = self.free_paths[i];
+            if r.off + r.len == off {
+                self.free_paths[i].len += len;
+                return;
+            }
+            if off + len == r.off {
+                self.free_paths[i].off = off;
+                self.free_paths[i].len += len;
+                return;
+            }
+        }
+        if self.nfree < self.free_paths.len() {
+            self.free_paths[self.nfree] = FreeRange { off, len };
+            self.nfree += 1;
+        }
     }
     fn alloc_entry(&self) -> Option<usize> { (0..MAX_ENTRIES).find(|&i| !self.entries[i].used) }
     fn set_entry(&mut self, path: &[u8], kind: u8, data: &[u8]) -> Result<(), u32> {
-        let data_off = self.arena_used;
-        if data_off + data.len() > self.arena.len() { return Err(errno::ENOSPC); }
-        let idx = match self.find_index(path) { Some(i) => i, None => self.alloc_entry().ok_or(errno::ENOSPC)? };
-        if !self.entries[idx].used {
-            let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
-            self.entries[idx].name_off = o;
-            self.entries[idx].name_len = l;
+        let existing = self.find_index(path);
+        if let Some(i) = existing {
+            let old_off = self.entries[i].data_off;
+            let old_len = self.entries[i].data_len;
+            let data_off = self.alloc_arena(data.len()).ok_or(errno::ENOSPC)?;
+            self.arena[data_off..data_off + data.len()].copy_from_slice(data);
+            self.free_arena_range(old_off, old_len);
+            let e = &mut self.entries[i];
+            e.used = true; e.kind = kind; e.data_off = data_off; e.data_len = data.len();
+            return Ok(());
         }
+        let idx = self.alloc_entry().ok_or(errno::ENOSPC)?;
+        let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
+        let data_off = match self.alloc_arena(data.len()) {
+            Some(v) => v,
+            None => { self.free_path(o, l); return Err(errno::ENOSPC); }
+        };
         self.arena[data_off..data_off + data.len()].copy_from_slice(data);
-        self.arena_used = data_off + data.len();
-        let e = &mut self.entries[idx];
-        e.used = true; e.kind = kind; e.data_off = data_off; e.data_len = data.len();
+        self.entries[idx] = OvEnt { used: true, kind, name_off: o, name_len: l, data_off, data_len: data.len() };
         Ok(())
     }
     fn set_kind_only(&mut self, path: &[u8], kind: u8) -> Result<(), u32> {
-        let data_off = self.arena_used;
         let idx = match self.find_index(path) { Some(i) => i, None => self.alloc_entry().ok_or(errno::ENOSPC)? };
         if !self.entries[idx].used {
             let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
-            self.entries[idx].name_off = o;
-            self.entries[idx].name_len = l;
+            self.entries[idx] = OvEnt { used: true, kind, name_off: o, name_len: l, data_off: 0, data_len: 0 };
+        } else {
+            let e = &mut self.entries[idx];
+            e.used = true; e.kind = kind;
         }
-        let e = &mut self.entries[idx];
-        e.used = true; e.kind = kind; e.data_off = data_off; e.data_len = 0;
         Ok(())
     }
     fn remove_entry(&mut self, path: &[u8]) {
-        if let Some(i) = self.find_index(path) { self.entries[i].used = false; }
+        if let Some(i) = self.find_index(path) {
+            let off = self.entries[i].name_off;
+            let len = self.entries[i].name_len;
+            let doff = self.entries[i].data_off;
+            let dlen = self.entries[i].data_len;
+            self.entries[i].used = false;
+            self.free_path(off, len);
+            self.free_arena_range(doff, dlen);
+        }
     }
     fn hidden_by_ancestor(&self, canon: &[u8]) -> bool {
         (1..canon.len()).any(|i| canon[i] == b'/' && self.is_whiteout(&canon[..i]))
@@ -109,8 +207,7 @@ impl<L: Lower> Overlay<L> {
         let (kind, size) = self.lower.stat(path)?;
         if kind == KIND_DIR { return Err(errno::EISDIR); }
         let size = size as usize;
-        let start = self.arena_used;
-        if start + size > self.arena.len() { return Err(errno::ENOSPC); }
+        let start = self.alloc_arena(size).ok_or(errno::ENOSPC)?;
         let mut tmp = [0u8; 4096];
         let mut done = 0usize;
         while done < size {
@@ -121,18 +218,75 @@ impl<L: Lower> Overlay<L> {
                 Err(e) => return Err(e),
             }
         }
-        self.arena_used = start + done;
-        let idx = self.alloc_entry().ok_or(errno::ENOSPC)?;
-        let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
+        if done < size {
+            // The lower returned fewer bytes than stat reported: return the
+            // unused tail to the free list.
+            self.free_arena_range(start + done, size - done);
+        }
+        let idx = match self.alloc_entry() {
+            Some(v) => v,
+            None => { self.free_arena_range(start, done); return Err(errno::ENOSPC); }
+        };
+        let (o, l) = match self.store_path(path) {
+            Some(v) => v,
+            None => { self.free_arena_range(start, done); self.entries[idx].used = false; return Err(errno::ENOSPC); }
+        };
         self.entries[idx] = OvEnt { used: true, kind, name_off: o, name_len: l, data_off: start, data_len: done };
         Ok(idx)
     }
     fn lower_has_dir(&mut self, canon: &[u8]) -> bool {
         matches!(self.lower.stat(canon), Ok((KIND_DIR, _)))
     }
+
+    /// Serialize the overlay into `out` as `CUBELAYER1` (same record layout
+    /// as linuxserver's upper overlay dump, see easy-os-cube builder):
+    /// `[u8 magic[10]="CUBELAYER1"][u32 count]` then per entry
+    /// `[u16 path_len][path][u8 kind][u32 mode][u32 data_len][data]`.
+    /// Whiteouts are exported as `kind = KIND_WHITEOUT` with empty data so a
+    /// builder can remove the corresponding lower path. Returns bytes written
+    /// or 0 when `out` is too small (issue #16: OP_DUMP_OVERLAY).
+    pub fn dump_upper(&self, out: &mut [u8]) -> usize {
+        let mut n = 0usize;
+        for i in 0..MAX_ENTRIES { if self.entries[i].used { n += 1; } }
+        let mut need = 14usize;
+        for i in 0..MAX_ENTRIES {
+            let e = self.entries[i];
+            if !e.used { continue; }
+            let data_len = if e.kind == KIND_WHITEOUT { 0 } else { e.data_len };
+            need += 2 + e.name_len as usize + 1 + 4 + 4 + data_len;
+        }
+        if need > out.len() { return 0; }
+        out[0..10].copy_from_slice(b"CUBELAYER1");
+        out[10..14].copy_from_slice(&(n as u32).to_le_bytes());
+        let mut o = 14usize;
+        for i in 0..MAX_ENTRIES {
+            let e = self.entries[i];
+            if !e.used { continue; }
+            let name = self.name_of(&e);
+            let pl = name.len() as u16;
+            out[o..o + 2].copy_from_slice(&pl.to_le_bytes()); o += 2;
+            out[o..o + name.len()].copy_from_slice(name); o += name.len();
+            out[o] = e.kind; o += 1;
+            let mode: u32 = match e.kind {
+                KIND_DIR => 0o040755,
+                KIND_SYMLINK => 0o120777,
+                _ => 0o100644,
+            };
+            out[o..o + 4].copy_from_slice(&mode.to_le_bytes()); o += 4;
+            let data_len = if e.kind == KIND_WHITEOUT { 0 } else { e.data_len };
+            out[o..o + 4].copy_from_slice(&(data_len as u32).to_le_bytes()); o += 4;
+            if data_len > 0 {
+                out[o..o + data_len].copy_from_slice(&self.arena[e.data_off..e.data_off + data_len]);
+                o += data_len;
+            }
+        }
+        o
+    }
 }
 
 impl<L: Lower> Lower for Overlay<L> {
+    fn dump_overlay(&mut self, out: &mut [u8]) -> Option<usize> { Some(self.dump_upper(out)) }
+
     fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
         let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
         let canon = &p[..n];
@@ -256,10 +410,9 @@ impl<L: Lower> Lower for Overlay<L> {
             new_off = e.data_off;
             self.arena_used = e.data_off + need;
         } else {
-            let s = self.arena_used;
-            if s + need > self.arena.len() { return Err(errno::ENOSPC); }
+            let s = match self.alloc_arena(need) { Some(v) => v, None => return Err(errno::ENOSPC) };
             for k in 0..e.data_len { self.arena[s + k] = self.arena[e.data_off + k]; }
-            self.arena_used = s + need;
+            self.free_arena_range(e.data_off, e.data_len);
             new_off = s;
         }
         for k in e.data_len..need { self.arena[new_off + k] = 0; }
@@ -277,11 +430,10 @@ impl<L: Lower> Lower for Overlay<L> {
         if len <= e.data_len {
             self.entries[idx].data_len = len;
         } else {
-            let s = self.arena_used;
-            if s + len > self.arena.len() { return Err(errno::ENOSPC); }
+            let s = match self.alloc_arena(len) { Some(v) => v, None => return Err(errno::ENOSPC) };
             for k in 0..e.data_len { self.arena[s + k] = self.arena[e.data_off + k]; }
             for k in e.data_len..len { self.arena[s + k] = 0; }
-            self.arena_used = s + len;
+            self.free_arena_range(e.data_off, e.data_len);
             self.entries[idx].data_off = s;
             self.entries[idx].data_len = len;
         }

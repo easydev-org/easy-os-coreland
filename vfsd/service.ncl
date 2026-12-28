@@ -10,8 +10,8 @@ lib.mkService {
   options = {
     shm_bits | default = 12,     # 4 KiB shared session frame
     arena_bits | default = 21,   # 2 MiB per overlay arena Frame
-    arena_frames | default = 2,  # 2 x 2 MiB = 4 MiB overlay arena
-    paths_bits | default = 12,   # 4 KiB path storage
+    arena_frames | default = 4,  # 4 x 2 MiB = 8 MiB overlay arena (issue #16)
+    paths_bits | default = 21,   # 2 MiB path storage (issue #16)
     lower_fs | default = 2,      # interface kind of the lower fs server
   },
   requires_of = fun opts => [
