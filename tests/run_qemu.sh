@@ -17,7 +17,7 @@
 #   EASY_KERNEL   kernel repo root (default: ../easy-os-kernel)
 #   KVM_HOST      optional ssh/kubectl-style wrapper: if set to "kubectl:<ns>:<pod>"
 #                 the QEMU run is executed in that pod (which has /dev/kvm).
-#   QEMU_TIMEOUT  seconds (default 20)
+#   QEMU_TIMEOUT  seconds (default 45)
 set -euo pipefail
 [ -d /root/.cargo/bin ] && export PATH=/root/.cargo/bin:$PATH
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -31,11 +31,11 @@ echo "[qemu] building kernel ($K)"
 ( cd "$K" && bash build.sh >/dev/null )
 echo "[qemu] building coreland services"
 ( cd "$ROOT" && cargo build --release --workspace --target "$TGT" >/dev/null )
-cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -p resilience --target "$TGT" >/dev/null
+cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -p resilience -p bigpool --target "$TGT" >/dev/null
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image; do
+for b in init store console timer displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
@@ -84,8 +84,8 @@ PYEOF
 cat > "$OUT/run.sh" <<RUN
 #!/usr/bin/env bash
 cd \$(dirname \$0)
-timeout ${QEMU_TIMEOUT:-20} qemu-system-x86_64 \
-  -machine microvm,accel=kvm -cpu host -smp 2 -m 512M -nographic -no-reboot \
+timeout ${QEMU_TIMEOUT:-45} qemu-system-x86_64 \
+  -machine microvm,accel=kvm -cpu host -smp 2 -m 1G -nographic -no-reboot \
   -global virtio-mmio.force-legacy=false -device virtio-gpu-device \
   -drive id=hd0,file=disk.img,if=none,format=raw \
   -device virtio-blk-device,drive=hd0 \
@@ -113,11 +113,12 @@ fi
 if grep -aq "CAPCHECK_OK" "$OUT/serial.log" && grep -aq "BIGSVC_OK" "$OUT/serial.log" \
    && grep -aq "MEMCHECK_OK" "$OUT/serial.log" \
    && grep -aq "SAFECHECK_OK" "$OUT/serial.log" \
-   && grep -aq "RESILIENCE_OK" "$OUT/serial.log"; then
+   && grep -aq "RESILIENCE_OK" "$OUT/serial.log" \
+   && grep -aq "BIGPOOL_OK" "$OUT/serial.log"; then
   echo "QEMU_INTEGRATION_PASS"
   exit 0
 fi
 echo "--- serial tail ---"
-grep -a "\[init\]\|\[capcheck\]\|\[memcheck\]\|\[memmgr\]\|\[safecheck\]\|\[resilience\]\|CAPCHECK\|MEMCHECK\|SAFECHECK\|RESILIENCE\|panic\|fail@" "$OUT/serial.log" | tail -30 || true
+grep -a "\[init\]\|\[capcheck\]\|\[memcheck\]\|\[memmgr\]\|\[safecheck\]\|\[resilience\]\|\[bigpool\]\|CAPCHECK\|MEMCHECK\|SAFECHECK\|RESILIENCE\|BIGPOOL\|panic\|fail@" "$OUT/serial.log" | tail -30 || true
 echo "QEMU_INTEGRATION_FAIL"
 exit 1

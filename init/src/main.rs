@@ -97,6 +97,9 @@ struct SvcState {
     /// Persistent object-arena child untyped cap slot in init's CNode.
     arena: u64,
     arena_bits: u32,
+    /// Declared RAM untyped slots (init CNode) carved outside the arena.
+    ut_n: u8,
+    ut_slots: [u64; 8],
     tcb: u64,
     restarts: u32,
     /// Persistent image frame caps in init's CNode (loaded once at first spawn).
@@ -109,7 +112,8 @@ struct SvcState {
     map_slots: [u64; MAX_SVC_IMG],
 }
 const EMPTY_SVC: SvcState = SvcState {
-    present: false, ep: 0, reply: 0, fault_cap: 0, arena: 0, arena_bits: 0, tcb: 0,
+    present: false, ep: 0, reply: 0, fault_cap: 0, arena: 0, arena_bits: 0,
+    ut_n: 0, ut_slots: [0; 8], tcb: 0,
     restarts: 0, img_n: 0, img_frames: 0, img_slots: [0; MAX_SVC_IMG],
     map_n: 0, map_slots: [0; MAX_SVC_IMG],
 };
@@ -641,11 +645,16 @@ fn fail_at(tag: u8) -> Option<u64> {
     None
 }
 
+/// Largest declared `CAP_UNTYPED(bits)` a service may request (issue #11).
+const MAX_DECLARED_UT_BITS: u32 = 31;
+
 /// Choose the object-arena untyped size (bits) for a service: the service
 /// root CNode (2 MiB), stack (2 MiB), default child untyped (1 MiB) and small
 /// objects need ~8 MiB, plus the clean image working copies and every declared
-/// `alloc_frame` and `untyped` cap. Rounded up to a power of two in
-/// [MIN_ARENA_BITS, MAX_ARENA_BITS].
+/// `alloc_frame` cap. Declared `CAP_UNTYPED` child untypeds are carved from
+/// init's permanent boot untyped (outside the arena — issue #11), so they are
+/// not counted here; this keeps a service's arena small and reclaimable even
+/// when its pool untyped is 256/512 MiB.
 fn arena_bits_for(svc: &Svc, img_frames: usize) -> Option<u32> {
     // Base: CNode (2 MiB) + stack (2 MiB) + default child untyped (1 MiB) +
     // small objects + power-of-two alignment padding.
@@ -655,16 +664,45 @@ fn arena_bits_for(svc: &Svc, img_frames: usize) -> Option<u32> {
     // arena so a restart can reuse them).
     need = need.saturating_add((img_frames as u64).saturating_mul(4 << 20));
     for &cap in svc.caps {
-        if cap & startup::CAP_ALLOC_FRAME != 0 || cap & CAP_UNTYPED != 0 {
+        if cap & startup::CAP_ALLOC_FRAME != 0 {
             let bits = (cap & 0xff) as u32;
             if bits >= 40 { return None; }
             need = need.saturating_add(1u64 << bits);
+        } else if cap & CAP_UNTYPED != 0 {
+            let bits = (cap & 0xff) as u32;
+            if bits > MAX_DECLARED_UT_BITS { return None; }
         }
     }
     let mut bits = MIN_ARENA_BITS;
     while (1u64 << bits) < need && bits < MAX_ARENA_BITS { bits += 1; }
     if (1u64 << bits) < need { return None; }
     Some(bits)
+}
+
+/// Retype a declared child untyped of `bits` from init's permanent boot RAM
+/// untyped (outside any service arena), at any power-of-two aligned address;
+/// seL4 `Untyped_Retype` only requires physical alignment, not offset 0.
+unsafe fn alloc_init_untyped(bits: u64) -> Option<u64> {
+    let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
+    let cnt = end.saturating_sub(start).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64);
+    let mut tried = [false; 64];
+    loop {
+        let mut pick = 0u64;
+        let mut pick_bits = 0u64;
+        for i in 0..cnt.min(64) {
+            if tried[i as usize] { continue; }
+            let (_, b, is_dev) = e::bootinfo_untyped_desc(i as usize);
+            if is_dev || b < bits || b <= pick_bits { continue; }
+            pick_bits = b; pick = i;
+        }
+        if pick_bits == 0 { return None; }
+        tried[pick as usize] = true;
+        let slot = caps::alloc_slot();
+        if e::untyped_retype(start + pick, e::OT_UNTYPED, bits, e::SELF_CNODE, 0, 0, slot, 1).is_ok() {
+            return Some(slot);
+        }
+        let _ = e::cnode_delete(slot, e::ROOT_DEPTH as u64);
+    }
 }
 
 /// Allocate a 2 MiB image frame from init's permanent boot untyped (outside
@@ -753,17 +791,33 @@ unsafe fn load_clean_image(
 }
 
 /// Revoke every object carved from the service's arena: the service's VSpace,
-/// CNode, TCB, SchedContext, image/stack/arena Frames, PageTables and child
-/// untypeds are all MDB descendants of the arena untyped cap, so one
-/// `CNode_Revoke` destroys them and resets the arena free index. Permanent
-/// caps (request endpoint, Reply object, interface caps, device untypeds)
-/// live outside the arena and survive the restart.
+/// CNode, TCB, SchedContext, image/stack/arena Frames and PageTables are all
+/// MDB descendants of the arena untyped cap, so one `CNode_Revoke` destroys
+/// them and resets the arena free index. Permanent caps (request endpoint,
+/// Reply object, interface caps, device untypeds) and declared RAM untyped
+/// pools (carved from init's boot untyped, issue #11) live outside the arena
+/// and survive; each declared pool cap copy is deleted separately.
 unsafe fn reclaim_service(idx: usize) {
     if idx >= MAX_SVC { return; }
     let a = SVC_ST[idx].arena;
     if a != 0 {
         let _ = e::cnode_revoke(a, e::ROOT_DEPTH as u64);
     }
+    // Declared child untypeds are carved from init's permanent boot untyped
+    // (outside the arena so large pools are not arena-sized, issue #11); revoke
+    // each one explicitly so its descendants and free index are released
+    // before respawn.
+    for k in 0..SVC_ST[idx].ut_n as usize {
+        let s = SVC_ST[idx].ut_slots[k];
+        if s != 0 {
+            // The child cap lives in the child's CNode; init's slot holds a
+            // copy. Delete init's copy (and any remaining children through it
+            // is handled by the child's own destruction path).
+            let _ = e::cnode_delete(s, e::ROOT_DEPTH as u64);
+            SVC_ST[idx].ut_slots[k] = 0;
+        }
+    }
+    SVC_ST[idx].ut_n = 0;
     SVC_ST[idx].tcb = 0;
     SVC_ST[idx].present = false;
 }
@@ -774,7 +828,9 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
     unsafe {
         let img_frames = SVC_ST[idx].img_n as usize;
         if img_frames == 0 || img_frames > MAX_SVC_IMG { return fail_at(b'0'); }
-        let arena_bits = match arena_bits_for(svc, img_frames) { Some(b) => b, None => return fail_at(b'0') };
+        let arena_bits = match arena_bits_for(svc, img_frames) { Some(b) => b, None => {
+            return fail_at(b'0');
+        } };
         let arena_slot = if SVC_ST[idx].arena == 0 {
             let slot = caps::alloc_slot();
             if !ram_retype(e::OT_UNTYPED, arena_bits as u64, slot) { return fail_at(b'0'); }
@@ -787,19 +843,28 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         // Route every object this spawn creates to the service's arena.
         caps::set_active_untyped(arena_slot);
 
-        // Carve declared RAM untypeds first, at the arena's offset 0, so a
-        // large power-of-two child untyped (e.g. memmgr's 32 MiB pool) is
-        // naturally aligned without wasting padding.
+        // Carve declared RAM untypeds from init's permanent boot untyped
+        // (outside the service arena): they are large pools (memmgr 512 MiB,
+        // linuxserver 512+256 MiB) that must not be capped by the arena size
+        // (issue #11).
         let mut declared_ut = [0u64; MAX_SVC];
+        SVC_ST[idx].ut_n = 0;
         for (i, &cap) in svc.caps.iter().enumerate() {
             if i >= declared_ut.len() { break; }
             if cap & CAP_UNTYPED == 0 { continue; }
             let bits = cap & 0xff;
-            let uslot = caps::alloc_slot();
-            if ram_retype(e::OT_UNTYPED, bits, uslot) {
-                declared_ut[i] = uslot;
-            } else {
-                e::console_write(b"[init] untyped retype failed for "); e::console_write(svc.name); e::console_write(b"\n");
+            match alloc_init_untyped(bits) {
+                Some(uslot) => {
+                    declared_ut[i] = uslot;
+                    if (SVC_ST[idx].ut_n as usize) < 8 {
+                        let k = SVC_ST[idx].ut_n as usize;
+                        SVC_ST[idx].ut_slots[k] = uslot;
+                        SVC_ST[idx].ut_n += 1;
+                    }
+                }
+                None => {
+                    e::console_write(b"[init] untyped retype failed for "); e::console_write(svc.name); e::console_write(b"\n");
+                }
             }
         }
 

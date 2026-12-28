@@ -1,0 +1,8 @@
+[package]
+name = "bigpool"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+easyrt = { workspace = true }
+easy-svc = { path = "../../easy-svc" }

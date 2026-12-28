@@ -11,11 +11,15 @@ let memmgr = import "../memmgr/service.ncl" in
 let memcheck = import "../tests/memcheck/service.ncl" in
 let safecheck = import "../tests/safecheck/service.ncl" in
 let resilience = import "../tests/resilience/service.ncl" in
+let bigpool = import "../tests/bigpool/service.ncl" in
 {
   generation = 1,
   services = [
     store.apply {},
     console.apply {},
+    # issue #11 probe: a declared 128 MiB untyped (== the old arena cap) must
+    # be carved from init's boot untyped, not sized into the service arena.
+    bigpool.apply {},
     timer.apply {},
     virtio-gpu.apply {},
     # 1024x768x32 x3 buffers = 9 MiB -> 5 x 2 MiB arena Frames (issue #2 item 4).
