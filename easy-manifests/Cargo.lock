@@ -163,7 +163,7 @@ dependencies = [
 [[package]]
 name = "easy-abi"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#e06d13282d61e3c95cb3db9709b68654b829b7ed"
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#e30f10101624621ea8a39cf12f86f812e194b86c"
 
 [[package]]
 name = "easy-manifests"
@@ -185,7 +185,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#e06d13282d61e3c95cb3db9709b68654b829b7ed"
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#e30f10101624621ea8a39cf12f86f812e194b86c"
 dependencies = [
  "easy-abi",
 ]
