@@ -21,11 +21,20 @@ const OP_INFO: u32 = 0x10;
 const OP_TX: u32 = 0x11;
 const OP_RX: u32 = 0x12;
 
+static mut HAVE_DEV: bool = false;
 struct NetSrv;
 
 impl Server for NetSrv {
     fn handle(&mut self, req: Request) -> session::Action {
         let r: Result<u64, u32> = unsafe {
+            if !HAVE_DEV {
+                return session::Action::Reply(session::reply_result(match req.op {
+                    OP_INFO => Ok(0),
+                    OP_TX => Err(easy_svc::errno::EIO),
+                    OP_RX => Ok(0),
+                    _ => Err(easy_svc::errno::ENOSYS),
+                }));
+            }
             match req.op {
                 OP_INFO => {
                     let mut mac = [0u8; 6];
@@ -64,13 +73,19 @@ impl Server for NetSrv {
 }
 
 fn main() -> ! {
+    // The raw-frame device is optional: a host/regression instance without a
+    // NIC still serves the endpoint (MAC 0, TX/RX return EIO), so services
+    // that only need netstack policy can run in the same manifest.
+    let mut have_dev = false;
     unsafe {
         let base = easy_virtio::init(1);
-        if base == 0 { e::console_write(b"[virtio-net] no mmio window\n"); e::exit(1); }
-        if virtio_core::net_dev::virtio_net_init(easy_virtio::hal(), base as usize) != 0 {
-            e::console_write(b"[virtio-net] init failed\n"); e::exit(1);
+        if base != 0 && virtio_core::net_dev::virtio_net_init(easy_virtio::hal(), base as usize) == 0 {
+            have_dev = true;
+        } else {
+            e::console_write(b"[virtio-net] no device (policy-only mode)\n");
         }
     }
+    unsafe { HAVE_DEV = have_dev; }
     let (ep, rep) = match easy_virtio::server_caps() {
         Some(v) => v,
         None => { e::console_write(b"[virtio-net] missing server caps\n"); e::exit(1); }

@@ -79,7 +79,7 @@ fn frame_for(path: &str, data_len: usize) -> Vec<u8> {
 fn req(op: u32, arg: u32, word0: u64) -> Request {
     let mut w = [0u64; ipc::MSG_WORDS];
     w[0] = word0;
-    Request { op, arg, words: w, nwords: 1, caps: [0; 3], ncaps: 0, badge: 1 }
+    Request { op, arg, words: w, nwords: 1, caps: [0; 3], ncaps: 0, badge: 1, info: 0 }
 }
 
 #[test]

@@ -44,10 +44,24 @@ pub struct Request {
     pub ncaps: usize,
     /// Badge of the sending capability (for per-client demux).
     pub badge: u64,
+    /// Raw seL4 MessageInfo of the request (carries capsUnwrapped + extraCaps
+    /// bits; used by servers that authenticate an unwrapped badged admin cap).
+    pub info: u64,
 }
 impl Request {
     pub fn word(&self, i: usize) -> u64 { if i < self.nwords { self.words[i] } else { 0 } }
     pub fn cap(&self, i: usize) -> u64 { if i < self.ncaps { self.caps[i] } else { 0 } }
+    /// Badge of extra cap `i` when the sender passed a *badged* copy of the
+    /// invoked endpoint itself (seL4 capsUnwrapped bit i). The kernel writes
+    /// the badge into the receiver's `caps_or_badges[i]` and does not install
+    /// a capability; a non-zero return means the caller holds a badged cap
+    /// minted with `Grant` on this endpoint.
+    pub fn unwrapped_badge(&self, i: usize) -> u64 {
+        let unwrapped = e::mi_caps_unwrapped(self.info);
+        if i < e::MSG_MAX_EXTRA_CAPS && (unwrapped >> i) & 1 != 0 {
+            unsafe { e::ipc_buf_get(e::IPC_W_CAPS + i) }
+        } else { 0 }
+    }
 }
 
 /// What the server wants after handling a request.
@@ -122,7 +136,7 @@ pub fn decode(m: &Msg) -> Request {
     let mut caps = [0u64; e::MSG_MAX_EXTRA_CAPS];
     for i in 0..m.ncaps.min(e::MSG_MAX_EXTRA_CAPS) { caps[i] = m.caps[i]; }
     let arg = if n > 0 { words[0] as u32 } else { 0 };
-    Request { op, arg, words, nwords: n, caps, ncaps: m.ncaps, badge: m.badge }
+    Request { op, arg, words, nwords: n, caps, ncaps: m.ncaps, badge: m.badge, info }
 }
 
 /// Convenience: build a reply from a `Result<u64, u32>`.

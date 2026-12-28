@@ -3,6 +3,8 @@ let store = import "../store/service.ncl" in
 let console = import "../console/service.ncl" in
 let timer = import "../timer/service.ncl" in
 let nameserver = import "../nameserver/service.ncl" in
+let netstack = import "../netstack/service.ncl" in
+let virtio-net = import "../virtio-net/service.ncl" in
 let virtio-gpu = import "../virtio-gpu/service.ncl" in
 let displayd = import "../displayd/service.ncl" in
 let capcheck = import "../tests/capcheck/service.ncl" in
@@ -26,6 +28,8 @@ let vfsprobe = import "../tests/vfsprobe/service.ncl" in
     bigpool.apply {},
     timer.apply {},
     nameserver.apply {},
+    virtio-net.apply {},
+    netstack.apply { deps = ["virtio-net"] },
     virtio-gpu.apply {},
     # 1024x768x32 x3 buffers = 9 MiB -> 5 x 2 MiB arena Frames (issue #2 item 4).
     displayd.apply {
@@ -44,7 +48,7 @@ let vfsprobe = import "../tests/vfsprobe/service.ncl" in
     memmgr.apply { options = { pool_bits = 25 } },
     capcheck.apply { deps = ["displayd", "timer", "fs-image"] },
     # issue #10 probe: IF_INIT_CTL dynamic OP_SPAWN / OP_WAIT / OP_KILL.
-    dynprobe.apply { deps = ["timer", "displayd", "nameserver"] },
+    dynprobe.apply { deps = ["timer", "displayd", "nameserver", "netstack"] },
     bigsvc.apply {},
     # issue #4 probe: >8 startup caps + dynamic RAM via IF_MEMMGR.
     memcheck.apply { deps = ["memmgr", "timer"] },

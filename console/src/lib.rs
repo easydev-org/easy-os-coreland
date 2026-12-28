@@ -67,7 +67,7 @@ mod tests {
     fn req(op: u32, words: &[u64]) -> Request {
         let mut w = [0u64; easy_svc::ipc::MSG_WORDS];
         for (i, &v) in words.iter().enumerate() { w[i] = v; }
-        Request { op, arg: w[0] as u32, words: w, nwords: words.len(), caps: [0; 3], ncaps: 0, badge: 0 }
+        Request { op, arg: w[0] as u32, words: w, nwords: words.len(), caps: [0; 3], ncaps: 0, badge: 0, info: 0 }
     }
     fn word(a: session::Action) -> u64 {
         match a { session::Action::Reply(r) => r.word(), _ => panic!("expected reply") }

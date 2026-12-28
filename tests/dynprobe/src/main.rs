@@ -137,6 +137,69 @@ fn main() -> ! {
             if names.resolve(b"dynprobe") != Err(easy_svc::errno::ENOENT) { fail(b"NameClient::resolve after unregister"); }
             e::console_write(b"[dynprobe] NameClient ok\n");
         }
+        // Issue #1: netstack policy boundary — ACL + quota enforced by
+        // netstack over the badge-scoped policy table, configured through a
+        // badged admin cap (unwrapped extra cap = kernel-verified Grant).
+        {
+            let net_slot = startup::cap_slot(7).unwrap_or(0);
+            if net_slot == 0 { fail(b"netstack cap missing"); }
+            // Mint a badged admin cap (badge 0x77) in our own CSpace.
+            let admin_slot = easy_svc::caps::alloc_slot();
+            if easy_svc::caps::mint(net_slot, admin_slot, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, 0x77).is_err() {
+                fail(b"mint net admin cap");
+            }
+            let net = match easy_svc::net::NetClient::from_slot(net_slot) {
+                Ok(n) => n,
+                Err(_) => fail(b"NetClient::from_slot"),
+            };
+            let admin = match easy_svc::net::NetPolicyClient::from_slot(admin_slot, 0x77) {
+                Ok(a) => a,
+                Err(_) => fail(b"NetPolicyClient::from_slot"),
+            };
+            // ACL for badge 0 (the unbadged netstack endpoint cap): allow
+            // connect to port 80 only, no listen; quota 1 concurrent socket.
+            let rules = [easy_svc::net::pack_rule(80, 0, false)];
+            if admin.set(0, true, 1, &rules).is_err() { fail(b"p1"); }
+            let denied = net.connect(99, [10, 0, 2, 2]);
+            if denied != Err(easy_svc::errno::EACCES) { fail(b"p2"); }
+            if net.listen(8080) != Err(easy_svc::errno::EACCES) { fail(b"p3"); }
+            // NB: the policy table is keyed by the request's **badge** (the
+            // endpoint cap's badge). dynprobe holds an unbadged cap, so
+            // badge == 0. Check the ACL path with badge 0 and the quota on
+            // a badged client cap (badge 0x55).
+            let rules2 = [easy_svc::net::pack_rule(80, 0, false)];
+            if admin.set(0x55, true, 1, &rules2).is_err() { fail(b"p4"); }
+            let client_slot = easy_svc::caps::alloc_slot();
+            if easy_svc::caps::mint(net_slot, client_slot, e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_GRANT_REPLY, 0x55).is_err() {
+                fail(b"p5");
+            }
+            let c2 = match easy_svc::net::NetClient::from_slot(client_slot) {
+                Ok(c) => c,
+                Err(_) => fail(b"p6"),
+            };
+            let h1 = match c2.connect(80, [10, 0, 2, 2]) {
+                Ok(h) if h != 0 => h,
+                _ => fail(b"p7"),
+            };
+            // Concurrent quota = 1: a second connect is refused with ENOSPC.
+            let h2 = c2.connect(80, [10, 0, 2, 2]);
+            if h2 != Err(easy_svc::errno::ENOSPC) { fail(b"p8"); }
+            let (active, quota, denied_n) = match admin.stats(0x55) {
+                Ok(s) => s,
+                Err(_) => fail(b"p9"),
+            };
+            if active != 1 || quota != 1 || denied_n < 1 { fail(b"p10"); }
+            if c2.close(h1).is_err() { fail(b"p11"); }
+            if admin.clear(0x55).is_err() { fail(b"p12"); }
+            // default allow-all restored for badge 0x55
+            let lh = match c2.listen(18080) {
+                Ok(h) if h != 0 => h,
+                _ => fail(b"p13"),
+            };
+            let _ = c2.close(lh);
+            let _ = admin.clear(0);
+            e::console_write(b"[dynprobe] netstack policy ok\n");
+        }
         e::console_write(b"[dynprobe] spawn/wait/kill + typed clients ok\n");
         e::console_write(b"DYNPROBE_OK\n");
     }

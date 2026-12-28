@@ -35,7 +35,7 @@ cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool dynprobe vfsd vfsprobe; do
+for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool dynprobe vfsd vfsprobe virtio-net netstack; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
@@ -90,6 +90,7 @@ rm -f qmp.sock shot.ppm serial.log
 qemu-system-x86_64 \
   -machine microvm,accel=kvm -cpu host -smp 2 -m 1G -nographic -no-reboot \
   -global virtio-mmio.force-legacy=false -device virtio-gpu-device,xres=1024,yres=768 \
+  -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -drive id=hd0,file=disk.img,if=none,format=raw \
   -device virtio-blk-device,drive=hd0 \
   -qmp unix:qmp.sock,server=on,wait=off \

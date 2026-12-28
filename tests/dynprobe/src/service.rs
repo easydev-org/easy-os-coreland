@@ -1,5 +1,5 @@
 // Declarative manifest for the dynamic spawn / wait / kill probe (issue #10).
-use easy_svc::proto::{IF_DISPLAY_MGR, IF_INIT_CTL, IF_NAME, IF_TIMER};
+use easy_svc::proto::{IF_DISPLAY_MGR, IF_INIT_CTL, IF_NAME, IF_NET_REQ, IF_TIMER};
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
 pub const PROVIDES: &[InterfaceDecl] = &[];
 pub const REQUIRES: &[CapDecl] = &[
@@ -10,6 +10,7 @@ pub const REQUIRES: &[CapDecl] = &[
     CapDecl::Interface(IF_DISPLAY_MGR),
     CapDecl::Interface(IF_NAME),
     CapDecl::Untyped(20),
+    CapDecl::Interface(IF_NET_REQ),
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"dynprobe", PROVIDES, REQUIRES);
 easy_svc::embed_service!(SERVICE);

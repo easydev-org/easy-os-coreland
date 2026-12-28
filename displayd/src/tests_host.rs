@@ -160,4 +160,34 @@ fn dispatch_protocol() {
     dispatch(&mut d, OP_RELEASE, 0, 0, 1, core::ptr::null_mut(), 0).unwrap();
     assert_eq!(dispatch(&mut d, OP_PRESENTED, 0, 0, 1, core::ptr::null_mut(), 0).unwrap_err(), easy_svc::errno::ENOENT);
     assert_eq!(dispatch(&mut d, 999, 0, 0, 1, core::ptr::null_mut(), 0).unwrap_err(), easy_svc::errno::ENOSYS);
+
+    #[test]
+    fn multi_head_buffers_and_present() {
+        let mut d = Display::with_heads(64, 48, 32, 2);
+        assert_eq!(d.heads(), 2);
+        assert_eq!(d.buffer_count(), 6);
+        assert_eq!(d.arena_bytes(), d.buffer_bytes() * 6);
+        assert_eq!(d.buffer_offset(5), Some(5 * d.buffer_bytes()));
+        // each head has its own 3-buffer pool
+        let a0 = d.acquire_head(0, 1).unwrap();
+        let a1 = d.acquire_head(0, 2).unwrap();
+        let a2 = d.acquire_head(0, 3).unwrap();
+        assert_eq!((a0, a1, a2), (0, 1, 2));
+        assert_eq!(d.acquire_head(0, 4).unwrap_err(), easy_svc::errno::ENOSPC);
+        let b0 = d.acquire_head(1, 2).unwrap();
+        assert_eq!(b0, 3);
+        assert!(d.acquire_head(2, 1).is_err());
+        // independent presented buffer per head
+        d.present(a0, 1).unwrap();
+        d.present(b0, 2).unwrap();
+        assert_eq!(d.presented(), Some(0));
+        assert_eq!(d.presented_head(1), Some(3));
+        assert_eq!(dispatch(&mut d, OP_HEAD_COUNT, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 2);
+        assert_eq!(dispatch(&mut d, OP_PRESENTED_HEAD, 0, 1, 1, core::ptr::null_mut(), 0).unwrap(), 3);
+        // damage on head-1 buffer isolated from head-0 buffer
+        d.damage(b0, 2, Rect { x: 0, y: 0, w: 2, h: 2 }).unwrap();
+        let mut out = [0u8; 16];
+        assert_eq!(d.take_damage(a0, 1, &mut out).unwrap(), 0);
+        assert_eq!(d.take_damage(b0, 2, &mut out).unwrap(), 1);
+    }
 }

@@ -27,6 +27,13 @@ pub const OP_WRITE: u32 = 5;
 pub const OP_CLOSE: u32 = 6;
 pub const OP_SHUTDOWN: u32 = 7;
 pub const OP_IDLE: u32 = 8;
+/// Configure a client's policy: word0 = client badge, word1 = flags (bit0 =
+/// ACL enabled), word2 = concurrent-connect quota (0 = unlimited), word3.. =
+/// packed rules (`pack_rule(port, remote_octet, is_listen)`). Only reachable
+/// through a badged admin cap (`Grant` required); default policy allows all.
+pub const OP_POLICY_SET: u32 = 9;
+/// Query policy stats: word0 = badge -> active | quota<<32 | denied<<48.
+pub const OP_POLICY_GET: u32 = 10;
 
 /// Maximum number of concurrent TCP terminal sockets in one netstack server.
 pub const MAX_SOCKETS: usize = 16;
@@ -163,6 +170,64 @@ impl<'a> TcpSession<'a> {
     pub fn close(self) -> Result<(), u32> { self.client.close(self.handle) }
 }
 
+/// Policy management client over a badged admin cap on the netstack endpoint.
+/// The cap must be minted with `Grant` so the request carries the badge that
+/// identifies the policy manager (netstack treats unwrapped badged caps as
+/// policy authority; plain clients never see this control plane).
+pub struct NetPolicyClient {
+    ep: Endpoint,
+    badge: u64,
+}
+
+impl NetPolicyClient {
+    /// Wrap a badged admin endpoint capability with its expected badge.
+    pub fn new(ep: Endpoint, badge: u64) -> NetPolicyClient { NetPolicyClient { ep, badge } }
+
+    /// Borrow a policy endpoint cap at `slot` (not deleted on drop).
+    pub fn from_slot(slot: u64, badge: u64) -> Result<NetPolicyClient, u32> {
+        Endpoint::borrow_slot(slot).map(|e| NetPolicyClient::new(e, badge)).map_err(|_| errno::EINVAL)
+    }
+
+    fn call(&self, op: u32, words: &[u64]) -> Result<u64, u32> {
+        let m = if self.badge != 0 {
+            self.ep.call_with_caps(op as u64, words, &[self.ep.slot()])
+        } else {
+            self.ep.call(op as u64, words)
+        };
+        decode(m)
+    }
+
+    /// Install a client policy for `badge`: `acl_enabled`, concurrent quota
+    /// (0 = unlimited), and up to 8 packed rules.
+    pub fn set(&self, badge: u64, acl_enabled: bool, quota: u32, rules: &[u64]) -> Result<(), u32> {
+        let mut w = [0u64; 11];
+        w[0] = badge;
+        w[1] = if acl_enabled { 1 } else { 0 };
+        w[2] = quota as u64;
+        let n = rules.len().min(8);
+        for i in 0..n { w[3 + i] = rules[i]; }
+        self.call(OP_POLICY_SET, &w[..3 + n]).map(|_| ())
+    }
+
+    /// Clear a client's policy (back to default allow-all).
+    pub fn clear(&self, badge: u64) -> Result<(), u32> {
+        self.call(OP_POLICY_SET, &[badge, 0, 0]).map(|_| ())
+    }
+
+    /// Query `(active, quota, denied)` stats for `badge`.
+    pub fn stats(&self, badge: u64) -> Result<(u32, u32, u64), u32> {
+        self.call(OP_POLICY_GET, &[badge]).map(|v| {
+            ((v & 0xffff) as u32, ((v >> 16) & 0xffff) as u32, v >> 32)
+        })
+    }
+}
+
+/// Pack one ACL rule for [`NetPolicyClient::set`]:
+/// `port` (0 = any), `remote_octet` (0 = any), `is_listen`.
+pub const fn pack_rule(port: u16, remote_octet: u8, is_listen: bool) -> u64 {
+    (port as u64) | ((remote_octet as u64) << 16) | ((is_listen as u64) << 24)
+}
+
 fn decode(m: easyrt::safe::Message) -> Result<u64, u32> {
     let r = Reply(m.word(0));
     if r.is_err() { Err(r.errno()) } else { Ok(r.value()) }
@@ -182,9 +247,21 @@ mod keystest {
         assert_eq!(OP_CLOSE, 6);
         assert_eq!(OP_SHUTDOWN, 7);
         assert_eq!(OP_IDLE, 8);
+        assert_eq!(OP_POLICY_SET, 9);
+        assert_eq!(OP_POLICY_GET, 10);
         assert_eq!(state_word(true, false), 1);
         assert_eq!(state_word(false, true), 2);
         assert_eq!(state_word(false, false), 0);
+    }
+
+    #[test]
+    fn policy_rule_pack() {
+        let w = pack_rule(8080, 10, true);
+        assert_eq!(w & 0xffff, 8080);
+        assert_eq!((w >> 16) & 0xff, 10);
+        assert_eq!((w >> 24) & 1, 1);
+        let w2 = pack_rule(443, 0, false);
+        assert_eq!((w2 >> 24) & 1, 0);
     }
 
     #[test]

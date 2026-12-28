@@ -179,10 +179,49 @@ impl DisplayClient {
             _ => Err(errno::EINVAL),
         }
     }
+
+    // ---- multi-head desktops (issue #1) --------------------------------
+
+    /// Number of scanout heads advertised by the server (`OP_HEAD_COUNT`).
+    pub fn head_count(&self) -> Result<u64, u32> {
+        self.call(OP_HEAD_COUNT, &[])
+    }
+
+    /// Acquire a buffer on `head`; returns its global buffer id
+    /// (`head * MAX_BUFFERS + local`).
+    pub fn acquire_head(&self, head: u64) -> Result<u8, u32> {
+        self.call(OP_ACQUIRE_HEAD, &[0, head]).map(|v| v as u8)
+    }
+
+    /// Release a buffer (global buffer id) on `head`.
+    pub fn release_head(&self, head: u64, id: u8) -> Result<(), u32> {
+        self.call(OP_RELEASE_HEAD, &[id as u64, head]).map(|_| ())
+    }
+
+    /// Present a buffer (global id) on `head`.
+    pub fn present_head(&self, head: u64, id: u8) -> Result<(), u32> {
+        self.call(OP_PRESENT_HEAD, &[id as u64, head]).map(|_| ())
+    }
+
+    /// Buffer currently presented on `head` (`ENOENT` when none).
+    pub fn presented_head(&self, head: u64) -> Result<u8, u32> {
+        self.call(OP_PRESENTED_HEAD, &[head]).map(|v| v as u8)
+    }
 }
 
 /// Receive-slot used by the legacy raw client helpers below.
 pub const CLIENT_RECV_SLOT: u64 = RECV_SLOT;
+
+// Multi-head protocol opcodes (kept in sync with displayd/src/lib.rs).
+pub const OP_HEAD_COUNT: u32 = 12;
+pub const OP_ACQUIRE_HEAD: u32 = 13;
+pub const OP_RELEASE_HEAD: u32 = 14;
+pub const OP_PRESENT_HEAD: u32 = 15;
+pub const OP_PRESENTED_HEAD: u32 = 16;
+pub const OP_DAMAGE_HEAD: u32 = 17;
+pub const OP_GET_FRAME_HEAD: u32 = 18;
+/// Maximum number of scanout heads (multi-head desktops).
+pub const MAX_HEADS: usize = 4;
 
 #[cfg(test)]
 mod tests {

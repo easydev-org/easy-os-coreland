@@ -100,7 +100,7 @@ impl Server for DisplaySrv {
             // so copy it segment by segment from each backing Frame, then
             // flush once.
             let id = req.arg as usize;
-            if id < displayd::MAX_BUFFERS {
+            if id < self.d.buffer_count() {
                 let mut off = (id as u64) * (self.d.buffer_bytes() as u64);
                 let mut left = self.d.buffer_bytes() as u64;
                 let mut dst = 0u64;
@@ -160,7 +160,20 @@ fn main() -> ! {
                 break;
             }
         }
-        let mut d = displayd::Display::new(if w == 0 { 64 } else { w }, if h == 0 { 48 } else { h }, if bpp == 0 { 32 } else { bpp });
+        // Optional multi-head desktops: DISPLAY_HEADS=<n> (1..=MAX_HEADS).
+        let mut heads = 1usize;
+        for i in 0..8 {
+            let mut buf = [0u8; 64];
+            let n = easy_svc::startup::env(i, &mut buf);
+            if n == 0 { break; }
+            if let Some(rest) = buf[..n].strip_prefix(b"DISPLAY_HEADS=") {
+                let mut v = 0usize;
+                for &c in rest { if c.is_ascii_digit() { v = v * 10 + (c - b'0') as usize; } }
+                if v >= 1 { heads = v; }
+                break;
+            }
+        }
+        let mut d = displayd::Display::with_heads(if w == 0 { 64 } else { w }, if h == 0 { 48 } else { h }, if bpp == 0 { 32 } else { bpp }, heads);
         let nframes = (d.arena_frames() as usize).min(displayd::MAX_ARENA_FRAMES);
         // Startup cap convention declared in service.rs / service.ncl:
         //   cap[0] = OwnEndpoint, cap[1] = OwnReply,

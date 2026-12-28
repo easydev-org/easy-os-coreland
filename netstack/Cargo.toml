@@ -3,6 +3,10 @@ name = "netstack"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "netstack"
+path = "src/lib.rs"
+
 [[bin]]
 name = "netstack"
 path = "src/main.rs"

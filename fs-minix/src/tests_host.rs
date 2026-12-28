@@ -81,7 +81,7 @@ fn open() -> MinixFs<MemDev> {
 fn req(op: u32, arg: u32, word0: u64) -> Request {
     let mut w = [0u64; ipc::MSG_WORDS];
     w[0] = word0;
-    Request { op, arg, words: w, nwords: 1, caps: [0; 3], ncaps: 0, badge: 7 }
+    Request { op, arg, words: w, nwords: 1, caps: [0; 3], ncaps: 0, badge: 7, info: 0 }
 }
 fn frame(path: &str, data: usize) -> Vec<u8> {
     let mut f = vec![0u8; SESS_HDR + data.max(64)];

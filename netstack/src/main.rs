@@ -17,6 +17,7 @@ mod service;
 
 use easyrt as e;
 use easy_svc::{ipc, net, session, startup, errno, Request};
+use netstack::policy::NetPolicy;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet, SocketStorage};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{Socket as TcpSocket, SocketBuffer as TcpBuffer, State as TcpState};
@@ -70,17 +71,20 @@ impl VirtioNet {
         if r.is_err() { Err(r.errno()) } else { Ok(r.value()) }
     }
     unsafe fn mac(&self) -> [u8; 6] {
+        if self.ep == 0 { return [0u8; 6]; }
         let w = self.call(OP_INFO, &[], false).unwrap_or(0);
         let mut mac = [0u8; 6];
         for i in 0..6 { mac[i] = ((w >> (i * 8)) & 0xff) as u8; }
         mac
     }
     unsafe fn tx(&self, frame: &[u8]) -> bool {
+        if self.ep == 0 || self.scratch_va.is_null() { return false; }
         let n = frame.len().min(2048);
         core::ptr::copy_nonoverlapping(frame.as_ptr(), self.scratch_va, n);
         matches!(self.call(OP_TX, &[n as u64], true), Ok(v) if v >= 0)
     }
     unsafe fn rx(&self, out: &mut [u8]) -> usize {
+        if self.ep == 0 || self.scratch_va.is_null() { return 0; }
         let cap = out.len().min(2048);
         match self.call(OP_RX, &[cap as u64], true) {
             Ok(n) => {
@@ -99,6 +103,8 @@ struct Stack {
     sockets: SocketSet<'static>,
     handles: [SocketHandle; MAX_SOCKETS],
     used: [bool; MAX_SOCKETS],
+    /// Per-client (badge) ACL + concurrent-socket quota. Default allow-all.
+    policy: NetPolicy,
 }
 
 impl Stack {
@@ -140,24 +146,36 @@ impl Stack {
                 let port = req.word(0) as u16;
                 let ipw = req.word(1) as u32;
                 let b = ipw.to_le_bytes();
+                if !self.policy.allow_connect(req.badge, port, ipw) {
+                    return session::Reply::err(errno::EACCES);
+                }
+                if !self.policy.admit(req.badge) {
+                    return session::Reply::err(errno::ENOSPC);
+                }
                 let remote = smoltcp::wire::IpEndpoint::new(
                     IpAddress::v4(b[0], b[1], b[2], b[3]), port);
-                let h = match self.alloc() { Some(h) => h, None => return session::Reply::err(errno::ENOSPC) };
+                let h = match self.alloc() { Some(h) => h, None => { self.policy.release(req.badge); return session::Reply::err(errno::ENOSPC) } };
                 let local = smoltcp::wire::IpListenEndpoint { addr: None, port: 49152 + (h as u16) };
                 let i = (h - 1) as usize;
                 let ok = {
                     let s = self.sockets.get_mut::<TcpSocket>(self.handles[i]);
                     s.connect(self.iface.context(), remote, local).is_ok()
                 };
-                if !ok { self.free(h); return session::Reply::ok(0); }
+                if !ok { self.free(h); self.policy.release(req.badge); return session::Reply::ok(0); }
                 session::Reply::ok(h)
             }
             net::OP_LISTEN => {
                 let port = req.word(0) as u16;
-                let h = match self.alloc() { Some(h) => h, None => return session::Reply::err(errno::ENOSPC) };
+                if !self.policy.allow_listen(req.badge, port) {
+                    return session::Reply::err(errno::EACCES);
+                }
+                if !self.policy.admit(req.badge) {
+                    return session::Reply::err(errno::ENOSPC);
+                }
+                let h = match self.alloc() { Some(h) => h, None => { self.policy.release(req.badge); return session::Reply::err(errno::ENOSPC) } };
                 let s = self.sock(h).unwrap();
                 let ok = s.listen(port).is_ok();
-                if !ok { self.free(h); return session::Reply::ok(0); }
+                if !ok { self.free(h); self.policy.release(req.badge); return session::Reply::ok(0); }
                 session::Reply::ok(h)
             }
             net::OP_STATE => {
@@ -178,8 +196,11 @@ impl Stack {
             }
             net::OP_CLOSE => {
                 let h = req.word(0);
-                if h >= 1 && (h as usize) <= MAX_SOCKETS { self.free(h); session::Reply::ok(0) }
-                else { session::Reply::err(errno::EINVAL) }
+                if h >= 1 && (h as usize) <= MAX_SOCKETS {
+                    self.free(h);
+                    self.policy.release(req.badge);
+                    session::Reply::ok(0)
+                } else { session::Reply::err(errno::EINVAL) }
             }
             net::OP_READ => {
                 let h = req.word(0);
@@ -218,6 +239,33 @@ impl Stack {
                 if self.sock(h).is_none() { return session::Reply::err(errno::EINVAL); }
                 self.poll();
                 session::Reply::ok(n)
+            }
+            net::OP_POLICY_SET => {
+                // Policy control plane: only a caller presenting an unwrapped
+                // badged endpoint cap (kernel-verified Grant) may manage policy.
+                let admin_badge = req.unwrapped_badge(0);
+                if admin_badge == 0 { return session::Reply::err(errno::EACCES); }
+                let client = req.word(0);
+                let acl = req.word(1) & 1 != 0;
+                let quota = req.word(2) as u32;
+                let mut rules = [netstack::policy::Rule { remote_ip: 0, port: 0, is_listen: false }; netstack::policy::MAX_RULES];
+                let mut n = 0usize;
+                let mut i = 3;
+                while i < req.nwords && n < rules.len() {
+                    rules[n] = netstack::policy::unpack_rule(req.word(i));
+                    n += 1;
+                    i += 1;
+                }
+                if self.policy.set(client, acl, quota, &rules[..n]) {
+                    session::Reply::ok(0)
+                } else { session::Reply::err(errno::EINVAL) }
+            }
+            net::OP_POLICY_GET => {
+                let (active, quota, denied) = self.policy.stats(req.word(0));
+                // Pack: active (16) | quota (16)<<16 | denied (32)<<32.
+                session::Reply::ok((active as u64 & 0xffff)
+                    | ((quota as u64 & 0xffff) << 16)
+                    | ((denied & 0xffff_ffff) << 32))
             }
             _ => session::Reply::err(errno::ENOSYS),
         }
@@ -272,15 +320,19 @@ fn main() -> ! {
         let rep = startup::cap_slot(1).unwrap_or(0);
         let net_ep = startup::cap_slot(2).unwrap_or(0);
         let scratch_cap = startup::cap_slot(3).unwrap_or(0);
-        if ep == 0 || rep == 0 || net_ep == 0 || scratch_cap == 0 {
+        if ep == 0 || rep == 0 {
             e::console_write(b"[netstack] missing caps\n");
             e::exit(1);
         }
-        if easy_svc::caps::frame_map(scratch_cap, e::SELF_VSPACE, SCRATCH_VA, e::CAP_READ_WRITE, 0).is_err() {
-            e::console_write(b"[netstack] scratch map failed\n");
-            e::exit(1);
-        }
-        let mut dev = VirtioNet { ep: net_ep, scratch_cap, scratch_va: SCRATCH_VA as *mut u8 };
+        // The raw-frame device is optional (policy-only / host regression
+        // instances can run without a NIC: all data ops return 0 bytes).
+        let mut dev = if net_ep != 0 && scratch_cap != 0
+            && easy_svc::caps::frame_map(scratch_cap, e::SELF_VSPACE, SCRATCH_VA, e::CAP_READ_WRITE, 0).is_ok()
+        {
+            VirtioNet { ep: net_ep, scratch_cap, scratch_va: SCRATCH_VA as *mut u8 }
+        } else {
+            VirtioNet { ep: 0, scratch_cap: 0, scratch_va: core::ptr::null_mut() }
+        };
         let mac = dev.mac();
         let mut cfg = Config::new(HardwareAddress::Ethernet(EthernetAddress(mac)));
         cfg.random_seed = (now_ms() as u64) | 1;
@@ -311,6 +363,7 @@ fn main() -> ! {
         };
         let mut stack = Stack {
             iface, dev, sockets, handles, used: [false; MAX_SOCKETS],
+            policy: NetPolicy::new(),
         };
 
         // Main loop: poll the stack and handle one pending request per pass.

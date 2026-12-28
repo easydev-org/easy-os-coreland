@@ -637,7 +637,7 @@ mod tests {
     fn fsreq(op: u32, arg: u32, off: u64, len: usize) -> session::Request {
         let mut w = [0u64; ipc::MSG_WORDS];
         w[0] = arg as u64; w[1] = off; w[2] = len as u64;
-        session::Request { op, arg, words: w, nwords: 3, caps: [0; 3], ncaps: 0, badge: 9 }
+        session::Request { op, arg, words: w, nwords: 3, caps: [0; 3], ncaps: 0, badge: 9, info: 0 }
     }
 
     #[test]

@@ -60,7 +60,7 @@ mod tests {
     fn req(op: u32, arg: u32) -> Request {
         let mut w = [0u64; easy_svc::ipc::MSG_WORDS];
         w[0] = arg as u64;
-        Request { op, arg, words: w, nwords: 1, caps: [0; 3], ncaps: 0, badge: 0 }
+        Request { op, arg, words: w, nwords: 1, caps: [0; 3], ncaps: 0, badge: 0, info: 0 }
     }
     fn ok(a: session::Action) -> u64 {
         match a { session::Action::Reply(r) => { assert!(!r.is_err(), "errno {}", r.errno()); r.value() }, _ => panic!() }
