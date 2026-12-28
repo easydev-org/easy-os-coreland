@@ -4,6 +4,7 @@ let console = import "../console/service.ncl" in
 let timer = import "../timer/service.ncl" in
 let nameserver = import "../nameserver/service.ncl" in
 let netstack = import "../netstack/service.ncl" in
+let platform = import "../platform/service.ncl" in
 let virtio-net = import "../virtio-net/service.ncl" in
 let virtio-gpu = import "../virtio-gpu/service.ncl" in
 let displayd = import "../displayd/service.ncl" in
@@ -22,6 +23,8 @@ let vfsprobe = import "../tests/vfsprobe/service.ncl" in
   generation = 1,
   services = [
     store.apply {},
+    # platform mechanism service: device inventory endpoint (IF_PLATFORM).
+    platform.apply {},
     console.apply {},
     # issue #11 probe: a declared 128 MiB untyped (== the old arena cap) must
     # be carved from init's boot untyped, not sized into the service arena.

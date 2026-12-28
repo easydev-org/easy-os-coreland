@@ -97,6 +97,8 @@ pub mod proto {
     /// Dynamic memory manager (coreland `memmgr`): hands out child RAM
     /// untyped capabilities carved from a shared pool on request.
     pub const IF_MEMMGR: u16 = 21;
+    /// Platform mechanism service (device inventory / discovery).
+    pub const IF_PLATFORM_IF: u16 = 22;
 }
 
 /// Service manifest (archive of ELF images + launch descriptors) consumed by

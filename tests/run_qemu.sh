@@ -35,7 +35,7 @@ cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool dynprobe vfsd vfsprobe virtio-net netstack; do
+for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool dynprobe vfsd vfsprobe virtio-net netstack platform; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"

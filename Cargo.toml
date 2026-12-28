@@ -29,6 +29,7 @@ members = [
     "displayd",
     "store",
     "memmgr",
+    "platform",
     "tests/capcheck",
     "tests/bigsvc",
     "tests/memcheck",
