@@ -15,31 +15,37 @@ use easyrt as e;
 use easy_svc::{fsd, session, startup, Request, Server};
 
 /// Content-store blob reader: pulls rootfs bytes on demand from the `store`
-/// server over IF_STORE (chunked OP_GET). The rootfs is a disk object, never
-/// embedded in this ELF or mapped as one big frame.
-struct StoreBlob { ep: u64 }
+/// server over IF_STORE using `OP_GET_FRAME` (issue #8). One request transfers
+/// a 2 MiB Frame window (the granted image window, unused for disk rootfs) and
+/// the store fills it with the requested range via bulk disk reads; the old
+/// inline `OP_GET` path was capped at 896 bytes per RPC and forced a separate
+/// store IPC plus head/tail block requests for every chunk.
+const BLOB_WIN_BYTES: usize = 2 << 20;
+const BLOB_WIN_VA: u64 = 0x7000_8000_0000;
+
+struct StoreBlob { ep: u64, frame: u64, win: *mut u8 }
 impl fs_image::BlobReader for StoreBlob {
     fn read_blob(&mut self, off: u64, out: &mut [u8]) -> usize {
         let mut done = 0usize;
         while done < out.len() {
-            let want = (out.len() - done).min(896);
-            let words = [unsafe { ROOTFS_HASH }, off + done as u64, want as u64];
-            let info = e::mi_new(0x70 /*OP_GET*/, 0, 0, 3);
-            let o = unsafe { e::call(self.ep, info, &words, &[]) };
+            let want = (out.len() - done).min(BLOB_WIN_BYTES);
+            let words = [unsafe { ROOTFS_HASH }, off + done as u64, want as u64, 0u64];
+            let info = e::mi_new(0x81 /*OP_GET_FRAME*/, 0, 1, 4);
+            let caps = [self.frame];
+            let o = unsafe { e::call(self.ep, info, &words, &caps) };
             if e::mi_label(o) != 0 { break; }
-            let mut rep = [0u64; 120];
+            let mut rep = [0u64; 1];
             let (ri, _) = unsafe { e::ipc_get_msg(&mut rep) };
             let n = e::mi_length(ri) as usize;
             if n == 0 { break; }
             let status = rep[0];
             if status & (1u64 << 63) != 0 { break; }
-            let got = status as usize;
+            let got = (status as usize).min(want);
             if got == 0 { break; }
             unsafe {
-                let src = rep.as_ptr().add(1) as *const u8;
-                for i in 0..got.min(want) { out[done + i] = *src.add(i); }
+                core::ptr::copy_nonoverlapping(self.win, out.as_mut_ptr().add(done), got);
             }
-            done += got.min(want);
+            done += got;
             if got < want { break; }
         }
         done
@@ -132,9 +138,14 @@ fn main() -> ! {
         }
         if ROOTFS_HASH != 0 && store_ep != 0 {
             // Disk-backed rootfs: read the CUBEIMG1 blob on demand from the
-            // content store (no whole-image frame).
+            // content store (no whole-image frame). The granted 2 MiB image
+            // window (cap[3]) becomes the OP_GET_FRAME bulk transfer window.
+            if img == 0 || easy_svc::caps::frame_map(img, e::SELF_VSPACE, BLOB_WIN_VA, e::CAP_READ_WRITE, 0).is_err() {
+                e::console_write(b"[fs-image] blob window map failed\n");
+                e::exit(1);
+            }
             let len = if ROOTFS_LEN != 0 { ROOTFS_LEN } else { u64::MAX };
-            let blob = StoreBlob { ep: store_ep };
+            let blob = StoreBlob { ep: store_ep, frame: img, win: BLOB_WIN_VA as *mut u8 };
             let mut fs = if cache_ok {
                 let arena: &'static mut [u8] = core::slice::from_raw_parts_mut(
                     CACHE_VA as *mut u8, CACHE_FRAMES * CACHE_FRAME_BYTES as usize);

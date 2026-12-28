@@ -143,7 +143,22 @@ pub unsafe fn map_recv_frame(cap: u64, va: u64, rights: u64) -> Option<*mut u8> 
     if cap == 0 { return None; }
     // seL4 cap_tag: 1 = frame_cap (the only capability kind Page_Map accepts).
     if e::debug_cap_identify(cap) != 1 { return None; }
-    if crate::caps::frame_map(cap, e::SELF_VSPACE, va, rights, 0).is_err() { return None; }
+    if let Err(er) = crate::caps::frame_map(cap, e::SELF_VSPACE, va, rights, 0) {
+        // A 2 MiB Frame (issue #8: bulk FsSession frame) cannot share a PD
+        // slot with an earlier 4 KiB mapping at the same VA: the PD entry
+        // holds a PT instead of the huge leaf. Retry in the next 2 MiB-aligned
+        // windows so small and large frames can be interleaved.
+        if er == e::Error::AlignmentError {
+            let base = (va >> 21) << 21;
+            for k in 1..8u64 {
+                let cand = base + k * (2 << 20);
+                if crate::caps::frame_map(cap, e::SELF_VSPACE, cand, rights, 0).is_ok() {
+                    return Some(cand as *mut u8);
+                }
+            }
+        }
+        return None;
+    }
     Some(va as *mut u8)
 }
 

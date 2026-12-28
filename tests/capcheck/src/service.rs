@@ -8,8 +8,10 @@ pub const REQUIRES: &[CapDecl] = &[
     CapDecl::Interface(IF_DISPLAY_MGR),
     CapDecl::Interface(IF_TIMER),
     // RAM untyped granted as startup cap slot 4: lets the service retype its
-    // own objects (Frames, TCBs, VSpace roots, Reply objects, ...).
-    CapDecl::Untyped(20),
+    // own objects (Frames, TCBs, VSpace roots, Reply objects, ...). 4 MiB so
+    // it can still retype a 2 MiB large Frame for bulk FsSession reads after
+    // the 4 KiB self-allocation test (issue #8).
+    CapDecl::Untyped(22),
     // IF_FS_OPEN (fs-image): read the disk-backed rootfs blob via the store.
     CapDecl::Interface(IF_FS_OPEN),
 ];

@@ -62,6 +62,13 @@ fn main() -> ! {
         e::console_write(&argv0[..an]);
         e::console_write(b"\n");
 
+        // Retype the 2 MiB bulk FsSession Frame FIRST from the RAM untyped so
+        // it lands at offset 0 and is 2 MiB-aligned (issue #8).
+        let bulk = match easy_svc::caps::create_large_frame() {
+            Ok(c) => c,
+            Err(_) => fail(b"create_large_frame"),
+        };
+
         // Timer Call: monotonic ns must be non-zero.
         let tm = ipc::call(timer_ep, TIMER_NOW_NS as u64, &[], &[]);
         let tr = session::Reply(tm.get(0));
@@ -204,6 +211,73 @@ fn main() -> ! {
             e::console_write(b" ms\n");
             if ms > 10_000 { fail(b"large rootfs stat too slow"); }
             e::console_write(b"[capcheck] large rootfs stat ok\n");
+
+            // Bulk rootfs read (issue #8): one 64 KiB OP_READ_AT through a
+            // 2 MiB session frame must return the file's bytes with a
+            // single FsSession request and an OP_GET_FRAME window (not 896 B
+            // inline OP_GET chunks). /dir/a.bin holds 1024 bytes; a large
+            // contiguous test verifies a 64 KiB read from the same blob.
+            {
+                let bulk_va = 0x7000_A000_0000u64;
+                // Page_Map of a 2 MiB Frame stops at the PD leaf: it needs
+                // explicit PDPT + PD tables, but NOT a 4 KiB PT under the PD
+                // (a present e2 PT would conflict with the huge leaf).
+                for level in 1u8..=2 {
+                    if let Ok(pt) = easy_svc::caps::create_pagetable(level) {
+                        if easy_svc::caps::pt_map(pt, e::SELF_VSPACE, bulk_va, level).is_err() {
+                            let _ = easy_svc::caps::delete(pt);
+                        }
+                    }
+                }
+                let mut big = match easy_svc::fs::FsClient::with_frame(fs_ep, bulk, bulk_va, 2 << 20) {
+                    Some(f) => f,
+                    None => fail(b"FsClient::with_frame(bulk)"),
+                };
+                let (mk, msz) = match big.stat(b"/dir/a.bin") {
+                    Ok(v) => v,
+                    Err(er) => { e::console_write(b"[capcheck] big stat err="); put_num(er as u64); e::console_write(b"\n"); fail(b"big stat") },
+                };
+                e::console_write(b"[capcheck] big stat kind="); put_num(mk as u64);
+                e::console_write(b" size="); put_num(msz); e::console_write(b"\n");
+                // /dir/a.bin = bytes(range(256)) * 4 = 1024 bytes.
+                let mut abuf = [0u8; 1024];
+                let got = match big.read_at(b"/dir/a.bin", 0, &mut abuf) {
+                    Ok(n) => n,
+                    Err(er) => { e::console_write(b"[capcheck] errno="); put_num(er as u64); e::console_write(b"\n"); fail(b"large fs read /dir/a.bin") },
+                };
+                if got != 1024 { fail(b"large fs read short"); }
+                for i in 0..1024usize {
+                    if abuf[i] != (i % 256) as u8 { fail(b"large fs read content mismatch"); }
+                }
+                // Read with a non-zero offset to exercise head/tail coalescing.
+                let mut part = [0u8; 700];
+                let got2 = match big.read_at(b"/dir/a.bin", 100, &mut part) {
+                    Ok(n) => n,
+                    Err(_) => fail(b"large fs read offset"),
+                };
+                if got2 != 700 { fail(b"large fs offset read short"); }
+                for i in 0..700usize {
+                    if part[i] != ((i + 100) % 256) as u8 { fail(b"large fs offset content mismatch"); }
+                }
+                // 128 KiB rootfs file through the 2 MiB session frame: two
+                // 64 KiB OP_READ_AT requests, each one OP_GET_FRAME window in
+                // fs-image (issue #8), instead of ~340 x 896-byte IPC chunks.
+                static mut BIGBUF: [u8; 65536] = [0u8; 65536];
+                let bbuf = core::slice::from_raw_parts_mut(&raw mut BIGBUF as *mut u8, 65536);
+                let g1 = match big.read_at(b"/big.bin", 0, bbuf) {
+                    Ok(n) => n,
+                    Err(_) => fail(b"bulk fs read /big.bin part 1"),
+                };
+                if g1 != 65536 { fail(b"bulk fs read /big.bin part 1 short"); }
+                for i in 0..65536usize { if bbuf[i] != (i % 256) as u8 { fail(b"bulk big content mismatch"); } }
+                let g2 = match big.read_at(b"/big.bin", 65536, bbuf) {
+                    Ok(n) => n,
+                    Err(_) => fail(b"bulk fs read /big.bin part 2"),
+                };
+                if g2 != 65536 { fail(b"bulk fs read /big.bin part 2 short"); }
+                for i in 0..65536usize { if bbuf[i] != (i % 256) as u8 { fail(b"bulk big content mismatch 2"); } }
+                e::console_write(b"[capcheck] bulk rootfs read ok\n");
+            }
         }
 
         e::console_write(b"[capcheck] CAPCHECK_OK\n");

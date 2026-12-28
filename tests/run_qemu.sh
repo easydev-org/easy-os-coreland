@@ -45,7 +45,8 @@ EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 # embedded in any ELF) and register it with the fs-image service.
 python3 - "$OUT/rootfs.img" <<'PYEOF'
 import struct, sys
-files = {b"/hello.txt": b"hello rootfs from the disk store\n", b"/dir/a.bin": bytes(range(256)) * 4}
+files = {b"/hello.txt": b"hello rootfs from the disk store\n", b"/dir/a.bin": bytes(range(256)) * 4,
+         b"/big.bin": (bytes(range(256)) * 512)}  # 128 KiB bulk-read regression (issue #8)
 ents = [(b"/", 1, 0o040755, b"")]
 for p, d in files.items():
     ents.append((p, 0, 0o100644, d))

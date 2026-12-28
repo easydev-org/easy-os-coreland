@@ -221,6 +221,14 @@ impl FsClient {
         Self::with_frame(ep, cap, FS_CLIENT_VA, 4096)
     }
 
+    /// Open a client session on `ep` using a fresh 2 MiB large Frame so one
+    /// `OP_READ_AT`/`OP_WRITE` can carry up to ~2 MiB instead of 3840 bytes
+    /// (issue #8: avoids looping 17 times per 64 KiB chunk).
+    pub unsafe fn open_large(ep: u64) -> Option<FsClient> {
+        let cap = crate::caps::create_large_frame().ok()?;
+        Self::with_frame(ep, cap, FS_CLIENT_VA, 2 << 20)
+    }
+
     /// Open a client session with a caller-owned Frame capability mapped at
     /// `va` with at least `frame_len` bytes (the frame must stay mapped and
     /// owned by the caller for the lifetime of the client).

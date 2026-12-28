@@ -689,30 +689,54 @@ impl ContentStore {
     }
 
     /// Read up to `out.len()` bytes of `hash` starting at `off`.
+    ///
+    /// Whole aligned block runs are bulk-read in chunks (one `read_bulk`
+    /// device request per chunk) so misaligned or short reads (e.g. a 896-byte
+    /// reply or an arbitrary `OP_GET_FRAME` offset) never split into separate
+    /// head/tail single-block requests (issue #8). For aligned reads the bulk
+    /// request writes directly into `out`.
     pub fn read(&self, dev: &mut dyn BlockDev, hash: u64, off: usize, out: &mut [u8]) -> Result<usize, u32> {
         let (_, e) = self.find(dev, hash).ok_or(E_NOENT)?;
         let off64 = off as u64;
         if off64 >= e.len { return Ok(0); }
         let n = out.len().min((e.len - off64) as usize);
+        let end = off + n;
         let mut done = 0usize;
-        // Bulk-read aligned block runs directly into `out` when possible;
-        // misaligned head/tail bytes go through a one-block buffer.
-        while done < n {
-            let pos = off + done;
-            let blk = e.start + ((pos / BLOCK) as u64) as u32;
+        // Buffer for misaligned spans: large enough that a 64 KiB / 2 MiB
+        // OP_GET_FRAME read becomes only a few bulk requests.
+        const SPAN_BLOCKS: usize = 64; // 32 KiB
+        let mut tmp = [0u8; SPAN_BLOCKS * BLOCK];
+        let mut pos = off;
+        while pos < end {
             let in_blk = pos % BLOCK;
-            let take = n - done;
-            if in_blk == 0 && take >= BLOCK {
-                let full = (take / BLOCK) * BLOCK;
-                if !dev.read_bulk((self.start + blk) as usize, &mut out[done..done + full]) { return Err(E_IO); }
-                done += full;
-            } else {
-                let mut b = [0u8; BLOCK];
-                if !dev.read((self.start + blk) as usize, &mut b) { return Err(E_IO); }
-                let m = take.min(BLOCK - in_blk);
-                out[done..done + m].copy_from_slice(&b[in_blk..in_blk + m]);
-                done += m;
+            if in_blk == 0 {
+                let remaining = end - pos;
+                // Aligned run: bulk-read as many whole blocks as fit directly
+                // into `out` (still coalescing the tail bytes of the request).
+                if remaining >= BLOCK {
+                    let whole = (remaining / BLOCK) * BLOCK;
+                    let take = whole.min(SPAN_BLOCKS * BLOCK);
+                    let blk = e.start + (pos / BLOCK) as u32;
+                    if !dev.read_bulk((self.start + blk) as usize, &mut out[done..done + take]) {
+                        return Err(E_IO);
+                    }
+                    pos += take; done += take;
+                    continue;
+                }
             }
+            // Misaligned or short tail: bulk-read the covering block span into
+            // the scratch buffer in one request and copy the intersection.
+            let blk = e.start + (pos / BLOCK) as u32;
+            let want = end - pos;
+            let blocks_needed = (in_blk + want + BLOCK - 1) / BLOCK;
+            let nb = blocks_needed.min(SPAN_BLOCKS);
+            if !dev.read_bulk((self.start + blk) as usize, &mut tmp[..nb * BLOCK]) {
+                return Err(E_IO);
+            }
+            let avail = nb * BLOCK - in_blk;
+            let take = want.min(avail);
+            out[done..done + take].copy_from_slice(&tmp[in_blk..in_blk + take]);
+            pos += take; done += take;
         }
         Ok(done)
     }

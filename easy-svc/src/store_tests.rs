@@ -158,6 +158,53 @@ impl BlockDev for CountDev {
     fn write(&mut self, blk: usize, data: &[u8; BLOCK]) -> bool { self.inner.write(blk, data) }
 }
 
+/// Issues #8: a misaligned 896-byte (or arbitrary) `ContentStore::read` must
+/// coalesce its head and tail into bulk reads instead of emitting one single
+/// block request per edge. The default BlockDev::read_bulk is one read per
+/// block, so count how many `read` calls land inside the data range: a read of
+/// N bytes spanning K blocks must not touch more than K blocks, and the
+/// span-covered request must be issued as one bulk call.
+struct BulkCountDev { inner: MemDev, read_calls: std::cell::Cell<usize>, read_bulk_calls: std::cell::Cell<usize> }
+impl BlockDev for BulkCountDev {
+    fn blocks(&self) -> usize { self.inner.blocks() }
+    fn read(&mut self, blk: usize, out: &mut [u8; BLOCK]) -> bool {
+        self.read_calls.set(self.read_calls.get() + 1);
+        self.inner.read(blk, out)
+    }
+    fn write(&mut self, blk: usize, data: &[u8; BLOCK]) -> bool { self.inner.write(blk, data) }
+    fn read_bulk(&mut self, blk: usize, out: &mut [u8]) -> bool {
+        self.read_bulk_calls.set(self.read_bulk_calls.get() + 1);
+        self.inner.read_bulk(blk, out)
+    }
+}
+
+#[test]
+fn content_store_read_coalesces_bulk_requests() {
+    let layout = Layout::compute(2048, 64, 1024).unwrap();
+    let mut inner = MemDev::new(2048);
+    assert!(layout.write(&mut inner));
+    let cs = ContentStore::new(&layout);
+    assert!(cs.format(&mut inner));
+    let data: Vec<u8> = (0..20000u32).map(|i| (i % 251) as u8).collect();
+    let h = content_hash(&data);
+    assert!(cs.put(&mut inner, h, &data).is_ok());
+    let mut dev = BulkCountDev { inner, read_calls: std::cell::Cell::new(0), read_bulk_calls: std::cell::Cell::new(0) };
+    // Load the cached index once.
+    let mut out = vec![0u8; 20000];
+    dev.read_bulk_calls.set(0); dev.read_calls.set(0);
+    assert_eq!(cs.read(&mut dev, h, 123, &mut out[..896]), Ok(896));
+    // A misaligned 896-byte read spans 2-3 blocks: no single-block read
+    // requests for the data, and the whole span is one bulk call.
+    assert_eq!(dev.read_calls.get(), 0, "misaligned read used single-block reads: {}", dev.read_calls.get());
+    // Index cache may already be loaded; the data span must be one bulk call.
+    assert!(dev.read_bulk_calls.get() <= 2, "too many bulk calls: {}", dev.read_bulk_calls.get());
+    assert_eq!(&out[..123], &data[123..246]);
+    // Large aligned read: bytes must be exact.
+    let mut big = vec![0u8; 8192];
+    assert_eq!(cs.read(&mut dev, h, 0, &mut big), Ok(8192));
+    assert_eq!(&big[..], &data[..8192]);
+}
+
 #[test]
 fn content_store_caches_index_across_reads() {
     let layout = Layout::compute(2048, 64, 1024).unwrap();

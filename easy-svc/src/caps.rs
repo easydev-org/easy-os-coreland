@@ -318,13 +318,21 @@ pub unsafe fn ensure_leaf_tables(vspace: u64, va: u64) {
 /// kernel never allocates intermediate page tables implicitly on Page_Map.
 pub unsafe fn frame_map(frame: u64, vspace: u64, vaddr: u64, rights: u64, attrs: u64) -> Result<(), e::Error> {
     let mut last = Ok(());
-    for attempt in 0..4u8 {
+    // Page_Map stops at the frame's own page size: 4 KiB needs PDPT+PD+PT,
+    // 2 MiB needs PDPT+PD only (creating a PT under the PD conflicts with the
+    // huge leaf and returns InvalidArgument — issue #8: FsClient bulk frame).
+    #[cfg(target_arch = "x86_64")]
+    let (max_attempts, last_level) = (3u8, 3u8);
+    #[cfg(not(target_arch = "x86_64"))]
+    let (max_attempts, last_level) = (4u8, 3u8);
+    for attempt in 0..=max_attempts {
         match e::frame_map(frame, vspace, vaddr, rights, attrs) {
             Ok(()) => return Ok(()),
             Err(e::Error::FailedLookup) => {
                 last = Err(e::Error::FailedLookup);
+                if attempt == max_attempts { break; }
                 #[cfg(target_arch = "x86_64")]
-                let level = (attempt + 1).min(3);
+                let level = (attempt + 1).min(last_level);
                 #[cfg(not(target_arch = "x86_64"))]
                 let level = 3u8;
                 if let Ok(pt) = create_pagetable(level) {
@@ -388,6 +396,19 @@ pub unsafe fn create_frame() -> Result<u64, e::Error> {
     #[cfg(target_arch = "riscv64")]
     let ty = e::OT_RISCV_4K_PAGE;
     create(ty, 12)
+}
+
+/// Create a 2 MiB large frame (seL4 `Frame` object type for 2^21 bytes);
+/// returns its cap slot. Used for bulk data frames such as `FsClient`'s
+/// session buffer (issue #8).
+pub unsafe fn create_large_frame() -> Result<u64, e::Error> {
+    #[cfg(target_arch = "x86_64")]
+    let ty = e::OT_X86_LARGE_PAGE;
+    #[cfg(target_arch = "aarch64")]
+    let ty = e::OT_ARM_LARGE_PAGE;
+    #[cfg(target_arch = "riscv64")]
+    let ty = e::OT_RISCV_MEGA_PAGE;
+    create(ty, 21)
 }
 
 /// Create `n` contiguous 4 KiB frames; returns the first slot.
