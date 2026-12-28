@@ -35,6 +35,8 @@ members = [
     "tests/safecheck",
     "tests/resilience",
     "tests/bigpool",
+    "tests/dynprobe",
+    "tests/vfsprobe",
 ]
 
 [profile.release]

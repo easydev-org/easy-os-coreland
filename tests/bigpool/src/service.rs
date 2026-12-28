@@ -1,7 +1,6 @@
 // Declarative manifest for the issue #11 regression probe.
-use easy_svc::proto::IF_NAME;
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
-pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_NAME, name: b"bigpool" }];
+pub const PROVIDES: &[InterfaceDecl] = &[];
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

@@ -9,7 +9,7 @@ lib.mkService {
   name = "resilience",
   version = "0.1.0",
   kind = "server",
-  provides = [ { kind = 7, name = "resilience" } ],
+  provides = [],
   restart = "always",
   requires = [
     { kind = "own_ep" },

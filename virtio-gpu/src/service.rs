@@ -4,9 +4,10 @@ use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
 pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_DISPLAY, name: b"virtio-gpu" }];
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::VirtioDevice { device_id: 16, base: 0xfeb0_0000 },
-    CapDecl::AllocFrame(21), // 2 MiB DMA arena
+    CapDecl::AllocFrame(21), // 2 MiB DMA arena (frame 0)
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,
+    CapDecl::AllocFrame(21), // second 2 MiB DMA frame: 1024x768x32 scanout is 3 MiB
 
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"virtio-gpu", PROVIDES, REQUIRES);

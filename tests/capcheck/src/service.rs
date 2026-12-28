@@ -1,7 +1,7 @@
 // Declarative manifest for the QEMU integration probe (see easy_svc::service).
 use easy_svc::proto::{IF_DISPLAY_MGR, IF_FS_OPEN, IF_TIMER};
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
-pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: easy_svc::proto::IF_NAME, name: b"capcheck" }];
+pub const PROVIDES: &[InterfaceDecl] = &[];
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

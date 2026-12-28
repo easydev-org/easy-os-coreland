@@ -1,7 +1,7 @@
 // Declarative manifest for the fault-supervision / IF_INIT_CTL probe.
-use easy_svc::proto::{IF_INIT_CTL, IF_NAME};
+use easy_svc::proto::{IF_INIT_CTL};
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
-pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_NAME, name: b"resilience" }];
+pub const PROVIDES: &[InterfaceDecl] = &[];
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

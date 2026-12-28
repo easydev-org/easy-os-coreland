@@ -28,6 +28,7 @@ use easyrt as e;
 use easy_svc::{caps, initctl, loader, manifest, startup};
 use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK, CAP_UNTYPED, RESTART_ALWAYS, RESTART_ON_FAULT};
 use easy_svc::proto::IF_INIT_CTL;
+use easy_svc::initctl::{SPAWN_FROM_MANIFEST, SPAWN_HAS_STARTUP};
 
 /// VA in init's VSpace where the active manifest read from the boot disk is
 /// mapped (one 2 MiB scratch frame).
@@ -118,6 +119,115 @@ const EMPTY_SVC: SvcState = SvcState {
     map_n: 0, map_slots: [0; MAX_SVC_IMG],
 };
 static mut SVC_ST: [SvcState; MAX_SVC] = [EMPTY_SVC; MAX_SVC];
+
+/// Dynamic spawn slots (OP_SPAWN): 8 on-demand instances at indices
+/// `MANIFEST_N .. MANIFEST_N+8`. Each has its own request endpoint, Reply
+/// object and badged fault/exit cap; the image/args frame is copied into the
+/// normal clean image frames and spawned through the same `spawn_svc` path as
+/// manifest services (the manifest entry is synthesised in `DYN_SVC`).
+const MAX_DYN: usize = 8;
+#[derive(Clone, Copy)]
+struct DynSvc {
+    used: bool,
+    name_hash: u32,
+    image_hash: u64,
+    image_len: u64,
+    entry: u64,
+    priority: u8,
+    budget: u64,
+    period: u64,
+    /// Manifest-style cap words (bit layout of `easy_svc::service`).
+    caps: [u64; 12],
+    ncaps: u8,
+    /// Startup argv/env strings (NUL-joined) copied from the startup frame.
+    argv: [u8; 256],
+    argv_len: u16,
+    env: [u8; 256],
+    env_len: u16,
+    exited: bool,
+    restarts: u32,
+}
+const EMPTY_DYN: DynSvc = DynSvc {
+    used: false, name_hash: 0, image_hash: 0, image_len: 0, entry: 0,
+    priority: 0, budget: 0, period: 0, caps: [0; 12], ncaps: 0,
+    argv: [0; 256], argv_len: 0, env: [0; 256], env_len: 0,
+    exited: false, restarts: 0,
+};
+static mut DYN: [DynSvc; MAX_DYN] = [EMPTY_DYN; MAX_DYN];
+static mut DYN_N: usize = 0;
+/// Badge base for dynamic children's IF_INIT_CTL cap (>= 0x40, distinct from
+/// manifest fault badges 1..=MAX_SVC).
+const DYN_BADGE_BASE: u64 = 0x40;
+
+/// A dynamic service's manifest record (name, argv/env and caps are stored in
+/// DYN[]; entry/priority/budget are set on SVC_ST).
+static mut DYN_NAME: [u8; 32] = [0; 32];
+static mut DYN_CAPS: [u64; 12] = [0; 12];
+static mut DYN_ARGV: [u8; 256] = [0; 256];
+static mut DYN_ENV: [u8; 256] = [0; 256];
+static mut DYN_ARGV_LEN: usize = 0;
+static mut DYN_ENV_LEN: usize = 0;
+static mut DYN_NAME_LEN: usize = 0;
+static mut DYN_PROVIDES: u32 = 0;
+static mut DYN_ENTRY: u64 = 0;
+static mut DYN_PRIO: u8 = 0;
+static mut DYN_BUDGET: u64 = 0;
+static mut DYN_PERIOD: u64 = 0;
+static mut DYN_HASH: u64 = 0;
+static mut DYN_ILEN: u64 = 0;
+static mut DYN_RFS_HASH: u64 = 0;
+static mut DYN_RFS_LEN: u64 = 0;
+
+/// Build a `Svc` view for a dynamic slot `idx` from the `DYN[]` entry.
+unsafe fn dyn_svc(idx: usize) -> Svc<'static> {
+    let d = DYN[idx];
+    DYN_NAME_LEN = 0;
+    // Name is "dyn" + hash decimal (short unique ASCII name).
+    let mut n = 0usize;
+    for &b in b"dyn-" { DYN_NAME[n] = b; n += 1; }
+    let mut v = d.name_hash as u64;
+    let mut digits = [0u8; 10];
+    let mut nd = 0usize;
+    if v == 0 { digits[0] = b'0'; nd = 1; }
+    while v > 0 { digits[nd] = b'0' + (v % 10) as u8; nd += 1; v /= 10; }
+    while nd > 0 { nd -= 1; DYN_NAME[n] = digits[nd]; n += 1; }
+    DYN_NAME_LEN = n;
+    DYN_ARGV[..d.argv_len as usize].copy_from_slice(&d.argv[..d.argv_len as usize]);
+    DYN_ARGV_LEN = d.argv_len as usize;
+    DYN_ENV[..d.env_len as usize].copy_from_slice(&d.env[..d.env_len as usize]);
+    DYN_ENV_LEN = d.env_len as usize;
+    DYN_CAPS[..d.ncaps as usize].copy_from_slice(&d.caps[..d.ncaps as usize]);
+    DYN_ENTRY = d.entry;
+    DYN_PRIO = d.priority;
+    DYN_BUDGET = d.budget;
+    DYN_PERIOD = d.period;
+    DYN_HASH = d.image_hash;
+    DYN_ILEN = d.image_len;
+    DYN_PROVIDES = 0;
+    DYN_RFS_HASH = 0;
+    DYN_RFS_LEN = 0;
+    Svc {
+        name: &DYN_NAME[..DYN_NAME_LEN],
+        entry: DYN_ENTRY,
+        image_len: DYN_ILEN as usize,
+        argv: &DYN_ARGV[..DYN_ARGV_LEN],
+        argv_len: DYN_ARGV_LEN,
+        env: &DYN_ENV[..DYN_ENV_LEN],
+        env_len: DYN_ENV_LEN,
+        caps: &DYN_CAPS[..(d.ncaps as usize).min(DYN_CAPS.len())],
+        sc_budget: DYN_BUDGET,
+        sc_period: DYN_PERIOD,
+        priority: DYN_PRIO,
+        image_hash: DYN_HASH,
+        image_len64: DYN_ILEN,
+        rootfs_hash: DYN_RFS_HASH,
+        rootfs_len: DYN_RFS_LEN,
+        restart: 0,
+    }
+}
+impl DynSvc {
+    fn caps_n_slice(&self) -> usize { (self.ncaps as usize).min(self.caps.len()) }
+}
 /// VAs in init's VSpace used to temporarily map each child image frame (one
 /// 2 MiB page per slot) while init reads the ELF segment bytes straight from
 /// the disk content store into it. No whole-image staging buffer exists.
@@ -459,6 +569,13 @@ fn put_num(mut v: u64) {
 }
 
 fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
+    let mn = unsafe { MANIFEST_N.min(MAX_SVC) };
+    if i >= mn {
+        let di = i - mn;
+        if di < MAX_DYN {
+            return unsafe { (dyn_svc(di), 0) };
+        }
+    }
     let v3 = v2 && rd64(va, 0) == manifest::MAGIC_V3;
     let (base, rb) = if v3 { (manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3, manifest::RECORD_BYTES_V3) }
                      else if v2 { (manifest::HEADER_BYTES + i * manifest::RECORD_BYTES, manifest::RECORD_BYTES) }
@@ -658,7 +775,7 @@ const MAX_DECLARED_UT_BITS: u32 = 31;
 fn arena_bits_for(svc: &Svc, img_frames: usize) -> Option<u32> {
     // Base: CNode (2 MiB) + stack (2 MiB) + default child untyped (1 MiB) +
     // small objects + power-of-two alignment padding.
-    let mut need: u64 = 8 << 20;
+    let mut need: u64 = 10 << 20;
     // Two sets of 2 MiB image frames: fresh working frames mapped into the
     // child, copied from the persistent clean frames (which live outside the
     // arena so a restart can reuse them).
@@ -1015,8 +1132,20 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                 own_reply
             } else if cap & CAP_IF_KIND != 0 {
                 let kind = (cap & 0xffff) as u16;
+                // seL4 coreland interface resolution (issue #12): providers are
+                // matched by interface kind, last provider wins, and the
+                // service's OWN request endpoint is excluded so an overlay
+                // provider such as vfsd (which provides and consumes
+                // IF_FS_OPEN) receives the lower filesystem provider listed
+                // before it instead of a self-loop. Consumers of an overlay
+                // (linuxserver) must be listed after it, giving the chain
+                // fs-image -> vfsd -> linuxserver.
                 let mut found = 0u64;
-                for j in 0..nifaces { if ifaces[j].kind == kind { found = ifaces[j].ep_slot; } }
+                for j in 0..nifaces {
+                    if ifaces[j].kind == kind && ifaces[j].ep_slot != own_ep {
+                        found = ifaces[j].ep_slot;
+                    }
+                }
                 if found == 0 { continue; }
                 found
             } else if cap & CAP_DEV_VIRTIO != 0 {
@@ -1207,15 +1336,288 @@ unsafe fn restart_service(idx: usize) -> bool {
 /// Reply envelope for the init control endpoint (matches `easy_svc::session::Reply`).
 const REPLY_ERR_BIT: u64 = 1 << 63;
 const EINVAL_ERR: u64 = 22;
+const ENOENT_ERR: u64 = 2;
+const ENOSPC_ERR: u64 = 28;
+const ENOMEM_ERR: u64 = 12;
 const ENOSYS_ERR: u64 = 38;
 fn reply_err(code: u64) -> u64 { REPLY_ERR_BIT | code }
 fn reply_result(r: Result<u64, u64>) -> u64 {
     match r { Ok(v) => v & !REPLY_ERR_BIT, Err(code) => reply_err(code) }
 }
 
+/// Pad `out` with zeros; returns the address to update from a decoded slice.
+fn put_words(out: &mut [u64], w: &[u64]) {
+    for i in 0..w.len().min(out.len()) { out[i] = w[i]; }
+}
+
+/// Dynamic spawn (issue #10): creates a new service instance on demand from
+/// either an embedded ELF Frame (`SPAWN_FROM_MANIFEST` clear) or a manifest
+/// service looked up by name hash (`SPAWN_FROM_MANIFEST` set), with argv/env
+/// from the startup frame and granted caps from the cap words. Returns the
+/// dynamic pid (slot index) or an errno.
+unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
+    let flags = words[0];
+    let image_len = words[1] as usize;
+    let name_hash_or_entry = words[2] as u64;
+    let priority = if words[3] == 0 { 100 } else { words[3] };
+    let budget = if words[4] == 0 { 100 } else { words[4] };
+    let period = if words[5] == 0 { 100 } else { words[5] };
+    let ncaps = (words[6] as usize).min(12);
+    let slot = (0..MAX_DYN).find(|&i| !DYN[i].used || DYN[i].exited);
+    let Some(di) = slot else { out[0] = reply_err(ENOSPC_ERR); return 1; };
+    let idx = MANIFEST_N.min(MAX_SVC) + di;
+    if idx >= MAX_SVC { out[0] = reply_err(ENOSPC_ERR); return 1; }
+    // Reusing an exited slot: release its prior endpoint/Reply/fault caps.
+    if SVC_ST[idx].ep != 0 { let _ = e::cnode_delete(SVC_ST[idx].ep, e::ROOT_DEPTH as u64); SVC_ST[idx].ep = 0; }
+    if SVC_ST[idx].reply != 0 { let _ = e::cnode_delete(SVC_ST[idx].reply, e::ROOT_DEPTH as u64); SVC_ST[idx].reply = 0; }
+    if SVC_ST[idx].fault_cap != 0 { let _ = e::cnode_delete(SVC_ST[idx].fault_cap, e::ROOT_DEPTH as u64); SVC_ST[idx].fault_cap = 0; }
+    // Reset per-dynamic init state.
+    SVC_ST[idx].restarts = 0;
+    SVC_ST[idx].img_n = 0;
+    SVC_ST[idx].arena = 0;
+    SVC_ST[idx].tcb = 0;
+    SVC_ST[idx].present = false;
+    let fs_cap = caps_in.first().copied().unwrap_or(0);
+    let startup_cap = caps_in.get(1).copied().unwrap_or(0);
+
+    let mut d = EMPTY_DYN;
+    d.used = true;
+    d.name_hash = name_hash_or_entry as u32;
+    d.priority = priority as u8;
+    d.budget = budget;
+    d.period = period;
+    d.ncaps = ncaps as u8;
+    for i in 0..ncaps { d.caps[i] = words[7 + i]; }
+    if flags & SPAWN_FROM_MANIFEST != 0 {
+        // Find a manifest service by name hash.
+        let mut found = usize::MAX;
+        for i in 0..MANIFEST_N.min(MAX_SVC) {
+            let (svc, _p) = service(MANIFEST_VA as usize, i, MANIFEST_V2);
+            if initctl::name_hash(svc.name) == name_hash_or_entry as u32 { found = i; break; }
+        }
+        if found == usize::MAX {
+            out[0] = reply_err(ENOENT_ERR);
+            return 1;
+        }
+        let (svc, _p) = service(MANIFEST_VA as usize, found, MANIFEST_V2);
+        d.image_hash = svc.image_hash;
+        d.image_len = svc.image_len64;
+        d.entry = svc.entry;
+        // Reuse the source service's persistent image frames: mark this
+        // dynamic slot's img slots as borrowed (not freed on reclaim of the
+        // dynamic slot? they are init's permanent caps; delete-on-reclaim
+        // would break restarts of the source — so copy the slots and never
+        // reclaim-clean the image caps for borrowed ones).
+        SVC_ST[idx].img_n = SVC_ST[found].img_n;
+        SVC_ST[idx].img_frames = SVC_ST[found].img_frames;
+        for k in 0..SVC_ST[found].img_n as usize {
+            SVC_ST[idx].img_slots[k] = SVC_ST[found].img_slots[k];
+        }
+        if ncaps == 0 && !svc.caps.is_empty() {
+            let n = svc.caps.len().min(12);
+            d.ncaps = n as u8;
+            for k in 0..n { d.caps[k] = svc.caps[k]; }
+        }
+    } else {
+        // Image Frame mode: cap0 = ELF image Frame.
+        if fs_cap == 0 || image_len == 0 { out[0] = reply_err(EINVAL_ERR); return 1; }
+        let fsz = loader::IMAGE_FRAME_SIZE as usize;
+        let frames = (image_len + fsz - 1) / fsz;
+        if frames == 0 || frames > MAX_SVC_IMG { out[0] = reply_err(EINVAL_ERR); return 1; }
+        // Copy the ELF bytes from the caller's Frame into persistent clean
+        // image frames (mapped at IMG_LOAD_VA), validate the ELF header.
+        let mut slots = [0u64; MAX_SVC_IMG];
+        let mut ok = true;
+        for i in 0..frames {
+            let clean = match alloc_perm_image_frame() { Some(s) => s, None => { ok = false; break; } };
+            slots[i] = clean;
+            let copy = caps::alloc_slot();
+            if e::cnode_copy(copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, clean, e::ROOT_DEPTH as u64,
+                             e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { ok = false; break; }
+            let va = IMG_LOAD_VA + (i as u64) * fsz as u64;
+            if caps::frame_map(copy, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
+                let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
+                ok = false; break;
+            }
+            core::ptr::write_bytes(va as *mut u8, 0, fsz);
+            // Map source chunk via with_frame_map? The source Frame is mapped
+            // in init at a scratch VA.
+            let src_copy = caps::alloc_slot();
+            if e::cnode_copy(src_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, fs_cap, e::ROOT_DEPTH as u64,
+                             e::CAP_READ, e::SELF_CNODE).is_err() { ok = false; break; }
+            let src_va = 0x8C_0000_0000u64;
+            if caps::frame_map(src_copy, e::SELF_VSPACE, src_va, e::CAP_READ, 0).is_err() {
+                let _ = e::cnode_delete(src_copy, e::ROOT_DEPTH as u64);
+                ok = false; break;
+            }
+            let n = core::cmp::min(fsz, image_len - i * fsz);
+            core::ptr::copy_nonoverlapping(src_va as *const u8, va as *mut u8, n);
+            let _ = e::frame_unmap(src_copy);
+            let _ = e::cnode_delete(src_copy, e::ROOT_DEPTH as u64);
+            let _ = e::frame_unmap(copy);
+            let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
+        }
+        if !ok {
+            for i in 0..frames { if slots[i] != 0 { let _ = e::cnode_delete(slots[i], e::ROOT_DEPTH as u64); } }
+            out[0] = reply_err(ENOMEM_ERR);
+            return 1;
+        }
+        // Parse the ELF entry point (first 64 bytes) and load PT_LOAD
+        // segments into the clean frames via IMG_LOAD_VA (writeable copy).
+        let hdr_va = 0x8C_0000_0000u64;
+        let hcopy = caps::alloc_slot();
+        let mut entry = name_hash_or_entry;
+        let hdr_ok = e::cnode_copy(hcopy, e::ROOT_DEPTH as u64, e::SELF_CNODE, slots[0], e::ROOT_DEPTH as u64,
+                                   e::CAP_READ, e::SELF_CNODE).is_ok()
+            && caps::frame_map(hcopy, e::SELF_VSPACE, hdr_va, e::CAP_READ, 0).is_ok();
+        let mut phoff = 0usize; let mut phentsize = 0usize; let mut phnum = 0usize;
+        if hdr_ok {
+            let h = core::slice::from_raw_parts(hdr_va as *const u8, 64);
+            phoff = u64::from_le_bytes(h[0x20..0x28].try_into().unwrap()) as usize;
+            phentsize = u16::from_le_bytes(h[0x36..0x38].try_into().unwrap()) as usize;
+            phnum = u16::from_le_bytes(h[0x38..0x3a].try_into().unwrap()) as usize;
+            if entry == 0 { entry = u64::from_le_bytes(h[0x18..0x20].try_into().unwrap()); }
+            let _ = e::frame_unmap(hcopy);
+        }
+        let _ = e::cnode_delete(hcopy, e::ROOT_DEPTH as u64);
+        if !hdr_ok || entry == 0 { out[0] = reply_err(EINVAL_ERR); return 1; }
+        d.entry = entry;
+        d.image_hash = 0;
+        d.image_len = image_len as u64;
+        SVC_ST[idx].img_n = frames as u16;
+        SVC_ST[idx].img_frames = frames as u16;
+        for i in 0..frames { SVC_ST[idx].img_slots[i] = slots[i]; }
+        // Load segments: map each clean frame RW at IMG_LOAD_VA, read the
+        // header's program headers from the source Frame (mapped read-only).
+        let src_copy = caps::alloc_slot();
+        let src_va = 0x8C_0000_0000u64;
+        if e::cnode_copy(src_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, fs_cap, e::ROOT_DEPTH as u64,
+                         e::CAP_READ, e::SELF_CNODE).is_ok()
+            && caps::frame_map(src_copy, e::SELF_VSPACE, src_va, e::CAP_READ, 0).is_ok()
+        {
+            for i in 0..frames {
+                let va = IMG_LOAD_VA + (i as u64) * fsz as u64;
+                let c = caps::alloc_slot();
+                if e::cnode_copy(c, e::ROOT_DEPTH as u64, e::SELF_CNODE, slots[i], e::ROOT_DEPTH as u64,
+                                 e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { continue; }
+                if caps::frame_map(c, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
+                    let _ = e::cnode_delete(c, e::ROOT_DEPTH as u64);
+                    continue;
+                }
+                for k in 0..phnum {
+                    let ph_off = phoff + k * phentsize;
+                    if ph_off + 56 > image_len { break; }
+                    let mut ph = [0u8; 56];
+                    let src = core::slice::from_raw_parts(src_va as *const u8, image_len);
+                    ph.copy_from_slice(&src[ph_off..ph_off + 56]);
+                    if u32::from_le_bytes(ph[0..4].try_into().unwrap()) != 1 { continue; }
+                    let off = u64::from_le_bytes(ph[8..16].try_into().unwrap()) as usize;
+                    let vaddr = u64::from_le_bytes(ph[16..24].try_into().unwrap());
+                    let filesz = u64::from_le_bytes(ph[32..40].try_into().unwrap()) as usize;
+                    if filesz == 0 { continue; }
+                    if vaddr < loader::IMAGE_BASE { continue; }
+                    let rel = (vaddr - loader::IMAGE_BASE) as usize;
+                    if rel + filesz > frames * fsz || off + filesz > image_len { continue; }
+                    let f0 = rel / fsz;
+                    let in0 = rel % fsz;
+                    let mut done = 0usize;
+                    while done < filesz {
+                        let abs = rel + done;
+                        let fi = abs / fsz;
+                        if fi >= frames { break; }
+                        let dstoff = abs % fsz;
+                        let seg = core::cmp::min(filesz - done, fsz - dstoff);
+                        // Map destination frame writeable and copy.
+                        let dv_va = 0x8D_0000_0000u64;
+                        let dc = caps::alloc_slot();
+                        if e::cnode_copy(dc, e::ROOT_DEPTH as u64, e::SELF_CNODE, slots[fi], e::ROOT_DEPTH as u64,
+                                         e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
+                            && caps::frame_map(dc, e::SELF_VSPACE, dv_va, e::CAP_READ_WRITE, 0).is_ok()
+                        {
+                            core::ptr::copy_nonoverlapping(src.as_ptr().add(off + done),
+                                (dv_va as *mut u8).add(dstoff), seg);
+                            let _ = e::frame_unmap(dc);
+                        }
+                        let _ = e::cnode_delete(dc, e::ROOT_DEPTH as u64);
+                        done += seg;
+                    }
+                    let _ = in0; let _ = f0;
+                }
+                let _ = e::frame_unmap(c);
+                let _ = e::cnode_delete(c, e::ROOT_DEPTH as u64);
+                let _ = va;
+            }
+            let _ = e::frame_unmap(src_copy);
+            let _ = e::cnode_delete(src_copy, e::ROOT_DEPTH as u64);
+        } else {
+            out[0] = reply_err(EINVAL_ERR);
+            return 1;
+        }
+    }
+    // Startup strings frame (optional): extra cap 1.
+    if flags & SPAWN_HAS_STARTUP != 0 && startup_cap != 0 {
+        let c = caps::alloc_slot();
+        let va = 0x8E_0000_0000u64;
+        if e::cnode_copy(c, e::ROOT_DEPTH as u64, e::SELF_CNODE, startup_cap, e::ROOT_DEPTH as u64,
+                         e::CAP_READ, e::SELF_CNODE).is_ok()
+            && caps::frame_map(c, e::SELF_VSPACE, va, e::CAP_READ, 0).is_ok()
+        {
+            let page = core::slice::from_raw_parts(va as *const u8, 4096);
+            if let Some((a, e)) = initctl::decode_startup_strings(page) {
+                let an = a.len().min(d.argv.len());
+                d.argv[..an].copy_from_slice(&a[..an]);
+                d.argv_len = an as u16;
+                let en = e.len().min(d.env.len());
+                d.env[..en].copy_from_slice(&e[..en]);
+                d.env_len = en as u16;
+            }
+            let _ = e::frame_unmap(c);
+        }
+        let _ = e::cnode_delete(c, e::ROOT_DEPTH as u64);
+    }
+    // Per-slot permanent endpoint/Reply/fault caps for the dynamic child.
+    let ep = match caps::create_endpoint_perm() { Ok(v) => v, Err(_) => { out[0] = reply_err(ENOMEM_ERR); return 1; } };
+    let rep = match caps::create_reply_perm() { Ok(v) => v, Err(_) => { out[0] = reply_err(ENOMEM_ERR); return 1; } };
+    let fc = caps::alloc_slot();
+    if e::cnode_mint(fc, e::ROOT_DEPTH as u64, e::SELF_CNODE, FAULT_EP, e::ROOT_DEPTH as u64,
+                     e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, DYN_BADGE_BASE + di as u64, e::SELF_CNODE).is_err() {
+        out[0] = reply_err(ENOMEM_ERR); return 1;
+    }
+    SVC_ST[idx].ep = ep;
+    SVC_ST[idx].reply = rep;
+    SVC_ST[idx].fault_cap = fc;
+    DYN[di] = d;
+    DYN_N = DYN_N.max(di + 1);
+    // The spawned child's cap list may reference IF_INIT_CTL; interface
+    // resolution in spawn_inner scans IFACES which already has it.
+    let svc = dyn_svc(di);
+    let ifaces = IFACES;
+    if spawn_svc(&svc, &ifaces, NIFACES, idx).is_none() {
+        DYN[di] = EMPTY_DYN;
+        out[0] = reply_err(ENOMEM_ERR);
+        return 1;
+    }
+    // Return the pid as slot index (manifest_n + di) so OP_SPAWN/OP_WAIT/KILL
+    // use one id space; report the local dynamic index + manifest count.
+    out[0] = reply_result(Ok(idx as u64));
+    1
+}
+
+/// Reclaim a dynamic slot and mark it exited.
+unsafe fn dyn_kill(idx: usize) -> bool {
+    let Some(di) = idx.checked_sub(MANIFEST_N.min(MAX_SVC)) else { return false; };
+    if di >= MAX_DYN || !DYN[di].used { return false; }
+    reclaim_service(idx);
+    // Explicitly kill the child thread (arena revoke drops its objects; the
+    // scheduler task is also terminated so it cannot run stale code).
+    DYN[di].exited = true;
+    SVC_ST[idx].present = false;
+    true
+}
+
 /// Handle one `IF_INIT_CTL` request (argument in MR0, optional MR1.. in
 /// `words`). Returns the reply words written to `out`.
-unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64]) -> usize {
+unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64]) -> usize {
     let arg = if words.is_empty() { 0 } else { words[0] };
     match op as u32 {
         initctl::OP_PING => { out[0] = reply_result(Ok(initctl::PING_MAGIC)); 1 }
@@ -1254,6 +1656,35 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64]) -> usize {
             }
             let ok = restart_service(idx);
             out[0] = if ok { reply_result(Ok(0)) } else { reply_err(ENOSYS_ERR) };
+            1
+        }
+        initctl::OP_SPAWN => dyn_spawn(words, caps_in, out),
+        initctl::OP_WAIT => {
+            let idx = arg as usize;
+            let Some(di) = idx.checked_sub(MANIFEST_N.min(MAX_SVC)) else { out[0] = reply_err(EINVAL_ERR); return 1; };
+            if di >= MAX_DYN || !DYN[di].used { out[0] = reply_err(EINVAL_ERR); return 1; }
+            if idx < MAX_SVC {
+                if DYN[di].exited || !SVC_ST[idx].present { out[0] = reply_result(Ok(1)); }
+                else if SVC_ST[idx].tcb != 0 && e::debug_cap_identify(SVC_ST[idx].tcb) == 0 {
+                    // The TCB cap vanished (task exited/revoked).
+                    DYN[di].exited = true; reclaim_service(idx);
+                    SVC_ST[idx].present = false;
+                    out[0] = reply_result(Ok(1));
+                } else { out[0] = reply_result(Ok(0)); }
+            } else { out[0] = reply_result(Ok(1)); }
+            1
+        }
+        initctl::OP_KILL => {
+            let idx = arg as usize;
+            if !dyn_kill(idx) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            out[0] = reply_result(Ok(0));
+            1
+        }
+        initctl::OP_EXIT => {
+            let idx = arg as usize;
+            let Some(di) = idx.checked_sub(MANIFEST_N.min(MAX_SVC)) else { out[0] = reply_err(EINVAL_ERR); return 1; };
+            if di < MAX_DYN && DYN[di].used { DYN[di].exited = true; }
+            out[0] = reply_result(Ok(0));
             1
         }
         _ => { out[0] = reply_err(ENOSYS_ERR); 1 }
@@ -1426,21 +1857,61 @@ fn main() -> ! {
         loop {
             let (info, badge) = e::recv_with_badge(FAULT_EP, FAULT_REPLY);
             let len = e::mi_length(info) as usize;
-            let mut words = [0u64; 4];
-            let nw = len.min(4);
+            let mut words = [0u64; 16];
+            let nw = len.min(16);
             let mut k = 0;
             while k < nw { words[k] = e::ipc_buf_get(e::IPC_W_MSG + k); k += 1; }
+            // Extra caps: seL4 installs transferred caps into init's receive
+            // slot. For OP_SPAWN, cap0 = image Frame, cap1 = startup Frame.
+            let mut caps_in = [0u64; e::MSG_MAX_EXTRA_CAPS];
+            let extra = e::mi_extra_caps(info) as usize;
+            let unwrapped = e::mi_caps_unwrapped(info);
+            let mut n_installed = 0usize;
+            for i in 0..extra.min(e::MSG_MAX_EXTRA_CAPS) {
+                if (unwrapped >> i) & 1 == 0 {
+                    caps_in[n_installed] = easy_svc::ipc::RECV_SLOT;
+                    n_installed += 1;
+                }
+                let _ = i;
+            }
             if badge == 0 {
                 let op = e::mi_label(info);
-                let mut out = [0u64; 4];
-                let nout = handle_initctl(op, &words[..nw], &mut out);
+                let mut out = [0u64; 16];
+                let nout = handle_initctl(op, &words[..nw], &mut out, &caps_in);
+                // Release any capability installed into the receive slot
+                // before replying (otherwise the next receive cannot install).
+                if n_installed > 0 { easy_svc::session::release_recv_slot(); }
                 let oinfo = e::mi_new(0, 0, 0, nout as u64);
                 e::reply_send(FAULT_REPLY, oinfo, &out[..nout], &[]);
+            } else if badge >= DYN_BADGE_BASE {
+                // Dynamic child exit notification (OP_EXIT) or fault.
+                let di = (badge - DYN_BADGE_BASE) as usize;
+                let idx = MANIFEST_N.min(MAX_SVC) + di;
+                let op = e::mi_label(info);
+                if op == initctl::OP_EXIT as u64 {
+                    if di < MAX_DYN && DYN[di].used { DYN[di].exited = true; }
+                    let oinfo = e::mi_new(0, 0, 0, 1);
+                    e::reply_send(FAULT_REPLY, oinfo, &[reply_result(Ok(0))], &[]);
+                } else if di < MAX_DYN && DYN[di].used {
+                    e::console_write(b"[init] dyn fault "); put_num(idx as u64); e::console_write(b"\n");
+                    DYN[di].exited = true;
+                    reclaim_service(idx);
+                    SVC_ST[idx].present = false;
+                    let oinfo = e::mi_new(0, 0, 0, 1);
+                    e::reply_send(FAULT_REPLY, oinfo, &[reply_result(Ok(0))], &[]);
+                } else {
+                    let oinfo = e::mi_new(0, 0, 0, 1);
+                    e::reply_send(FAULT_REPLY, oinfo, &[reply_result(Ok(0))], &[]);
+                }
             } else {
                 let idx = badge.saturating_sub(1) as usize;
                 let fault_kind = e::mi_label(info);
                 e::console_write(b"[init] fault "); put_num(idx as u64);
                 e::console_write(b" kind="); put_num(fault_kind);
+                if fault_kind == 6 {
+                    e::console_write(b" ip="); put_num(words[0]);
+                    e::console_write(b" addr="); put_num(words[1]);
+                }
                 e::console_write(b"\n");
                 if idx < n.min(MAX_SVC) {
                     let (svc, _p) = service(va, idx, v2);

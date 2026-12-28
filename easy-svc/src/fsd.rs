@@ -35,12 +35,131 @@ pub struct Root {
 }
 const EMPTY_ROOT: Root = Root { used: false, badge: 0, path: [0; PATH_MAX], len: 0 };
 
+/// A client data Frame mapping kept mapped across requests (issue #13):
+/// mapping a 2 MiB Frame per request (PD leaf replace + AlignmentError retry
+/// + unmap) made metadata-heavy clients several times slower. Each distinct
+/// client Frame is mapped once at a private 2 MiB-aligned window; the server
+/// keeps a private copy of the caller's Frame cap and unmaps/deletes it when
+/// the session closes, the cache is full, or the frame changes.
+///
+/// Windows are handed out monotonically from a region above every server VA
+/// and never reused: seL4 `Page_Unmap` removes the leaf but leaves the
+/// intermediate PageTable cap in the PD, so mapping a 2 MiB Frame over a
+/// previously 4 KiB-mapped PD slot would fail with AlignmentError forever.
+#[derive(Clone, Copy)]
+struct FrameMap {
+    used: bool,
+    badge: u64,
+    /// Session-private copy of the client's Frame cap (CSpace slot).
+    cap: u64,
+    va: *mut u8,
+    win: u64,
+    /// Identity of the client's frame cap: Page_GetAddress (physical base).
+    pa: u64,
+    /// Declared buffer length used for the last request.
+    len: usize,
+    /// Recency stamp for eviction when all slots are in use.
+    last_use: u64,
+}
+const EMPTY_FMAP: FrameMap = FrameMap {
+    used: false, badge: 0, cap: 0, va: core::ptr::null_mut(), win: 0,
+    pa: 0, len: 0, last_use: 0,
+};
+/// Base of the FsSession private mapping window region. Well above all
+/// service VAs (IMAGE_VA/BLOB_WIN_VA/ARENA_VA etc. live in 0x7000_0000_0000
+/// and 0x2000_0000_0000 ranges).
+#[cfg(target_arch = "riscv64")]
+const FRAME_WIN_BASE: u64 = 0x30_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+const FRAME_WIN_BASE: u64 = 0x7010_0000_0000;
+const FRAME_WIN_STRIDE: u64 = 2 << 20;
+
 pub struct FsSession {
     roots: [Root; MAX_SESSIONS],
+    frames: [FrameMap; MAX_SESSIONS],
+    clock: u64,
+    next_win: u64,
 }
 
 impl FsSession {
-    pub const fn new() -> FsSession { FsSession { roots: [EMPTY_ROOT; MAX_SESSIONS] } }
+    pub const fn new() -> FsSession {
+        FsSession {
+            roots: [EMPTY_ROOT; MAX_SESSIONS],
+            frames: [EMPTY_FMAP; MAX_SESSIONS],
+            clock: 0,
+            next_win: FRAME_WIN_BASE,
+        }
+    }
+
+    unsafe fn release_frame(&mut self, i: usize) {
+        let f = self.frames[i];
+        if f.used {
+            let _ = easyrt::frame_unmap(f.cap);
+            let _ = easyrt::cnode_delete(f.cap, easyrt::ROOT_DEPTH as u64);
+        }
+        self.frames[i] = EMPTY_FMAP;
+    }
+
+    /// Drop the cached frame mappings of session `badge` (unmap + delete copy).
+    unsafe fn drop_frame(&mut self, badge: u64) {
+        for i in 0..self.frames.len() {
+            if self.frames[i].used && self.frames[i].badge == badge {
+                self.release_frame(i);
+            }
+        }
+    }
+
+    /// Return the persistent mapping for `req`'s frame cap, reusing an
+    /// existing mapping of the same physical frame or creating one at a fresh
+    /// 2 MiB-aligned window. The caller's receive-slot cap is released by
+    /// `session::serve`; the session keeps its own CSpace copy.
+    unsafe fn frame_for(&mut self, req: &Request, frame_len: usize) -> Option<*mut u8> {
+        let cap = req.cap(0);
+        if cap == 0 { return None; }
+        let pa = easyrt::frame_get_address(cap).ok()?;
+        self.clock = self.clock.wrapping_add(1);
+        let now = self.clock;
+        // 1) Same physical frame already cached under the same request shape?
+        if let Some(i) = self.frames.iter().position(|f| f.used && f.pa == pa) {
+            self.frames[i].last_use = now;
+            self.frames[i].len = frame_len;
+            self.frames[i].badge = req.badge;
+            return Some(self.frames[i].va);
+        }
+        // 2) Free slot, or evict the least-recently-used mapping.
+        let i = if let Some(i) = self.frames.iter().position(|f| !f.used) {
+            i
+        } else {
+            let mut victim = 0usize;
+            let mut oldest = u64::MAX;
+            for (k, f) in self.frames.iter().enumerate() {
+                if f.last_use < oldest { oldest = f.last_use; victim = k; }
+            }
+            self.release_frame(victim);
+            victim
+        };
+        // Allocate a session-private copy of the caller's Frame cap.
+        let copy = crate::caps::alloc_slot();
+        if easyrt::cnode_copy(copy, easyrt::ROOT_DEPTH as u64, easyrt::SELF_CNODE, cap,
+                              easyrt::ROOT_DEPTH as u64, easyrt::CAP_READ | easyrt::CAP_WRITE,
+                              easyrt::SELF_CNODE).is_err() {
+            return None;
+        }
+        let win = self.next_win;
+        self.next_win = self.next_win.wrapping_add(FRAME_WIN_STRIDE);
+        let rights = crate::ipc::CAP_RW();
+        // `caps::frame_map` creates the explicit PageTable path on demand
+        // (seL4 Page_Map no longer allocates intermediate tables implicitly).
+        if let Err(_) = crate::caps::frame_map(copy, easyrt::SELF_VSPACE, win, rights, 0) {
+            let _ = easyrt::cnode_delete(copy, easyrt::ROOT_DEPTH as u64);
+            return None;
+        }
+        let va = win as *mut u8;
+        self.frames[i] = FrameMap {
+            used: true, badge: req.badge, cap: copy, va, win, pa, len: frame_len, last_use: now,
+        };
+        Some(va)
+    }
 
     fn root_for(&self, badge: u64) -> &[u8] {
         for r in &self.roots {
@@ -65,13 +184,28 @@ impl FsSession {
     pub unsafe fn handle_frame<L: Lower>(
         &mut self, b: &mut L, req: &Request, frame_len: usize,
     ) -> Reply {
-        let cap = req.cap(0);
-        let va = match crate::ipc::map_recv_frame(cap, crate::ipc::RECV_FRAME_VA, crate::ipc::CAP_RW()) {
+        // A Frame-less request (OP_CLOSE_SESSION and metadata ops with no
+        // attached frame) still has to reach `handle` (path lives in the
+        // frame for every FsSession request, so callers always attach one).
+        let va = match self.frame_for(req, frame_len) {
             Some(p) => p,
-            None => return Reply::err(errno::EINVAL),
+            None => {
+                if req.cap(0) == 0 {
+                    // No frame: still allow OP_CLOSE_SESSION (drops the cached
+                    // mapping) and report EINVAL for data ops.
+                    if req.op == fs::OP_CLOSE_SESSION {
+                        self.drop_frame(req.badge);
+                        return Reply::ok(0);
+                    }
+                    return Reply::err(errno::EINVAL);
+                }
+                return Reply::err(errno::EINVAL);
+            }
         };
         let r = self.handle(b, req, va, frame_len);
-        let _ = easyrt::frame_unmap(cap);
+        if req.op == fs::OP_CLOSE_SESSION {
+            self.drop_frame(req.badge);
+        }
         r
     }
 

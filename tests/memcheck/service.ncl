@@ -9,7 +9,7 @@ lib.mkService {
   name = "memcheck",
   version = "0.1.0",
   kind = "server",
-  provides = [ { kind = 7, name = "memcheck" } ],
+  provides = [],
   requires = [
     { kind = "own_ep" },
     { kind = "own_reply" },

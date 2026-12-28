@@ -35,7 +35,7 @@ cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool; do
+for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool dynprobe vfsd vfsprobe; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
@@ -81,15 +81,58 @@ PYEOF
   2>&1 | sed 's/^/[qemu] /'
 
 # Run script executed either locally or in a KVM pod (paths relative to OUT).
+# QMP is used after boot to take a screendump of the virtio-gpu scanout and
+# verify displayd's presented buffer reached the host (issue #14).
 cat > "$OUT/run.sh" <<RUN
 #!/usr/bin/env bash
 cd \$(dirname \$0)
-timeout ${QEMU_TIMEOUT:-45} qemu-system-x86_64 \
+rm -f qmp.sock shot.ppm serial.log
+qemu-system-x86_64 \
   -machine microvm,accel=kvm -cpu host -smp 2 -m 1G -nographic -no-reboot \
-  -global virtio-mmio.force-legacy=false -device virtio-gpu-device \
+  -global virtio-mmio.force-legacy=false -device virtio-gpu-device,xres=1024,yres=768 \
   -drive id=hd0,file=disk.img,if=none,format=raw \
   -device virtio-blk-device,drive=hd0 \
-  -initrd elfs/init -kernel kernel.elf > serial.log 2>&1 || true
+  -qmp unix:qmp.sock,server=on,wait=off \
+  -initrd elfs/init -kernel kernel.elf > serial.log 2>&1 &
+QPID=\$!
+DEADLINE=\$(($(date +%s) + ${QEMU_TIMEOUT:-45}))
+while kill -0 \$QPID 2>/dev/null; do
+  if grep -aq "CAPCHECK_OK" serial.log 2>/dev/null && grep -aq "SAFECHECK_OK" serial.log 2>/dev/null; then
+    # Let the host scanout flush settle before taking the screendump.
+    sleep 0.5
+    python3 - <<'PYQMP'
+import json, socket, time, sys
+for _ in range(100):
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect("qmp.sock")
+        break
+    except OSError:
+        time.sleep(0.1)
+else:
+    sys.exit("qmp connect failed")
+f = s.makefile("rwb", buffering=0)
+def rd():
+    while True:
+        line = f.readline()
+        if not line: return None
+        line = line.strip()
+        if line.startswith(b"{"):
+            return json.loads(line)
+rd()  # greeting
+f.write(b'{"execute":"qmp_capabilities"}\n'); rd()
+f.write(b'{"execute":"screendump","arguments":{"filename":"shot.ppm","format":"ppm"}}\n')
+r = rd()
+print("QMP_SCREENDUMP", r)
+s.close()
+PYQMP
+    break
+  fi
+  if [ \$(date +%s) -ge \$DEADLINE ]; then break; fi
+  sleep 0.2
+done
+kill \$QPID 2>/dev/null || true
+wait \$QPID 2>/dev/null || true
 RUN
 chmod +x "$OUT/run.sh"
 cp "$K/build/kernel.elf" "$OUT/kernel.elf"
@@ -102,6 +145,7 @@ if [ -n "${KVM_HOST:-}" ]; then
   kubectl -n "$NS" exec -i "$POD" -- bash -c 'rm -rf /tmp/coreland-qemu && tar xzf - -C /tmp' < "$TAR"
   kubectl -n "$NS" exec "$POD" -- bash -c 'bash /tmp/coreland-qemu/run.sh'
   kubectl -n "$NS" exec "$POD" -- cat /tmp/coreland-qemu/serial.log > "$OUT/serial.log"
+  kubectl -n "$NS" exec "$POD" -- cat /tmp/coreland-qemu/shot.ppm > "$OUT/shot.ppm" 2>/dev/null || true
 else
   if [ ! -r /dev/kvm ]; then
     echo "[qemu] /dev/kvm not accessible (set KVM_HOST=kubectl:<ns>:<pod> to run in a KVM pod)" >&2
@@ -110,11 +154,52 @@ else
   bash "$OUT/run.sh"
 fi
 
-if grep -aq "CAPCHECK_OK" "$OUT/serial.log" && grep -aq "BIGSVC_OK" "$OUT/serial.log" \
+SCANOUT_OK=0
+if [ -s "$OUT/shot.ppm" ]; then
+  if python3 - "$OUT/shot.ppm" <<'PYPPM'
+import sys
+f = open(sys.argv[1], "rb")
+assert f.readline().strip() == b"P6"
+# header tokens (comments skipped)
+toks = []
+while len(toks) < 3:
+    line = f.readline()
+    if line.startswith(b"#"): continue
+    toks += line.split()
+w, h, maxv = int(toks[0]), int(toks[1]), int(toks[2])
+data = f.read()
+assert len(data) >= w * h * 3, (len(data), w, h)
+# Sample a grid of pixels; require the painted colour (BGR bytes 0x33,0x22,0x11
+# stored as RGB 0x11,0x22,0x33 or host-converted) and non-black content.
+def px(x, y):
+    o = (y * w + x) * 3
+    return data[o], data[o+1], data[o+2]
+cols = {}
+for y in range(0, h, max(1, h // 48)):
+    for x in range(0, w, max(1, w // 64)):
+        c = px(x, y)
+        cols[c] = cols.get(c, 0) + 1
+nonblack = sum(n for c, n in cols.items() if c != (0, 0, 0))
+want_a = (0x11, 0x22, 0x33)
+want_b = (0x33, 0x22, 0x11)
+painted = sum(n for c, n in cols.items() if c == want_a or c == want_b)
+print(f"SCREENDUMP {w}x{h} nonblack={nonblack} painted={painted} top={sorted(cols.items(), key=lambda kv: -kv[1])[:4]}")
+sys.exit(0 if nonblack > 0 and painted > 0 else 1)
+PYPPM
+  then
+    SCANOUT_OK=1
+  fi
+else
+  echo "SCREENDUMP shot.ppm missing"
+fi
+
+if [ "$SCANOUT_OK" = "1" ] && grep -aq "CAPCHECK_OK" "$OUT/serial.log" && grep -aq "BIGSVC_OK" "$OUT/serial.log" \
    && grep -aq "MEMCHECK_OK" "$OUT/serial.log" \
    && grep -aq "SAFECHECK_OK" "$OUT/serial.log" \
    && grep -aq "RESILIENCE_OK" "$OUT/serial.log" \
-   && grep -aq "BIGPOOL_OK" "$OUT/serial.log"; then
+   && grep -aq "BIGPOOL_OK" "$OUT/serial.log" \
+   && grep -aq "DYNPROBE_OK" "$OUT/serial.log" \
+   && grep -aq "VFSPROBE_OK" "$OUT/serial.log"; then
   echo "QEMU_INTEGRATION_PASS"
   exit 0
 fi

@@ -111,10 +111,30 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
         let va = DMA_VA_FIXED;
         let _ = easy_svc::caps::frame_map(cap1, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
         let pa = e::frame_get_address(cap1).unwrap_or(0);
-        let sz = 2u64 << 20;
+        let mut total = 2u64 << 20;
+        // seL4's largest RAM Frame is 2 MiB, so a larger DMA arena is built
+        // from consecutive 2 MiB Frames. Additional DMA Frame caps appear in
+        // the startup cap list after the standard server caps (slot 4..) and
+        // are mapped contiguously when physically contiguous; merge them into
+        // one DMA arena (e.g. virtio-gpu's 3 MiB scanout resource needs 4 MiB).
+        if pa != 0 {
+            let mut last_pa = pa;
+            for i in 4..8u64 {
+                let c = match startup::cap_slot(i as usize) { Some(v) => v, None => break };
+                if c == 0 || e::debug_cap_identify(c) != 1 { break; }
+                let next_pa = match e::frame_get_address(c) { Ok(v) => v, Err(_) => break };
+                if next_pa != last_pa + (2 << 20) { break; }
+                let next_va = va + total;
+                if easy_svc::caps::frame_map(c, e::SELF_VSPACE, next_va, e::CAP_READ_WRITE, 0).is_err() {
+                    break;
+                }
+                total += 2 << 20;
+                last_pa = next_pa;
+            }
+        }
         DMA_VA.store(va, Ordering::Relaxed);
         DMA_PA.store(pa, Ordering::Relaxed);
-        DMA_LEN.store(sz, Ordering::Relaxed);
+        DMA_LEN.store(total, Ordering::Relaxed);
         DMA_OFF.store(0, Ordering::Relaxed);
         DMA_FRAME.store(cap1, Ordering::Relaxed);
     }

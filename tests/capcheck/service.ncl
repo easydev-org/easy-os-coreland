@@ -4,7 +4,7 @@ lib.mkService {
   name = "capcheck",
   version = "0.1.0",
   kind = "server",
-  provides = [ { kind = 7, name = "capcheck" } ],
+  provides = [],
   requires = [
     { kind = "own_ep" },
     { kind = "own_reply" },

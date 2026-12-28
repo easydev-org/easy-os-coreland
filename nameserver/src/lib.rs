@@ -7,8 +7,8 @@
 //!   OP_RESOLVE  (2): MR0 = name hash -> 1 (cap installed by kernel into the
 //!                    caller's receive slot on bare metal)
 //!   OP_UNREGISTER (3): MR0 = name hash -> 1
-//!   OP_LIST     (4): MR0 = data VA (u64 buffer), MR1 = max entries
-//!                   -> count written
+//!   OP_LIST     (4): MR0 = max entries, extra cap 0 = data Frame
+//!                   (u64 hashes written at offset 0) -> count written
 
 #![no_std]
 #![allow(unsafe_code)]
@@ -54,16 +54,26 @@ impl Server for NameSrv {
                     Ok(1)
                 }
                 OP_LIST => {
-                    let buf = req.word(0) as *mut u64;
-                    let max = req.word(1) as usize;
+                    let max = req.word(0) as usize;
                     let mut n = 0usize;
+                    let mut hashes = [0u64; MAX_NAMES];
                     for i in 0..MAX_NAMES {
                         if TABLE[i].used && n < max {
-                            if !buf.is_null() { *buf.add(n) = TABLE[i].hash; }
+                            hashes[n] = TABLE[i].hash;
                             n += 1;
                         }
                     }
-                    Ok(n as u64)
+                    if n == 0 { return session::Action::Reply(session::Reply::ok(0)); }
+                    // The hash list travels through a caller Frame capability:
+                    // seL4 tasks have private VSpaces, so a raw VA in MR0 would
+                    // address the server's own address space.
+                    match easy_svc::ipc::with_recv_frame(&req, true, |va| {
+                        let out = core::slice::from_raw_parts_mut(va as *mut u64, n);
+                        for k in 0..n { out[k] = hashes[k]; }
+                    }) {
+                        Some(()) => Ok(n as u64),
+                        None => Err(easy_svc::errno::EINVAL),
+                    }
                 }
                 OP_RESOLVE => {
                     for i in 0..MAX_NAMES {
@@ -104,7 +114,7 @@ mod tests {
     fn register_resolve_list_unregister() {
         let mut s = NameSrv;
         // empty table lists 0
-        assert_eq!(resp(s.handle(req(OP_LIST, &[0, 8]))), Ok(0));
+        assert_eq!(resp(s.handle(req(OP_LIST, &[8]))), Ok(0));
         // register requires a non-zero cap slot
         assert_eq!(resp(s.handle(req(OP_REGISTER, &[0x1111, 3, 0]))), Err(easy_svc::errno::EINVAL));
         assert_eq!(resp(s.handle(req(OP_REGISTER, &[0x1111, 3, 42]))), Ok(1));
@@ -112,10 +122,8 @@ mod tests {
         // duplicate hash is rejected only when table is full; resolve finds it
         assert_eq!(resp(s.handle(req(OP_RESOLVE, &[0x1111]))), Ok(1));
         assert_eq!(resp(s.handle(req(OP_RESOLVE, &[0x9999]))), Err(easy_svc::errno::ENOENT));
-        // list writes hashes into the supplied buffer
-        let mut buf = [0u64; 4];
-        assert_eq!(resp(s.handle(req(OP_LIST, &[buf.as_mut_ptr() as u64, 4]))), Ok(2));
-        assert_eq!(&buf[..2], &[0x1111, 0x2222]);
+        // list with no Frame cap is rejected once there are entries
+        assert_eq!(resp(s.handle(req(OP_LIST, &[4]))), Err(easy_svc::errno::EINVAL));
         // unregister removes the entry
         assert_eq!(resp(s.handle(req(OP_UNREGISTER, &[0x1111]))), Ok(1));
         assert_eq!(resp(s.handle(req(OP_RESOLVE, &[0x1111]))), Err(easy_svc::errno::ENOENT));

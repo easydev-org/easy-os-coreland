@@ -25,6 +25,11 @@ use easy_svc::fs::Lower;
 use easy_svc::{fs, fsd, session, startup, Request, Server};
 
 const SHM_VA: u64 = 0x7000_0000_2000;
+/// Size of the shared session Frame (cap[4]); the path header (`SESS_HDR`)
+/// lives at its start, so a single forwarded request can carry at most
+/// `SHM_LEN - SESS_HDR` data bytes (the frame must never be overrun).
+const SHM_LEN: usize = 4096;
+const SHM_DATA_MAX: usize = SHM_LEN - fs::SESS_HDR;
 const ARENA_VA: u64 = 0x7000_1000_0000;
 const ARENA_FRAME_BYTES: u64 = 2 << 20;
 const ARENA_FRAMES: usize = 2;
@@ -74,21 +79,29 @@ impl Lower for IpcLower {
         }
     }
     fn read_at(&mut self, path: &[u8], off: usize, out: &mut [u8]) -> Result<usize, u32> {
-        unsafe {
-            let frame = self.shm;
-            put_path(frame, path);
-            let n = core::cmp::min(out.len(), 4096);
-            let r = check(ipc_call(self.ep, fs::OP_READ_AT, [n as u64, off as u64, 0, 0], frame, fs::SESS_HDR + n, self.shm_cap))?;
-            let got = core::cmp::min(r as usize, out.len());
-            core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
-            Ok(got)
+        // Forward in chunks that fit the 4 KiB shared session Frame
+        // (SESS_HDR + data), looping until `out` is full or EOF.
+        let mut done = 0usize;
+        while done < out.len() {
+            let want = core::cmp::min(out.len() - done, SHM_DATA_MAX);
+            unsafe {
+                let frame = self.shm;
+                put_path(frame, path);
+                let r = check(ipc_call(self.ep, fs::OP_READ_AT,
+                    [want as u64, (off + done) as u64, 0, 0], frame, fs::SESS_HDR + want, self.shm_cap))?;
+                let got = core::cmp::min(r as usize, want);
+                core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr().add(done), got);
+                done += got;
+                if got < want { break; }
+            }
         }
+        Ok(done)
     }
     fn readlink(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
         unsafe {
             let frame = self.shm;
             put_path(frame, path);
-            let n = core::cmp::min(out.len(), 4096);
+            let n = core::cmp::min(out.len(), SHM_DATA_MAX);
             let r = check(ipc_call(self.ep, fs::OP_READLINK, [n as u64, 0, 0, 0], frame, fs::SESS_HDR + n, self.shm_cap))?;
             let got = core::cmp::min(r as usize, out.len());
             core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
@@ -96,15 +109,21 @@ impl Lower for IpcLower {
         }
     }
     fn readdir(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
-        unsafe {
-            let frame = self.shm;
-            put_path(frame, path);
-            let n = core::cmp::min(out.len(), 4096);
-            let r = check(ipc_call(self.ep, fs::OP_READDIR, [n as u64, 0, 0, 0], frame, fs::SESS_HDR + n, self.shm_cap))?;
-            let got = core::cmp::min(r as usize, out.len());
-            core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr(), got);
-            Ok(got)
+        // Forward in chunks that fit the 4 KiB shared session Frame.
+        let mut done = 0usize;
+        while done < out.len() {
+            let want = core::cmp::min(out.len() - done, SHM_DATA_MAX);
+            unsafe {
+                let frame = self.shm;
+                put_path(frame, path);
+                let r = check(ipc_call(self.ep, fs::OP_READDIR, [want as u64, 0, 0, 0], frame, fs::SESS_HDR + want, self.shm_cap))?;
+                let got = core::cmp::min(r as usize, want);
+                core::ptr::copy_nonoverlapping(frame.add(fs::SESS_HDR), out.as_mut_ptr().add(done), got);
+                done += got;
+                if got < want { break; }
+            }
         }
+        Ok(done)
     }
 }
 

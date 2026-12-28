@@ -22,6 +22,10 @@ use easy_svc::{session, startup, Request, Server};
 const ARENA_VA: u64 = 0x7000_3000_0000;
 /// virtio-gpu server flush opcode (see virtio-gpu).
 const GPU_OP_FLUSH: u32 = 0x22;
+/// virtio-gpu scanout present from a caller Frame (issue #14): extra cap 0 =
+/// source Frame, word0 = byte offset in the Frame. Copies into the scanout
+/// resource and flushes.
+const GPU_OP_PRESENT_FRAME: u32 = 0x23;
 
 /// Flush proxy: lets Display's flush hook reach the virtio-gpu endpoint.
 static mut GPU_EP: u64 = 0;
@@ -33,6 +37,25 @@ fn gpu_flush() -> bool {
         let info = e::mi_new(GPU_OP_FLUSH as u64, 0, 0, 1);
         let words = [0u64];
         e::call(GPU_EP, info, &words, &[]);
+        let mut r = [0u64; 4];
+        let (ri, _) = e::ipc_get_msg(&mut r);
+        let _ = ri;
+        (r[0] & (1 << 63)) == 0
+    }
+}
+
+/// Copy one region of an arena Frame into the GPU scanout framebuffer
+/// (issue #14). `dst_off` is the byte offset in the scanout fb (w*h*4),
+/// `src_off` the byte offset inside the 2 MiB Frame, `len` the byte count.
+/// The caller runs OP_FLUSH after all segments are copied.
+fn gpu_present_chunk(frame_cap: u64, dst_off: u64, src_off: u64, len: u64) -> bool {
+    unsafe {
+        if GPU_EP == 0 || len == 0 { return true; }
+        e::ipc_set_receive_slot(e::SELF_CNODE, easy_svc::ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
+        let info = e::mi_new(GPU_OP_PRESENT_FRAME as u64, 0, 1, 3);
+        let words = [dst_off, src_off, len, 0u64];
+        let caps = [frame_cap];
+        e::call(GPU_EP, info, &words, &caps);
         let mut r = [0u64; 4];
         let (ri, _) = e::ipc_get_msg(&mut r);
         let _ = ri;
@@ -71,6 +94,34 @@ impl Server for DisplaySrv {
             displayd::dispatch(&mut self.d, req.op, req.arg, req.word(0), owner,
                                self.data.as_mut_ptr(), self.data.len())
         };
+        if req.op == displayd::OP_PRESENT && !r.is_err() {
+            // Forward the presented buffer's arena bytes to the scanout. A
+            // buffer can be larger than one 2 MiB Frame (1024x768x32 = 3 MiB),
+            // so copy it segment by segment from each backing Frame, then
+            // flush once.
+            let id = req.arg as usize;
+            if id < displayd::MAX_BUFFERS {
+                let mut off = (id as u64) * (self.d.buffer_bytes() as u64);
+                let mut left = self.d.buffer_bytes() as u64;
+                let mut dst = 0u64;
+                while left > 0 {
+                    let fidx = (off / displayd::ARENA_FRAME_BYTES) as usize;
+                    let src_off = off % displayd::ARENA_FRAME_BYTES;
+                    let chunk = core::cmp::min(left, displayd::ARENA_FRAME_BYTES - src_off);
+                    if fidx >= self.arena_n || self.arena_caps[fidx] == 0
+                        || !gpu_present_chunk(self.arena_caps[fidx], dst, src_off, chunk)
+                    {
+                        return session::Action::Reply(session::reply_result(Err(easy_svc::errno::EIO)));
+                    }
+                    off += chunk;
+                    dst += chunk;
+                    left -= chunk;
+                }
+                if !gpu_flush() {
+                    return session::Action::Reply(session::reply_result(Err(easy_svc::errno::EIO)));
+                }
+            }
+        }
         if req.op == displayd::OP_GET_FRAME && !r.is_err() {
             let idx = req.arg as usize;
             if idx >= self.arena_n {
@@ -137,7 +188,9 @@ fn main() -> ! {
         }
         let gpu_ep = startup::cap_slot(2 + nframes).unwrap_or(0);
         GPU_EP = gpu_ep;
-        if gpu_ep != 0 { d.flush_hook = Some(gpu_flush); }
+        // Present forwards the arena buffer via OP_PRESENT_FRAME + OP_FLUSH
+        // (see handle); keep the Display flush_hook unset to avoid a redundant
+        // flush.
         session::serve(ep, rep, DisplaySrv { d, data: [0; 128], arena_caps, arena_n: nframes })
     }
 }

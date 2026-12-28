@@ -19,6 +19,21 @@
 //! OP_SERVICE_NAME  (5): word0 = service index
 //!                          -> word0 = name length (0 when absent),
 //!                             word1/word2 = first 16 name bytes LE
+//!   OP_SPAWN         (6): word0 = flags (bit0: from manifest name, bit1: startup frame)
+//!                            word1 = image length (image Frame mode)
+//!                            word2 = name hash (manifest mode) | entry (0 = ELF e_entry)
+//!                            word3 = priority (0 = 100)
+//!                            word4 = sc_budget (0 = 100)
+//!                            word5 = sc_period (0 = 100)
+//!                            word6 = n_caps, word7.. = manifest cap words
+//!                            extra cap0 = ELF image Frame (image Frame mode)
+//!                            extra cap1 = startup strings Frame:
+//!                              [u32 argv_len][u32 env_len][argv bytes][env bytes]
+//!                          -> word0 = dynamic slot index (pid)
+//!   OP_WAIT          (7): word0 = pid -> word0 = 0 running, 1 exited (reaped)
+//!   OP_KILL          (8): word0 = pid -> 0 (reclaim + mark exited)
+//!   OP_EXIT          (9): sent by a spawned child (badged IF_INIT_CTL) ->
+//!                           marks the child exited (0)
 //! ```
 //!
 //! `OP_SERVICE_NAME` therefore needs no capability transfer: service names are
@@ -35,6 +50,64 @@ pub const OP_STAT: u32 = 2;
 pub const OP_SERVICE_INFO: u32 = 3;
 pub const OP_RESTART: u32 = 4;
 pub const OP_SERVICE_NAME: u32 = 5;
+pub const OP_SPAWN: u32 = 6;
+pub const OP_WAIT: u32 = 7;
+pub const OP_KILL: u32 = 8;
+pub const OP_EXIT: u32 = 9;
+
+/// `OP_SPAWN` flags.
+pub const SPAWN_FROM_MANIFEST: u64 = 1 << 0;
+pub const SPAWN_HAS_STARTUP: u64 = 1 << 1;
+
+/// Maximum capability words accepted by one `OP_SPAWN` request.
+pub const SPAWN_MAX_CAPS: usize = 9;
+
+/// FNV-1a 32-bit name hash (matches `easy_svc::name::name_hash`).
+pub fn name_hash(name: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in name {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Pack the 7 fixed `OP_SPAWN` header words plus capability words.
+pub fn spawn_words(flags: u64, image_len: u64, name_hash_or_entry: u64,
+                   priority: u64, budget: u64, period: u64, caps: &[u64]) -> [u64; 16] {
+    let mut w = [0u64; 16];
+    w[0] = flags;
+    w[1] = image_len;
+    w[2] = name_hash_or_entry;
+    w[3] = priority;
+    w[4] = budget;
+    w[5] = period;
+    let n = caps.len().min(SPAWN_MAX_CAPS);
+    w[6] = n as u64;
+    for i in 0..n { w[7 + i] = caps[i]; }
+    w
+}
+
+/// Decode the startup strings frame passed to `OP_SPAWN`:
+/// `[u32 argv_len][u32 env_len][argv bytes][env bytes]`.
+pub fn decode_startup_strings(frame: &[u8]) -> Option<(&[u8], &[u8])> {
+    if frame.len() < 8 { return None; }
+    let al = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
+    let el = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as usize;
+    if 8 + al + el > frame.len() { return None; }
+    Some((&frame[8..8 + al], &frame[8 + al..8 + al + el]))
+}
+
+/// Encode the startup strings frame (inverse of [`decode_startup_strings`]).
+pub fn encode_startup_strings(out: &mut [u8], argv: &[u8], env: &[u8]) -> usize {
+    let need = 8 + argv.len() + env.len();
+    if out.len() < need { return 0; }
+    out[0..4].copy_from_slice(&(argv.len() as u32).to_le_bytes());
+    out[4..8].copy_from_slice(&(env.len() as u32).to_le_bytes());
+    out[8..8 + argv.len()].copy_from_slice(argv);
+    out[8 + argv.len()..need].copy_from_slice(env);
+    need
+}
 
 /// Reply value of `OP_PING` ("INIT" little-endian).
 pub const PING_MAGIC: u64 = 0x494e_4954;
@@ -103,5 +176,28 @@ mod tests {
     #[test]
     fn ping_magic_is_init() {
         assert_eq!(PING_MAGIC, 0x494e_4954);
+    }
+
+    #[test]
+    fn spawn_words_and_startup_roundtrip() {
+        let caps = [crate::service::CAP_OWN_EP, crate::service::CAP_OWN_REPLY,
+                    crate::service::CAP_IF_KIND | 12];
+        let w = spawn_words(SPAWN_FROM_MANIFEST | SPAWN_HAS_STARTUP, 4096, 0x1234, 120, 200, 1000, &caps);
+        assert_eq!(w[0], SPAWN_FROM_MANIFEST | SPAWN_HAS_STARTUP);
+        assert_eq!(w[1], 4096);
+        assert_eq!(w[2], 0x1234);
+        assert_eq!(w[3], 120);
+        assert_eq!(w[4], 200);
+        assert_eq!(w[5], 1000);
+        assert_eq!(w[6], 3);
+        assert_eq!(&w[7..10], &caps);
+        assert_eq!(name_hash(b"timer"), crate::name::name_hash(b"timer"));
+        let mut buf = [0u8; 64];
+        let n = encode_startup_strings(&mut buf, b"child\0--x\0", b"DYN=1\0");
+        assert_eq!(n, 8 + 10 + 6);
+        let (a, e) = decode_startup_strings(&buf[..n]).unwrap();
+        assert_eq!(a, b"child\0--x\0");
+        assert_eq!(e, b"DYN=1\0");
+        assert!(decode_startup_strings(&buf[..4]).is_none());
     }
 }

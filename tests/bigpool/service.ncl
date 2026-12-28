@@ -5,7 +5,7 @@ lib.mkService {
   name = "bigpool",
   version = "0.1.0",
   kind = "server",
-  provides = [ { kind = 7, name = "bigpool" } ],
+  provides = [],
   requires = [
     { kind = "own_ep" },
     { kind = "own_reply" },

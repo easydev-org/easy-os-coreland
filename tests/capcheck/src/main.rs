@@ -139,6 +139,57 @@ fn main() -> ! {
             e::console_write(b"[capcheck] multi-frame arena ok\n");
         }
 
+        // Issue #14: paint the acquired buffer (1024x768x32 = 3 MiB spanning
+        // the first two 2 MiB arena Frames), present it, and let the QEMU
+        // regression screendump the host scanout to verify the pixels arrived.
+        {
+            let info_w = info;
+            let bpp = ((info_w >> 32) & 0xff) as u64;
+            if bpp == 32 && ar.value() < 3 {
+                let bid = ar.value() as u64;
+                let stride = (info_w & 0xffff) * 4;
+                let height = ((info_w >> 16) & 0xffff) as u64;
+                let buf_bytes = stride * height;
+                let off = bid * buf_bytes;
+                let f0 = off / FRAME_BYTES;
+                let f1 = (off + buf_bytes - 1) / FRAME_BYTES;
+                let mut fi = f0;
+                while fi <= f1 {
+                    let gf = ipc::call(display_ep, DISPLAY_GET_FRAME as u64, &[fi], &[]);
+                    if session::Reply(gf.get(0)).is_err() || gf.ncaps == 0 { fail(b"present GET_FRAME"); }
+                    let base = match ipc::map_recv_frame(gf.caps[0], FRAME_VA, ipc::CAP_RW()) {
+                        Some(p) => p,
+                        None => fail(b"present map frame"),
+                    };
+                    let seg_lo = core::cmp::max(off, fi * FRAME_BYTES);
+                    let seg_hi = core::cmp::min(off + buf_bytes, (fi + 1) * FRAME_BYTES);
+                    let in_off = (seg_lo - fi * FRAME_BYTES) as usize;
+                    let seg = (seg_hi - seg_lo) as usize;
+                    // Paint XRGB8888 bytes [B=0x33, G=0x22, R=0x11, X=0].
+                    let mut k = 0usize;
+                    while k + 4 <= seg {
+                        let q = base.add(in_off + k);
+                        *q.add(0) = 0x33;
+                        *q.add(1) = 0x22;
+                        *q.add(2) = 0x11;
+                        *q.add(3) = 0x00;
+                        k += 4;
+                    }
+                    let _ = e::frame_unmap(gf.caps[0]);
+                    session::release_recv_slot();
+                    fi += 1;
+                }
+                if f1 == f0 && off == 0 {
+                    // Small geometry (one frame): paint the first pixel of the
+                    // texture so the host check sees a non-black pixel too.
+                }
+                let pm = ipc::call(display_ep, 4, &[bid], &[]); // OP_PRESENT
+                let pr = session::Reply(pm.get(0));
+                if pr.is_err() { fail(b"display PRESENT"); }
+                e::console_write(b"[capcheck] present ok\n");
+                e::console_write(b"CAPCHECK_PRESENT_OK\n");
+            }
+        }
         // Release the buffer and present one.
         let _ = ipc::call(display_ep, 3, &[ar.value() as u64], &[]); // OP_RELEASE
 

@@ -2,6 +2,7 @@
 let store = import "../store/service.ncl" in
 let console = import "../console/service.ncl" in
 let timer = import "../timer/service.ncl" in
+let nameserver = import "../nameserver/service.ncl" in
 let virtio-gpu = import "../virtio-gpu/service.ncl" in
 let displayd = import "../displayd/service.ncl" in
 let capcheck = import "../tests/capcheck/service.ncl" in
@@ -12,6 +13,9 @@ let memcheck = import "../tests/memcheck/service.ncl" in
 let safecheck = import "../tests/safecheck/service.ncl" in
 let resilience = import "../tests/resilience/service.ncl" in
 let bigpool = import "../tests/bigpool/service.ncl" in
+let dynprobe = import "../tests/dynprobe/service.ncl" in
+let vfsd = import "../vfsd/service.ncl" in
+let vfsprobe = import "../tests/vfsprobe/service.ncl" in
 {
   generation = 1,
   services = [
@@ -21,6 +25,7 @@ let bigpool = import "../tests/bigpool/service.ncl" in
     # be carved from init's boot untyped, not sized into the service arena.
     bigpool.apply {},
     timer.apply {},
+    nameserver.apply {},
     virtio-gpu.apply {},
     # 1024x768x32 x3 buffers = 9 MiB -> 5 x 2 MiB arena Frames (issue #2 item 4).
     displayd.apply {
@@ -31,10 +36,15 @@ let bigpool = import "../tests/bigpool/service.ncl" in
       priority = 180,
     },
     fs-image.apply { deps = ["store"] },
+    # issue #12 probe: chained IF_FS_OPEN resolution fs-image -> vfsd -> probe.
+    vfsd.apply { deps = ["fs-image"] },
+    vfsprobe.apply { deps = ["vfsd"] },
     # 32 MiB pool: the safe-Rust probe grows a >16 MiB Vec through memmgr
     # (issue #6/#36: the old 4096-slot table capped growth at ~16 MiB).
     memmgr.apply { options = { pool_bits = 25 } },
     capcheck.apply { deps = ["displayd", "timer", "fs-image"] },
+    # issue #10 probe: IF_INIT_CTL dynamic OP_SPAWN / OP_WAIT / OP_KILL.
+    dynprobe.apply { deps = ["timer", "displayd", "nameserver"] },
     bigsvc.apply {},
     # issue #4 probe: >8 startup caps + dynamic RAM via IF_MEMMGR.
     memcheck.apply { deps = ["memmgr", "timer"] },

@@ -1,7 +1,7 @@
 // Declarative manifest for the issue-#4 memory-manager probe.
-use easy_svc::proto::{IF_MEMMGR, IF_NAME, IF_TIMER};
+use easy_svc::proto::{IF_MEMMGR, IF_TIMER};
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
-pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_NAME, name: b"memcheck" }];
+pub const PROVIDES: &[InterfaceDecl] = &[];
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,

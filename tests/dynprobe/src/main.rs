@@ -1,0 +1,152 @@
+//! dynprobe — QEMU regression for `IF_INIT_CTL` dynamic spawn / wait / kill
+//! (issue #10).
+//!
+//! Spawns an on-demand service from the boot manifest (`OP_SPAWN` with
+//! `SPAWN_FROM_MANIFEST`, name hash of `timer`) with its own capability list,
+//! verifies it is alive (`OP_WAIT == 0`), kills it (`OP_KILL`), and verifies
+//! `OP_WAIT == 1` after the kill. Prints `DYNPROBE_OK` on success.
+
+#![no_std]
+#![no_main]
+#![allow(unsafe_code)]
+
+mod service;
+
+use easyrt as e;
+use easy_svc::{initctl, ipc, session, startup};
+
+fn put_num(mut v: u64) {
+    let mut b = [0u8; 20];
+    let mut n = 0usize;
+    if v == 0 { b[0] = b'0'; n = 1; }
+    while v > 0 { b[n] = b'0' + (v % 10) as u8; n += 1; v /= 10; }
+    while n > 0 { n -= 1; e::console_put(b[n]); }
+}
+
+/// Reduce a slot number to a 32-bit register value for nameserver tests.
+fn name32(slot: u64) -> u64 { (slot & 0xffff) | 1 }
+
+fn fail(what: &[u8]) -> ! {
+    e::console_write(b"[dynprobe] FAIL ");
+    e::console_write(what);
+    e::console_write(b"\nDYNPROBE_FAIL\n");
+    e::exit(1)
+}
+
+fn main() -> ! {
+    unsafe {
+        // Startup caps: [0] own ep, [1] own reply, [2] IF_INIT_CTL, [3] IF_TIMER.
+        let ctl_ep = startup::cap_slot(2).unwrap_or(0);
+        let timer_ep = startup::cap_slot(3).unwrap_or(0);
+        if ctl_ep == 0 || timer_ep == 0 { fail(b"missing caps"); }
+
+        // Timer must answer (proves the baseline service set is up).
+        let tm = ipc::call(timer_ep, 1, &[], &[]);
+        if session::Reply(tm.get(0)).is_err() { fail(b"timer before spawn"); }
+
+        // Spawn an on-demand timer instance from the manifest image with its
+        // own endpoint + reply caps (cap words: CAP_OWN_EP, CAP_OWN_REPLY).
+        let nh = initctl::name_hash(b"timer") as u64;
+        let caps = [easy_svc::service::CAP_OWN_EP, easy_svc::service::CAP_OWN_REPLY];
+        let w = initctl::spawn_words(initctl::SPAWN_FROM_MANIFEST, 0, nh, 100, 100, 100, &caps);
+        let sm = ipc::call(ctl_ep, initctl::OP_SPAWN as u64, &w, &[]);
+        let sr = session::Reply(sm.get(0));
+        if sr.is_err() { fail(b"OP_SPAWN timer"); }
+        let pid = sr.value();
+        e::console_write(b"[dynprobe] spawned pid="); put_num(pid);
+        e::console_write(b"\n");
+
+        // Alive: OP_WAIT -> 0.
+        let wm = ipc::call(ctl_ep, initctl::OP_WAIT as u64, &[pid], &[]);
+        let wr = session::Reply(wm.get(0));
+        if wr.is_err() || wr.value() != 0 { fail(b"OP_WAIT running"); }
+
+        // Add a second dynamic instance: pids must differ.
+        let sm2 = ipc::call(ctl_ep, initctl::OP_SPAWN as u64, &w, &[]);
+        let sr2 = session::Reply(sm2.get(0));
+        if sr2.is_err() { fail(b"OP_SPAWN timer #2"); }
+        if sr2.value() == pid { fail(b"OP_SPAWN duplicate pid"); }
+
+        // Kill the first, wait reports exited.
+        let km = ipc::call(ctl_ep, initctl::OP_KILL as u64, &[pid], &[]);
+        if session::Reply(km.get(0)).is_err() { fail(b"OP_KILL"); }
+        let wm2 = ipc::call(ctl_ep, initctl::OP_WAIT as u64, &[pid], &[]);
+        let wr2 = session::Reply(wm2.get(0));
+        if wr2.is_err() || wr2.value() != 1 { fail(b"OP_WAIT after kill"); }
+        // Kill the second too.
+        let km2 = ipc::call(ctl_ep, initctl::OP_KILL as u64, &[sr2.value()], &[]);
+        if session::Reply(km2.get(0)).is_err() { fail(b"OP_KILL #2"); }
+
+        // Original timer still works after the dynamic instances are gone.
+        let tm2 = ipc::call(timer_ep, 1, &[], &[]);
+        if session::Reply(tm2.get(0)).is_err() { fail(b"timer after kill"); }
+
+        e::console_write(b"[dynprobe] spawn/wait/kill ok\n");
+
+        // Issue #9: typed clients in easy-svc over the same capabilities.
+        // DisplayClient: geometry + acquire + get_frame (Frame cap transfer).
+        {
+            let disp_slot = startup::cap_slot(4).unwrap_or(0);
+            let mut disp = match easy_svc::display::DisplayClient::from_slot(disp_slot) {
+                Ok(d) => d,
+                Err(_) => fail(b"DisplayClient::from_slot"),
+            };
+            let info = match disp.info() { Ok(v) => v, Err(_) => fail(b"DisplayClient::info") };
+            if info.width == 0 || info.height == 0 || info.bpp != 32 { fail(b"DisplayClient geometry"); }
+            let id = match disp.acquire() { Ok(v) => v, Err(_) => fail(b"DisplayClient::acquire") };
+            let fr = match disp.get_frame(0) { Ok(f) => f, Err(_) => fail(b"DisplayClient::get_frame") };
+            if fr.slot() == 0 { fail(b"DisplayClient frame slot"); }
+            drop(fr);
+            if disp.release(id).is_err() { fail(b"DisplayClient::release"); }
+            e::console_write(b"[dynprobe] DisplayClient ok w="); put_num(info.width as u64);
+            e::console_write(b"\n");
+        }
+        // NameClient: register / resolve / unregister / list using the
+        // name_hash shared with the initctl manifest lookup.
+        {
+            let ns_slot = startup::cap_slot(5).unwrap_or(0);
+            let names = match easy_svc::name::NameClient::from_slot(ns_slot) {
+                Ok(n) => n,
+                Err(_) => fail(b"NameClient::from_slot"),
+            };
+            if names.register(b"dynprobe", name32(ns_slot)).is_err() { fail(b"NameClient::register"); }
+            if names.resolve(b"dynprobe") != Ok(true) { fail(b"NameClient::resolve"); }
+            let ut = match easyrt::safe::Untyped::from_slot_borrowed(startup::cap_slot(6).unwrap_or(0)) {
+                Ok(u) => u,
+                Err(_) => fail(b"NameClient untyped"),
+            };
+            let list_frame = match ut.retype_frame() {
+                Ok(f) => f,
+                Err(_) => fail(b"NameClient retype frame"),
+            };
+            let list_va = 0x7000_B000_0000u64;
+            let mapped = match list_frame.map_self(list_va, easyrt::safe::Rights::READ_WRITE, &ut) {
+                Ok(m) => m,
+                Err(_) => fail(b"NameClient frame map_self"),
+            };
+            let n = match names.list(&mapped, 8) {
+                Ok(n) => n,
+                Err(_) => fail(b"NameClient::list"),
+            };
+            if n == 0 { fail(b"NameClient::list empty"); }
+            if easy_svc::name::NameClient::listed_hash(&mapped, 0) != easy_svc::name::name_hash(b"dynprobe") as u64 {
+                fail(b"NameClient::list hash");
+            }
+            drop(mapped);
+            if names.unregister(b"dynprobe").is_err() { fail(b"NameClient::unregister"); }
+            if names.resolve(b"dynprobe") != Err(easy_svc::errno::ENOENT) { fail(b"NameClient::resolve after unregister"); }
+            e::console_write(b"[dynprobe] NameClient ok\n");
+        }
+        e::console_write(b"[dynprobe] spawn/wait/kill + typed clients ok\n");
+        e::console_write(b"DYNPROBE_OK\n");
+    }
+    loop { unsafe { e::yield_now(); } }
+}
+
+e::easy_entry!(main);
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    e::console_write(b"[dynprobe] panic\nDYNPROBE_FAIL\n");
+    e::exit(127)
+}
