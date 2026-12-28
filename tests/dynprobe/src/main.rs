@@ -238,7 +238,36 @@ fn main() -> ! {
             match pl.issue_irq(&words) {
                 Ok(slot) => {
                     if slot == 0 { fail(b"platform irq slot"); }
-                    let _ = e::cnode_delete(slot, e::ROOT_DEPTH as u64);
+                    // Bind the issued IRQHandler to a fresh Notification and
+                    // exercise AckIRQ + ClearIRQHandler (seL4 IRQHandler API),
+                    // then verify the notification still works via a direct
+                    // signal. Proves the transferred cap is a usable seL4
+                    // IRQHandler, not just a slot number.
+                    // Retry a few times: the service's untyped may be busy
+                    // with other retypes (same pattern as create_frame loops).
+                    let mut nslot = 0u64;
+                    for _ in 0..8 {
+                        nslot = match easy_svc::caps::create_notification() {
+                            Ok(n) => n,
+                            Err(_) => continue,
+                        };
+                        if nslot != 0 { break; }
+                    }
+                    if nslot == 0 { fail(b"irq create notification"); }
+                    let ntfn = match easyrt::safe::Notification::from_slot(nslot) {
+                        Ok(n) => n,
+                        Err(_) => fail(b"irq notification from_slot"),
+                    };
+                    let handler = match easyrt::safe::IrqHandler::from_slot(slot) {
+                        Ok(h) => h,
+                        Err(_) => fail(b"irq handler from_slot"),
+                    };
+                    if handler.bind_notification(&ntfn).is_err() { fail(b"irq bind notification"); }
+                    if handler.ack().is_err() { fail(b"irq ack"); }
+                    if handler.clear().is_err() { fail(b"irq clear"); }
+                    ntfn.signal();
+                    let badge = ntfn.poll();
+                    if badge == 0 { fail(b"irq ntfn signal"); }
                     e::console_write(b"[dynprobe] platform irq issue ok\n");
                 }
                 Err(_) => fail(b"platform irq issue"),

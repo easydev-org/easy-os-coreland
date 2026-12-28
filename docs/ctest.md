@@ -92,7 +92,16 @@ migration, now guarded:
 
 1. `scripts/test.sh` (host unit tests, 3-arch workspace builds, manifest checks);
 2. `tests/run_qemu.sh` (real kernel + base services + probes, including the
-   QMP `screendump` scanout check).
+   QMP `screendump` scanout check). The script waits for every probe verdict
+   (`CAPCHECK_OK`/`SAFECHECK_OK`/`BIGSVC_OK`/`MEMCHECK_OK`/`RESILIENCE_OK`/
+   `BIGPOOL_OK`/`DYNPROBE_OK`/`VFSPROBE_OK`/`DYNCHILD_STARTUP_OK`) before
+   taking the screendump, so CI load cannot race the fixed timeout.
+
+The workflow was reduced to this single verified job: the older `regress-*`
+jobs referenced `tests/run_regress*.sh` and `tests/base_linux_*.sh` from a
+previous repository layout and are not present here. Kernel aarch64/riscv64
+DTB virtio scan coverage lives in `easy-os-kernel`'s ktest workflow
+(`[mk-arm] virtio slots=32`, `[mk-rv] virtio slots=8`).
 
 ## Mechanism additions (issue #1)
 
@@ -102,6 +111,11 @@ migration, now guarded:
   ACL denials, `ENOSPC` for quota) and exposes `OP_POLICY_GET` stats.
   Default policy (no entry) is allow-all. Host tests live in
   `netstack/src/policy.rs`; QEMU `dynprobe` exercises ACL + quota + clear.
+* **platform IRQ handling** — `dynprobe` binds the IRQHandler returned by
+  `platform OP_IRQ_ISSUE` to a fresh Notification, calls `IRQHandler_Ack` and
+  `IRQHandler_Clear` (seL4 IRQHandler API via `easyrt::safe::IrqHandler`), and
+  verifies the notification signals, proving the transferred cap is a usable
+  seL4 IRQHandler rather than a slot number.
 * **displayd multi-head** — `Display::with_heads(w, h, bpp, heads)` and the
   `OP_ACQUIRE_HEAD`/`OP_PRESENT_HEAD`/`OP_PRESENTED_HEAD`/`OP_HEAD_COUNT`
   opcodes (`DISPLAY_HEADS` env); `DisplayClient` has matching head methods.
