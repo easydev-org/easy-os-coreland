@@ -162,8 +162,41 @@ fn main() -> ! {
     if proc.stack_top() != MAP_VA + 0x8000 - 16 { fail(b"ProcessBuilder stack_top"); }
     if proc.tcb().suspend().is_err() { fail(b"ProcessBuilder suspend"); }
     drop(proc);
-    drop(ut_b);
     easyrt::console_write(b"[safecheck] safe process builder ok\n");
+
+    // 2d) Interop + slot reuse (kernel #36/#37): batched retype into explicit
+    // slots, borrowed Frame mapping, raw slot access and into_raw.
+    let base = match easyrt::safe::reserve_slots(4) {
+        Some(b) => b,
+        None => fail(b"reserve_slots"),
+    };
+    if ut_b.retype_frames_at(base, 4).is_err() { fail(b"retype_frames_at"); }
+    {
+        let fb = match Frame::from_slot_borrowed(base) { Ok(f) => f, Err(_) => fail(b"Frame::from_slot_borrowed") };
+        if fb.slot() != base { fail(b"Frame::slot"); }
+        let mut mr = match fb.map_ref(&easyrt::safe::VSpace::root(), MAP_VA + 0x3000, Rights::READ_WRITE, &ut_b) {
+            Ok(m) => m, Err(_) => fail(b"Frame::map_ref"),
+        };
+        mr.bytes_mut()[0] = 0x5A;
+        if mr.bytes()[0] != 0x5A { fail(b"MappedRef rw"); }
+        drop(mr);
+        // The borrowed cap is still alive after the mapping dropped.
+        if easyrt::safe::cap_identify(base) != 1 { fail(b"borrowed frame kept"); }
+    }
+    for i in 0..4u64 {
+        let _ = easyrt::safe::delete_slot(base + i);
+        easyrt::safe::release_slot(base + i);
+    }
+    // Slot reuse: allocating/dropping 3000 endpoints recycles slots instead of
+    // exhausting the tracked table (all <= 4096 slots stay usable).
+    for i in 0..3000u32 {
+        let ep = match ut_b.retype_endpoint() { Ok(e) => e, Err(_) => fail(b"retype_endpoint loop") };
+        if ep.slot() == 0 || ep.slot() >= 4096 { fail(b"endpoint slot range"); }
+        drop(ep);
+        let _ = i;
+    }
+    easyrt::console_write(b"[safecheck] safe interop/slot-reuse ok\n");
+    drop(ut_b);
 
     // 3) Safe allocator: Vec/BTreeMap grow through memmgr. The allocator
     // adopts the page-table untyped (slot 4) on first growth.
@@ -191,6 +224,19 @@ fn main() -> ! {
     put_num(sum);
     easyrt::console_write(b"\n");
 
+    // 3b) Heap growth past the old 16 MiB ceiling (issue #6/#36): a 20 MiB
+    // Vec must succeed now that slots are reused and chunks are sized to the
+    // request (memmgr pool is 32 MiB in tests/qemu_system.ncl).
+    let mut big: Vec<u8> = Vec::new();
+    if big.try_reserve_exact(20 * 1024 * 1024).is_err() { fail(b"big Vec reserve 20 MiB"); }
+    for i in 0..20 * 1024 * 1024usize { big.push((i & 0xff) as u8); }
+    if big.len() != 20 * 1024 * 1024 || big[12345] != (12345 & 0xff) as u8 { fail(b"big Vec content"); }
+    easyrt::console_write(b"[safecheck] heap >16MiB ok bytes=");
+    put_num(big.len() as u64);
+    easyrt::console_write(b" chunks=");
+    put_num(easy_alloc::grow_chunks() as u64);
+    easyrt::console_write(b"\n");
+
     easyrt::console_write(b"[safecheck] SAFECHECK_OK\n");
     loop { easyrt::safe::yield_now(); }
 }
@@ -198,7 +244,17 @@ fn main() -> ! {
 easyrt::easy_entry!(main);
 
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    easyrt::console_write(b"[safecheck] panic\nSAFECHECK_FAIL\n");
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    easyrt::console_write(b"[safecheck] panic at ");
+    if let Some(l) = info.location() {
+        easyrt::console_write(l.file().as_bytes());
+        easyrt::console_write(b":");
+        put_num(l.line() as u64);
+    }
+    if let Some(m) = info.message().as_str() {
+        easyrt::console_write(b" msg=");
+        easyrt::console_write(m.as_bytes());
+    }
+    easyrt::console_write(b"\nSAFECHECK_FAIL\n");
     easyrt::exit(127)
 }

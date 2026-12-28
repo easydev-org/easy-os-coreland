@@ -57,6 +57,9 @@ pub enum Action {
     /// back to the caller through the Reply object. The receiver's kernel
     /// receive slot (ipc::RECV_SLOT) will hold at most the first one.
     ReplyCaps(Reply, [u64; e::MSG_MAX_EXTRA_CAPS], usize),
+    /// Reply with one word, transfer capability CPtrs and one extra data word
+    /// (`extra`, MR1) for protocols that return a handle/token (memmgr lease).
+    ReplyCapsWord(Reply, [u64; e::MSG_MAX_EXTRA_CAPS], usize, u64),
     Stop,
 }
 
@@ -87,6 +90,9 @@ pub fn serve<S: Server>(ep: u64, reply_cap: u64, mut srv: S) -> ! {
             Action::Reply(r) => unsafe { ipc::reply(reply_cap, 0, &[r.word()]) },
             Action::ReplyCaps(r, caps, n) => unsafe {
                 ipc::reply_caps(reply_cap, 0, &[r.word()], &caps[..n.min(e::MSG_MAX_EXTRA_CAPS)])
+            },
+            Action::ReplyCapsWord(r, caps, n, extra) => unsafe {
+                ipc::reply_caps(reply_cap, 0, &[r.word(), extra], &caps[..n.min(e::MSG_MAX_EXTRA_CAPS)])
             },
             Action::Stop => e::exit(0),
         }

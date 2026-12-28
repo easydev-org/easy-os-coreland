@@ -26,7 +26,9 @@ let safecheck = import "../tests/safecheck/service.ncl" in
       priority = 180,
     },
     fs-image.apply { deps = ["store"] },
-    memmgr.apply {},
+    # 32 MiB pool: the safe-Rust probe grows a >16 MiB Vec through memmgr
+    # (issue #6/#36: the old 4096-slot table capped growth at ~16 MiB).
+    memmgr.apply { options = { pool_bits = 25 } },
     capcheck.apply { deps = ["displayd", "timer", "fs-image"] },
     bigsvc.apply {},
     # issue #4 probe: >8 startup caps + dynamic RAM via IF_MEMMGR.

@@ -72,6 +72,13 @@ impl MemClient {
     /// release the slot (or keep the untyped in their CSpace, which is the
     /// normal case for a long-lived service) and `OP_FREE` it when done.
     pub unsafe fn alloc_pages(&mut self, pages: u64) -> Option<(u64, u64)> {
+        self.alloc_pages_token(pages).map(|(s, b, _)| (s, b))
+    }
+
+    /// Same as [`alloc_pages`](Self::alloc_pages) but also returns the lease
+    /// token (reply word 1), which `free_token` accepts to free this exact
+    /// lease when several same-size leases are held.
+    pub unsafe fn alloc_pages_token(&mut self, pages: u64) -> Option<(u64, u64, u64)> {
         let want = pages.max(1);
         let bits = (want - 1).next_power_of_two().trailing_zeros();
         let size_bits = bits as u64 + 12; // pages -> bytes
@@ -83,7 +90,7 @@ impl MemClient {
         let r = session::Reply(m.get(0));
         if r.is_err() || r.value() == 0 { return None; }
         if m.ncaps == 0 { return None; }
-        Some((m.caps[0], size_bits))
+        Some((m.caps[0], size_bits, m.get(1)))
     }
 
     /// Return a previously allocated untyped. The caller must delete/revoke
@@ -91,6 +98,17 @@ impl MemClient {
     pub unsafe fn free_bits(&mut self, size_bits: u64) -> bool {
         let info = e::mi_new(OP_FREE as u64, 0, 0, 1);
         let _ = e::call(self.ep, info, &[size_bits], &[]);
+        let m = ipc::collect();
+        let r = session::Reply(m.get(0));
+        !r.is_err() && r.value() != 0
+    }
+
+    /// Return the specific lease identified by `token` (from
+    /// [`alloc_pages_token`](Self::alloc_pages_token)). The size word is sent
+    /// for wire compatibility; the token selects the lease.
+    pub unsafe fn free_token(&mut self, size_bits: u64, token: u64) -> bool {
+        let info = e::mi_new(OP_FREE as u64, 0, 0, 2);
+        let _ = e::call(self.ep, info, &[size_bits, token], &[]);
         let m = ipc::collect();
         let r = session::Reply(m.get(0));
         !r.is_err() && r.value() != 0

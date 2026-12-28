@@ -37,7 +37,11 @@ const DISK_MANIFEST_VA: u64 = 0x88_0000_0000;
 /// startup cap and mapped by the very first bytes of this task).
 /// Radix (slot-count bits) of every child service's root CNode; its CPtr depth
 /// is 12 (no guard) as required by seL4 CNode_* / Untyped_Retype lookups.
-const CHILD_CNODE_DEPTH: u64 = 12;
+// Child root CNode radix: 16 -> 65536 slots (2 MiB of untyped per service),
+// so a service can hold many Frames/heap pages (issue #36: 4096 slots capped
+// easy-alloc heap growth at ~16 MiB). seL4 CPtrs are 64-bit and the guarded
+// root cap resolves them directly for any radix.
+const CHILD_CNODE_DEPTH: u64 = 16;
 
 static mut MANIFEST_VA: u64 = 0;
 /// VAs in init's VSpace used to temporarily map each child image frame (one
@@ -575,7 +579,7 @@ fn spawn(dev: &mut easy_virtio::VirtioBlk, cs: &easy_svc::store::ContentStore, s
         // same guard must be on the cap installed at the child's
         // InitThreadCNode slot so receiveCNode=SELF_CNODE resolves with
         // depth 64 (seL4 CNode lookup is guard-aware).
-        let cnode = match caps::create(e::OT_CAP_TABLE, 12) { Ok(v) => v, Err(_) => return fail_at(b'2') };
+        let cnode = match caps::create(e::OT_CAP_TABLE, CHILD_CNODE_DEPTH) { Ok(v) => v, Err(_) => return fail_at(b'2') };
         // Guarded view of the same CNode (seL4 root CNode caps carry
         // guardSize = wordBits - sizeBits so 64-bit CPtrs resolve directly).
         // Installed at the child's InitThreadCNode slot so receiveCNode =
