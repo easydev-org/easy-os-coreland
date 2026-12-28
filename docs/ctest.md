@@ -13,7 +13,7 @@ ctest --test-dir build/ctest --output-on-failure
 
 | test | what it runs | pass marker | covers |
 |---|---|---|---|
-| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `store`, `fs-image`, `displayd`, `fs-minix`, `fs-sqfs`, `vfsd`, `console`, `timer`, `nameserver`, `memmgr`, `easy-alloc`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
+| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `store`, `fs-image`, `displayd`, `fs-minix`, `fs-sqfs`, `vfsd`, `console`, `timer`, `nameserver`, `memmgr`, `easy-alloc`, `netstack`, `platform`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
 | `coreland_qemu` | `tests/run_qemu.sh` | `QEMU_INTEGRATION_PASS` | real kernel + `init` + coreland services in QEMU/KVM: `CAPCHECK_OK` (startup page, timer Call/Reply, displayd multi-frame arena for 1024x768x32, disk rootfs read through `fs-image` -> `IF_STORE`), `BIGSVC_OK` (>2 MiB ELF loaded straight from the disk store), `MEMCHECK_OK` (issue #4: >8 startup caps, all granted untypeds usable, `memmgr` alloc/retype/free/stats/quota), `SAFECHECK_OK` (`#![deny(unsafe_code)]` service over `easyrt::safe` stage 2: typed + IDL-generated timer clients, frame map/unmap, MMIO/DMA, ProcessBuilder, `easy-alloc` growing `Vec`/`BTreeMap` through `memmgr`) |
 
 `coreland_qemu` is enabled automatically when `/dev/kvm` exists or
@@ -83,3 +83,30 @@ migration, now guarded:
   extent, so the parent's next retype silently created zero caps. `ktest`
   covers `cap_untyped_child_small_offset0`, `cap_untyped_big_batch_two_caps_present`
   and `cap_untyped_overfull_not_enough_memory`.
+
+## CI (issue #1)
+
+`.github/workflows/regress.yml` has a `coreland-selftest` job (manual
+`workflow_dispatch`) that checks out `easy-os-coreland` and `easy-os-kernel`
+(`main`) side by side on a KVM-enabled runner and runs:
+
+1. `scripts/test.sh` (host unit tests, 3-arch workspace builds, manifest checks);
+2. `tests/run_qemu.sh` (real kernel + base services + probes, including the
+   QMP `screendump` scanout check).
+
+## Mechanism additions (issue #1)
+
+* **netstack policy boundary** — `easy_svc::net::NetPolicyClient` over a
+  badged admin endpoint cap configures per-client-badge ACL (connect/listen
+  rules) and a concurrent-socket quota; `netstack` enforces them (`EACCES` for
+  ACL denials, `ENOSPC` for quota) and exposes `OP_POLICY_GET` stats.
+  Default policy (no entry) is allow-all. Host tests live in
+  `netstack/src/policy.rs`; QEMU `dynprobe` exercises ACL + quota + clear.
+* **displayd multi-head** — `Display::with_heads(w, h, bpp, heads)` and the
+  `OP_ACQUIRE_HEAD`/`OP_PRESENT_HEAD`/`OP_PRESENTED_HEAD`/`OP_HEAD_COUNT`
+  opcodes (`DISPLAY_HEADS` env); `DisplayClient` has matching head methods.
+  Host tests in `displayd/src/tests_host.rs` cover two heads with independent
+  pools, presentation and damage.
+* **platform service** — `platform` exposes the virtio-mmio device inventory
+  (`IF_PLATFORM = 22`) so drivers can query MMIO Frame caps by DeviceID; the
+  inventory logic is host-testable (`platform/src/lib.rs`).
