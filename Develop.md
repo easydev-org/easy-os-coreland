@@ -80,8 +80,9 @@ QEMU_TIMEOUT=60 bash tests/run_qemu_arch.sh riscv64   # -> QEMU_ARCH_PASS riscv6
   green at `dea86c6` (run `52408022093`); newer commits (`4c35211`,
   `354bea8`, `04a80da`) have not been re-dispatched — run
   `gh workflow run regress.yml --ref main` after any further change.
-- Kernel `main` = `1da01e34`: ktest x86_64 KVM 618 passed / 0 failed,
-  aarch64 TCG 506/0, riscv64 TCG 501/0; `abi_check.py` → `ABI_CHECK_PASS`;
+- Kernel `main` = `9916e7f` (issue #40 on top of `1da01e34`): ktest x86_64 KVM
+  644 passed / 0 failed, aarch64 TCG 532/0, riscv64 TCG 527/0; `abi_check.py`
+  → `ABI_CHECK_PASS`;
   `testprog/idl_test/run.sh` → `ALL PASS`; `easyrt/tests/base_linux_regress.sh`
   → `BASELINUX_ALL_PASS`.
 
@@ -89,8 +90,6 @@ QEMU_TIMEOUT=60 bash tests/run_qemu_arch.sh riscv64   # -> QEMU_ARCH_PASS riscv6
 
 - coreland **#18** — IOMMU / DMA-domain brokering for ring-3 drivers (not started).
 - coreland **#19** — ACPI table discovery + power management mechanism (not started).
-- kernel **#40** — Frame cap finalisation is O(total caps) per cap (`any_cap_to`
-  scan) — 32 s for 36k duplicate Frame cap deletes on exec (not started).
 
 ### Closed issues (this work cycle)
 
@@ -113,6 +112,7 @@ QEMU_TIMEOUT=60 bash tests/run_qemu_arch.sh riscv64   # -> QEMU_ARCH_PASS riscv6
 | coreland | #22 | `FsSession OP_SYMLINK` + `Overlay::symlink` + directory rename |
 | kernel | #38 | `easyrt::safe` fault delegation, full register ctx, CNode copy/mint, `ProcessBuilder` grants/startup page, `Process` wait/kill, `Endpoint::recv_fault`, `FaultMessage`, `DeferredReply` |
 | kernel | #39 | VSpace teardown O(pages log entries): ownership snapshots, batched PMM frees, sorted boot-untyped ranges |
+| kernel | #40 | Frame cap finalisation O(1) for final Frame/PageTable caps: `finaliseCap(cap, final, ...)` with `isFinalCapability` from MDB neighbours, leaf fast path `object::destroy_leaf_final` (no `any_cap_to` / `revoke_object_everywhere` sweep), `tcb_embedded_refs` for non-MDB TCB slots; ktest `tests/finalise.rs` (1024 duplicate Frame deletes in 0 ticks) |
 
 ## 3. Recent commit history (coreland)
 
@@ -134,8 +134,8 @@ b0c0a9f platform: device inventory mechanism service (IF_PLATFORM) + host tests 
 9503536 coreland: netstack policy boundary (ACL/quota over badge-scoped cap grant), displayd multi-head (issue #1)
 ```
 
-Kernel `main` = `1da01e34` (`VSpace teardown: O(pages log entries) ownership
-snapshots + batched PMM frees + sorted boot-untyped ranges (issue #39)`).
+Kernel `main` = `9916e7f` (`kernel: O(1) leaf finalisation path for final
+Frame/PageTable caps (issue #40)`, on top of `1da01e34` VSpace teardown #39).
 
 ## 4. Architecture notes worth knowing
 
@@ -204,19 +204,6 @@ Frames through `platform` (or a new `acpi`/power mechanism opcode) + a
 host-testable ACPI table parser crate (RSDT/XSDT/MADT/FADT/DSDT headers),
 and power-off via ACPI PM1a or QEMU debug-exit / SBI SRST; QEMU microvm has
 limited ACPI tables, so verify what is available before promising a QEMU test.
-
-### kernel #40 — Frame cap finalisation O(total caps)
-`finalise_cap` calls `object::any_cap_to(kind)` (linear scan of every task
-CapTable, TCB embedded slots and standalone CNode tables) and then
-`destroy()` -> `revoke_object_everywhere()` for every Frame cap deletion;
-36k duplicate Frame caps on exec cost ~32 s. Suggested fix: pass
-`is_final` from `empty_slot_and_finalise`/`finalise_cap_value` and for leaf
-objects with no children in the MDB (Frame/PageTable) skip the global scan,
-or add a per-object cap refcount. Kernel files: `src/syscall.rs`
-(`finalise_cap`, `finalise_cap_value`, `empty_slot_and_finalise`),
-`src/object/lifecycle.rs` (`any_cap_to`, `destroy`,
-`revoke_object_everywhere`), `src/cspace.rs` (MDB helpers). Verify with
-three-arch ktest + `abi_check.py` + `idl_test` + `base_linux_regress.sh`.
 
 ### Optional follow-ups (not issues yet)
 - `OP_CHMOD` for overlay modes (issue #22 left it optional; `dump_upper`
