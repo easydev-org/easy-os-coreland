@@ -415,7 +415,7 @@ unsafe fn scan_virtio_devices() {
             // in QEMU (reading past offset 0 would raise a load access fault).
             #[cfg(target_arch = "riscv64")]
             let mut offs: [u64; 1] = [0];
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(not(target_arch = "riscv64"))]
             let mut offs: [u64; 8] = [0, 0x200, 0x400, 0x600, 0x800, 0xa00, 0xc00, 0xe00];
             let mut oi = 0usize;
             while oi < offs.len() {
