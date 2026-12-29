@@ -29,6 +29,12 @@ pub const OP_INFO: u32 = 4;
 /// layout; returns the caller's IRQHandler cap slot (x86 receiver slot) or an
 /// errno.
 pub const OP_IRQ_ISSUE: u32 = 5;
+/// PCI/ECAM configuration-space read (issue #17): word0 = bus<<24 | dev<<16 |
+/// func<<8 | reg (0..0xff), word1 = width (1/2/4) -> register value.
+pub const OP_PCI_READ: u32 = 6;
+/// Probe a PCI function (word0 = bus<<24 | dev<<16 | func<<8) -> config dword 0
+/// (vendor | device<<16) or ENOENT when absent.
+pub const OP_PCI_ENUM: u32 = 7;
 pub const PROTOCOL_VERSION: u64 = 1;
 
 /// One discovered platform device.
@@ -111,6 +117,22 @@ impl PlatformClient {
         }
     }
 
+    /// Read a PCI configuration-space register through the platform service's
+    /// ECAM mechanism (issue #17). `bus`/`dev`/`func` select the function,
+    /// `reg` is the 8-bit register offset (must fit `reg+width <= 0x1000` and
+    /// be naturally aligned), `width` is 1, 2 or 4.
+    pub fn pci_read(&self, bus: u8, dev: u8, func: u8, reg: u8, width: u8) -> Result<u32, u32> {
+        let w = ((bus as u64) << 24) | ((dev as u64) << 16) | ((func as u64) << 8) | reg as u64;
+        self.call(OP_PCI_READ, &[w, width as u64]).map(|v| v as u32)
+    }
+
+    /// Enumerate one PCI function: returns its config-space dword 0
+    /// (`vendor | device << 16`) or `ENOENT` when no device answers.
+    pub fn pci_enum(&self, bus: u8, dev: u8, func: u8) -> Result<u32, u32> {
+        let w = ((bus as u64) << 24) | ((dev as u64) << 16) | ((func as u64) << 8);
+        self.call(OP_PCI_ENUM, &[w]).map(|v| v as u32)
+    }
+
     /// Get the owned MMIO Frame cap of the device with virtio `did`.
     pub fn device_by_id(&self, did: u8) -> Result<Frame, u32> {
         let m = self.ep.call(OP_DEVICE_BY_ID as u64, &[did as u64]);
@@ -137,7 +159,8 @@ mod tests {
 
     #[test]
     fn opcodes_stable() {
-        assert_eq!((IF_PLATFORM, OP_DEVICE_COUNT, OP_DEVICE_BY_ID, OP_LIST, OP_INFO, OP_IRQ_ISSUE),
-                   (22, 1, 2, 3, 4, 5));
+        assert_eq!((IF_PLATFORM, OP_DEVICE_COUNT, OP_DEVICE_BY_ID, OP_LIST, OP_INFO, OP_IRQ_ISSUE,
+                    OP_PCI_READ, OP_PCI_ENUM),
+                   (22, 1, 2, 3, 4, 5, 6, 7));
     }
 }

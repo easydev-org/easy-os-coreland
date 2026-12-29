@@ -25,6 +25,15 @@ pub const OP_INFO: u32 = 4;
 /// polarity; aarch64/riscv: bit0 = trigger), word2.. = arch payload.
 /// The issued IRQHandler cap is returned to the caller in its receive slot.
 pub const OP_IRQ_ISSUE: u32 = 5;
+/// PCI/ECAM configuration space access (issue #17): word0 = bus<<24 | dev<<16
+/// | func<<8 | offset (low 8 bits are the config-space register offset; the
+/// ECAM access must stay within the 4 KiB config page of the function).
+/// word1 = width (1, 2 or 4 bytes). Returns the register value, or EINVAL when
+/// out of range. `OP_PCI_ENUM` (7) returns the vendor/device of the function
+/// at (bus, dev, func) packed as vendor | device<<16, or ENOENT when the
+/// function is absent (vendor 0xffff).
+pub const OP_PCI_READ: u32 = 6;
+pub const OP_PCI_ENUM: u32 = 7;
 pub const PROTOCOL_VERSION: u64 = 1;
 pub const MAX_DEVICES: usize = 32;
 
@@ -82,6 +91,44 @@ pub const fn irq_trigger_words(irq: u16, trigger: bool, dest_slot: u16) -> [u64;
     [irq as u64, if trigger { 1 } else { 0 }, dest_slot as u64]
 }
 
+/// One PCI function address (bus/dev/func) and its config-space location.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PciAddr {
+    pub bus: u8,
+    pub dev: u8,
+    pub func: u8,
+}
+
+/// ECAM config-space offset of `addr`'s register `reg` inside a 4 KiB config
+/// page: ((bus << 8 | dev << 3 | func) << 12) + reg.
+pub const fn ecam_offset(addr: PciAddr, reg: u16) -> u64 {
+    let devfn = ((addr.dev as u64 & 0x1f) << 3) | (addr.func as u64 & 0x7);
+    (((addr.bus as u64) << 8) | devfn) << 12 | (reg as u64 & 0xfff)
+}
+
+/// True when the register access `[reg, reg+width)` stays inside one aligned
+/// PCI config dword window (seL4/libpci convention: 1/2/4-byte accesses at
+/// naturally aligned offsets inside 0x000..0x1000).
+pub const fn pci_access_ok(reg: u16, width: u8) -> bool {
+    if width != 1 && width != 2 && width != 4 { return false; }
+    if reg as u32 + width as u32 > 0x1000 { return false; }
+    (reg as u32) & (width as u32 - 1) == 0
+}
+
+/// Decode the `OP_PCI_READ` address word: bus[31:24], dev[23:16], func[15:8],
+/// reg[7:0].
+pub const fn decode_pci_word(w: u64) -> (PciAddr, u16) {
+    let addr = PciAddr { bus: (w >> 24) as u8, dev: (w >> 16) as u8, func: (w >> 8) as u8 };
+    (addr, (w & 0xff) as u16)
+}
+
+/// Pack vendor/device of a config-space dword 0: `vendor | device << 16`
+/// (returns None for an absent function: vendor 0xffff).
+pub const fn decode_vendor_device(dword0: u32) -> Option<u32> {
+    let vendor = dword0 & 0xffff;
+    if vendor == 0xffff { None } else { Some(dword0) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +147,24 @@ mod tests {
         assert_eq!(inv.at(9), None);
         assert_eq!(inv.info_word() & 0xffff, 3);
         assert_eq!(inv.info_word() >> 16, PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn pci_ecam_addressing() {
+        let a = PciAddr { bus: 0, dev: 2, func: 0 };
+        assert_eq!(ecam_offset(a, 0), 0x10000);
+        assert_eq!(ecam_offset(PciAddr { bus: 1, dev: 0, func: 1 }, 0x18), 0x101018);
+        let (addr, reg) = decode_pci_word((0x0100_0000u64 << 0) | (2 << 16) | (0 << 8) | 0x10);
+        assert_eq!(addr, PciAddr { bus: 1, dev: 2, func: 0 });
+        assert_eq!(reg, 0x10);
+        assert!(pci_access_ok(0x10, 4));
+        assert!(pci_access_ok(0x12, 2));
+        assert!(pci_access_ok(0x13, 1));
+        assert!(!pci_access_ok(0x12, 4));
+        assert!(!pci_access_ok(0x1000, 1));
+        assert!(!pci_access_ok(0, 3));
+        assert_eq!(decode_vendor_device(0x1af4_1000), Some(0x1af4_1000));
+        assert_eq!(decode_vendor_device(0xffff_ffff), None);
     }
 
     #[test]

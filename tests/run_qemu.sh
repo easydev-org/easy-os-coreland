@@ -91,7 +91,7 @@ cat > "$OUT/run.sh" <<RUN
 cd \$(dirname \$0)
 rm -f qmp.sock shot.ppm serial.log
 qemu-system-x86_64 \
-  -machine microvm,accel=kvm -cpu host -smp 2 -m 1G -nographic -no-reboot \
+  -machine microvm,pcie=on,accel=kvm -cpu host -smp 2 -m 1G -nographic -no-reboot \
   -global virtio-mmio.force-legacy=false -device virtio-gpu-device,xres=1024,yres=768 \
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -drive id=hd0,file=disk.img,if=none,format=raw \

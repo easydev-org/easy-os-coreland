@@ -139,6 +139,14 @@ DTB virtio scan coverage lives in `easy-os-kernel`'s ktest workflow
   prefix, whiteouts a lower source dir). Host tests cover symlink
   create/readlink/stat/dump and dir rename; QEMU `vfsprobe` exercises
   `OP_SYMLINK` + `readlink` + `dump_overlay` end to end.
+* **platform PCI/ECAM (issue #17)** — `init` retypes the first 4 KiB ECAM
+  config-space Frame (0xe000_0000, QEMU microvm `pcie=on`) from the ECAM
+  device untyped before the virtio scan and grants it to `platform`;
+  `platform` maps it at `ECAM_VA` and serves `OP_PCI_READ (6)` (config read
+  1/2/4 bytes, alignment/range checked) and `OP_PCI_ENUM (7)` (vendor|device,
+  ENOENT when absent); `PlatformClient::pci_read/pci_enum` + host tests in
+  `platform/src/lib.rs`. QEMU `dynprobe` enumerates 00:00.0 (1b36:0008 host
+  bridge), checks class 0x06 and rejects an unaligned read.
 * **platform service** — `platform` exposes the virtio-mmio device inventory
   (`IF_PLATFORM = 22`, `OP_DEVICE_BY_ID` returns the MMIO Frame cap, `OP_IRQ_ISSUE`
   issues an IRQHandler via the root task's `IF_INIT_CTL OP_IRQ_ISSUE`); every

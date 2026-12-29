@@ -16,7 +16,17 @@ mod service;
 
 use easyrt as e;
 use easy_svc::{session, startup, Request, Server};
-use platform::{Inventory, OP_DEVICE_BY_ID, OP_DEVICE_COUNT, OP_INFO, OP_IRQ_ISSUE, OP_LIST};
+use platform::{Inventory, OP_DEVICE_BY_ID, OP_DEVICE_COUNT, OP_INFO, OP_IRQ_ISSUE, OP_LIST,
+               OP_PCI_ENUM, OP_PCI_READ};
+
+/// Fixed VA where the platform service maps the PCI ECAM config-space Frame
+/// (one 4 KiB page covering the first 256 PCI buses x 32 dev x 8 func would be
+/// 1 GiB; the x86 microvm exposes a 256 MiB ECAM window at 0xe000_0000, so the
+/// service maps the 2 MiB-aligned window as needed via the device untyped).
+#[cfg(target_arch = "riscv64")]
+const ECAM_VA: u64 = 0x3E_8000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+const ECAM_VA: u64 = 0x7100_0000_0000;
 
 struct PlatformSrv {
     inv: Inventory,
@@ -25,6 +35,10 @@ struct PlatformSrv {
     nframes: usize,
     /// seL4 IRQControl capability (delegated by init; slot 3).
     irq_control: u64,
+    /// PCI ECAM config-space base VA (0 = no ECAM).
+    ecam_va: u64,
+    /// Size in bytes of the mapped ECAM window (0 = none).
+    ecam_len: u64,
 }
 
 impl Server for PlatformSrv {
@@ -80,6 +94,41 @@ impl Server for PlatformSrv {
                     }
                 }
             },
+            OP_PCI_READ => {
+                let (addr, reg) = platform::decode_pci_word(req.word(0));
+                let width = req.word(1) as u8;
+                if self.ecam_va == 0 || !platform::pci_access_ok(reg, width) {
+                    Err(easy_svc::errno::EINVAL)
+                } else {
+                    let off = platform::ecam_offset(addr, reg);
+                    if off + width as u64 > self.ecam_len {
+                        Err(easy_svc::errno::EINVAL)
+                    } else {
+                        let p = (self.ecam_va + off) as *const u8;
+                        let v: u32 = unsafe {
+                            match width {
+                                1 => core::ptr::read_volatile(p) as u32,
+                                2 => core::ptr::read_volatile(p as *const u16) as u32,
+                                _ => core::ptr::read_volatile(p as *const u32),
+                            }
+                        };
+                        Ok(v as u64)
+                    }
+                }
+            }
+            OP_PCI_ENUM => {
+                if self.ecam_va == 0 { Err(easy_svc::errno::ENOSYS) } else {
+                    let (addr, _) = platform::decode_pci_word(req.word(0));
+                    let off = platform::ecam_offset(addr, 0);
+                    if off + 4 > self.ecam_len { Err(easy_svc::errno::EINVAL) } else {
+                        let d0 = unsafe { core::ptr::read_volatile((self.ecam_va + off) as *const u32) };
+                        match platform::decode_vendor_device(d0) {
+                            Some(v) => Ok(v as u64),
+                            None => Err(easy_svc::errno::ENOENT),
+                        }
+                    }
+                }
+            }
             _ => Err(easy_svc::errno::ENOSYS),
         };
         session::Action::Reply(session::reply_result(r))
@@ -124,8 +173,33 @@ fn main() -> ! {
                 break;
             }
         }
+        // Optional PCI ECAM window: startup env `ECAM_BASE=<pa>` plus one
+        // device Frame cap at startup slot `3 + nframes` (a 4 KiB ECAM config
+        // page from the device untyped covering ECAM_BASE, mapped here; for
+        // buses beyond the first page the caller uses OP_PCI_READ offsets
+        // within the mapped window). Absent on platforms without ECAM.
+        let mut ecam_va = 0u64;
+        let mut ecam_len = 0u64;
+        let mut have_ecam = false;
+        for i in 0..32 {
+            let mut buf = [0u8; 64];
+            let n = startup::env(i, &mut buf);
+            if n == 0 { break; }
+            if let Some(rest) = buf[..n].strip_prefix(b"ECAM_BASE=") {
+                have_ecam = rest.iter().any(|c| c.is_ascii_digit());
+            }
+        }
+        if have_ecam {
+            let cap = startup::cap_slot(3 + nframes).unwrap_or(0);
+            if cap != 0 && e::debug_cap_identify(cap) == 1 {
+                if easy_svc::caps::frame_map(cap, e::SELF_VSPACE, ECAM_VA, e::CAP_READ_WRITE, 0).is_ok() {
+                    ecam_va = ECAM_VA;
+                    ecam_len = 4096;
+                }
+            }
+        }
         // Satisfy the inventory-order frame lookup.
-        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control })
+        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control, ecam_va, ecam_len })
     }
 }
 

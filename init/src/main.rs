@@ -290,6 +290,9 @@ fn device_untyped_slot_at(paddr: u64) -> Option<u64> {
 struct VirtioDev { did: u8, frame: u64, window_off: u64 }
 static mut VIRTIO_DEVS: [VirtioDev; 32] = [VirtioDev { did: 0, frame: 0, window_off: 0 }; 32];
 static mut VIRTIO_N: usize = 0;
+/// PCI ECAM config-space Frame (first 4 KiB page at 0xe000_0000), retyped from
+/// the ECAM device untyped BEFORE the virtio scan consumes its free_index.
+static mut ECAM_FRAME: u64 = 0;
 
 /// Scan the seL4 device untypeds for virtio-mmio windows: retype one 4 KiB
 /// Frame per device untyped page, Page_Map it temporarily with device
@@ -1237,6 +1240,26 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                     k += 1;
                 }
             }
+            // Optional PCI ECAM config-space page (issue #17): on x86 the
+            // platform ECAM window starts at 0xe000_0000; if a device untyped
+            // covers it, retype one 4 KiB Frame from it and grant it after the
+            // virtio device frames. platform reads `ECAM_BASE` to map it.
+            #[cfg(target_arch = "x86_64")]
+            {
+                // Grant the 4 KiB ECAM config-space Frame retyped at boot
+                // (covers bus 0 device 0 function 0). platform maps it at
+                // ECAM_VA and serves OP_PCI_ENUM/OP_PCI_READ for that window.
+                if k < 32 && ngranted < granted.len() && ECAM_FRAME != 0 {
+                    let slot = 64 + k as u64;
+                    if e::cnode_copy(slot, CHILD_CNODE_DEPTH, e::SELF_CNODE, ECAM_FRAME,
+                                     e::ROOT_DEPTH as u64,
+                                     e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode).is_ok() {
+                        granted[ngranted] = slot;
+                        ngranted += 1;
+                        k += 1;
+                    }
+                }
+            }
         }
 
         // Startup page frame: argv/env/cap list. argv[0] is always the service
@@ -1296,6 +1319,7 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         // forwarded yet (drivers still receive them directly from init).
         let mut plat_buf = [0u8; 256];
         let mut plat_len = 0usize;
+        let mut ecam_env_buf = [0u8; 32];
         if svc.name == b"platform" {
             let mut first = true;
             let mut put = |b: u8, len: &mut usize| { if *len < plat_buf.len() { plat_buf[*len] = b; *len += 1; } };
@@ -1317,6 +1341,15 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
             }
             put(0, &mut plat_len);
             if nenv < 32 { envs[nenv] = &plat_buf[..plat_len]; nenv += 1; }
+            // Tell platform the ECAM window base when one was granted.
+            #[cfg(target_arch = "x86_64")]
+            if device_untyped_slot_at(0xe000_0000).is_some() && nenv < 32 {
+                let mut el = 0usize;
+                for &b in b"ECAM_BASE=0xe0000000" { ecam_env_buf[el] = b; el += 1; }
+                ecam_env_buf[el] = 0; el += 1;
+                envs[nenv] = &ecam_env_buf[..el];
+                nenv += 1;
+            }
         }
         if svc.rootfs_hash != 0 {
             let mut put = |s: &[u8]| { for &b in s { if rfs_len < rfs_buf.len() { rfs_buf[rfs_len] = b; rfs_len += 1; } } };
@@ -1904,6 +1937,17 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
 fn main() -> ! {
     unsafe {
         e::console_write(b"[init] boot: disk-only (seL4 boot model, no boot payload)\n");
+        // Issue #17: grab the first ECAM config page before the virtio scan
+        // walks the same huge device untyped (Untyped_Retype allocates from
+        // free_index, so the first retype lands at 0xe000_0000).
+        #[cfg(target_arch = "x86_64")]
+        {
+            if let Some(ut) = device_untyped_slot_at(0xe000_0000) {
+                if let Ok(fr) = caps::create_frame_from(ut) {
+                    ECAM_FRAME = fr;
+                }
+            }
+        }
         scan_virtio_devices();
         let dev_frame = match virtio_device_frame(2) {
             Some(f) => f,

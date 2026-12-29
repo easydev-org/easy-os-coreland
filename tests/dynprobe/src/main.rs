@@ -228,6 +228,41 @@ fn main() -> ! {
             }
             e::console_write(b"[dynprobe] PlatformClient ok devices="); put_num(n as u64);
             e::console_write(b"\n");
+            // Issue #17: PCI/ECAM configuration-space enumeration through the
+            // platform service (x86 microvm with pcie=on exposes ECAM at
+            // 0xe000_0000). Probe bus 0 devices; report whether ECAM is present.
+            let mut pci_found = 0u64;
+            let mut pci_vendor = 0u64;
+            for dev in 0u8..32 {
+                match pl.pci_enum(0, dev, 0) {
+                    Ok(d0) => {
+                        if d0 & 0xffff != 0xffff {
+                            pci_found += 1;
+                            pci_vendor = (d0 & 0xffff) as u64;
+                            // Read the header-type/class register (offset 0x08)
+                            // as a 4-byte config read through the same ECAM path.
+                            if let Ok(_cl) = pl.pci_read(0, dev, 0, 0x08, 4) { pci_vendor |= 0; }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if pci_found > 0 {
+                // QEMU microvm pcie=on: host bridge at 00:00.0 (1b36:0008).
+                // Verify the enumerated vendor/device through a config-space
+                // read of offset 0 (dword 0) and the class register.
+                let d0 = match pl.pci_read(0, 0, 0, 0x00, 4) { Ok(v) => v, Err(_) => fail(b"pci read d0") };
+                if d0 & 0xffff != 0x1b36 || (d0 >> 16) != 0x0008 { fail(b"pci vendor/device"); }
+                let class = match pl.pci_read(0, 0, 0, 0x08, 4) { Ok(v) => v, Err(_) => fail(b"pci read class") };
+                if (class >> 24) != 0x06 { fail(b"pci class base"); }
+                // Unaligned 4-byte read must be rejected.
+                if pl.pci_read(0, 0, 0, 0x02, 4) != Err(easy_svc::errno::EINVAL) { fail(b"pci unaligned"); }
+                e::console_write(b"[dynprobe] platform pci ecam ok devices="); put_num(pci_found);
+                e::console_write(b" vendor0="); put_num(pci_vendor);
+                e::console_write(b"\n");
+            } else {
+                e::console_write(b"[dynprobe] platform pci ecam absent\n");
+            }
             // IRQ routing mechanism outside init: issue an IRQHandler via the
             // platform service's delegated IRQControl cap.
             let words = if cfg!(target_arch = "x86_64") {
