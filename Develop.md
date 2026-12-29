@@ -1,14 +1,14 @@
-# develop.md — easy-os-coreland handoff
+# Develop.md — easy-os-coreland developer guide
 
-This document is the handoff note for the `easy-os-coreland` repository (and
-its sibling `easy-os-kernel`). It records the repository layout, goals,
+This document is for developers working on the `easy-os-coreland` repository
+(and its sibling `easy-os-kernel`). It records the repository layout, goals,
 current state, verification commands, completed work, open issues, and the
 next concrete steps.
 
 Last updated: 2026-12-29
 Branch: `main`
 HEAD: `04a80da` (`platform: PCI/ECAM config-space read/enum opcodes + init ECAM
-frame grant (issue #17)`)
+frame grant (issue #17)`; plus this `Develop.md`)
 
 ## 1. Repository overview
 
