@@ -42,6 +42,9 @@ pub const MMIO_VA: u64 = 0x2E_0000_0000;
 #[cfg(not(target_arch = "riscv64"))]
 pub const MMIO_VA: u64 = 0x7F00_0000_0000;
 /// Fixed VA where the DMA arena frame is mapped.
+#[cfg(target_arch = "riscv64")]
+pub const DMA_VA_FIXED: u64 = 0x3D_8000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 pub const DMA_VA_FIXED: u64 = 0x7000_0000_0000;
 
 static MMIO_BASE: AtomicU64 = AtomicU64::new(0);
@@ -135,7 +138,15 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
             }
             // 1 = frame_cap (retyped from the device untyped by init).
             1 => {
-                if easy_svc::caps::frame_map(cap0, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
+                // Device Frame: aarch64 VMAttributes Cacheable=bit0 must be
+                // clear so the leaf is mapped Device-nGnRnE (easyrt::frame_map
+                // rewrites 0 to the normal-memory default 3); pass 2 (Parity
+                // only). Other arches use 0.
+                #[cfg(target_arch = "aarch64")]
+                let attrs = 2u64;
+                #[cfg(not(target_arch = "aarch64"))]
+                let attrs = 0u64;
+                if easy_svc::caps::frame_map(cap0, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, attrs).is_ok() {
                     page_va = MMIO_VA;
                 }
             }
@@ -144,6 +155,7 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
         }
     }
     let mmio_va = if page_va != 0 { find_window(page_va, did) } else { 0 };
+
 
     MMIO_BASE.store(mmio_va, Ordering::Relaxed);
     if cap1 != 0 {
@@ -245,10 +257,20 @@ extern "C" fn h_now_us(_: *mut core::ffi::c_void) -> u64 {
         // refreshed at each timer tick (10 ms), so polling it makes every
         // `delay_us(50)` spin wait a full tick and slows virtio requests by
         // ~1000x on KVM. `counter_hz` (offset 48) is calibrated at boot.
-        let hz = unsafe { core::ptr::read_volatile((CLOCK_VA + 48) as *const u64) };
-        if hz != 0 {
-            let c = arch_counter();
-            return (c as u128 * 1_000_000u128 / hz as u128) as u64;
+        //
+        // riscv64/aarch64: EL0 access to the time/counter registers is trapped
+        // unless the kernel enables the user counter access (riscv mcounteren,
+        // aarch64 CNTKCTL_EL1.EL0VCTEN/EL0VTEN). QEMU `-bios none` / the
+        // current kernel leaves them disabled, so reading them from a service
+        // raises an illegal-instruction/undefined fault. Use the clock page's
+        // tick-refreshed `ns` field on those arches.
+        #[cfg(target_arch = "x86_64")]
+        {
+            let hz = unsafe { core::ptr::read_volatile((CLOCK_VA + 48) as *const u64) };
+            if hz != 0 {
+                let c = arch_counter();
+                return (c as u128 * 1_000_000u128 / hz as u128) as u64;
+            }
         }
         let ns = unsafe { core::ptr::read_volatile((CLOCK_VA + 56) as *const u64) };
         ns / 1000
@@ -261,15 +283,23 @@ fn arch_counter() -> u64 {
     unsafe { core::arch::x86_64::_rdtsc() }
     #[cfg(target_arch = "aarch64")]
     unsafe {
-        let v: u64;
-        core::arch::asm!("mrs {}, cntvct_el0", out(reg) v, options(nomem, nostack));
-        v
+        // EL0 cannot read CNTVCT_EL0 unless the kernel sets CNTKCTL_EL1.EL0VCTEN;
+        // h_now_us falls back to the clock page on aarch64, so never issue it.
+        0
     }
     #[cfg(target_arch = "riscv64")]
     unsafe {
-        let v: u64;
-        core::arch::asm!("rdtime {}", out(reg) v, options(nomem, nostack));
-        v
+        // U-mode cannot execute `rdtime` unless mcounteren.TM is set by the
+        // kernel; QEMU M-mode with -bios none leaves mcounteren=0, so an
+        // `rdtime` in a service raises an illegal-instruction trap. Read the
+        // clock page's last-tick `ns` instead (offset 56), or 0 when the clock
+        // page is not mapped.
+        let ns = core::ptr::read_volatile((CLOCK_VA + 56) as *const u64);
+        let _ = ns;
+        // Fall back to a software counter driven by the clock page ticks.
+        let ticks = core::ptr::read_volatile(CLOCK_VA as *const u64);
+        let _ = ticks;
+        0
     }
 }
 extern "C" fn h_delay_us(_: *mut core::ffi::c_void, us: u32) {

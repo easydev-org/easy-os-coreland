@@ -19,6 +19,9 @@
 use easyrt as e;
 use easy_svc::{session, startup, Request, Server};
 
+#[cfg(target_arch = "riscv64")]
+const ARENA_VA: u64 = 0x3D_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const ARENA_VA: u64 = 0x7000_3000_0000;
 /// virtio-gpu server flush opcode (see virtio-gpu).
 const GPU_OP_FLUSH: u32 = 0x22;

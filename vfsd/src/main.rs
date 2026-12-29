@@ -24,16 +24,25 @@ use easyrt as e;
 use easy_svc::fs::Lower;
 use easy_svc::{fs, fsd, session, startup, Request, Server};
 
+#[cfg(target_arch = "riscv64")]
+const SHM_VA: u64 = 0x3D_8000_2000;
+#[cfg(not(target_arch = "riscv64"))]
 const SHM_VA: u64 = 0x7000_0000_2000;
 /// Size of the shared session Frame (cap[4]); the path header (`SESS_HDR`)
 /// lives at its start, so a single forwarded request can carry at most
 /// `SHM_LEN - SESS_HDR` data bytes (the frame must never be overrun).
 const SHM_LEN: usize = 4096;
 const SHM_DATA_MAX: usize = SHM_LEN - fs::SESS_HDR;
+#[cfg(target_arch = "riscv64")]
+const ARENA_VA: u64 = 0x3D_9000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const ARENA_VA: u64 = 0x7000_1000_0000;
 const ARENA_FRAME_BYTES: u64 = 2 << 20;
 const ARENA_FRAMES: usize = 2;
 const ARENA_LEN: usize = 4 << 20;
+#[cfg(target_arch = "riscv64")]
+const PATHS_VA: u64 = 0x3D_A000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const PATHS_VA: u64 = 0x7000_2000_0000;
 /// Path storage: one 2 MiB Frame (issue #16: a real desktop needs >10 KiB of
 /// paths; 4 KiB was too small). Mapped at PATHS_VA.

@@ -32,6 +32,9 @@ use easy_svc::initctl::{SPAWN_FROM_MANIFEST, SPAWN_HAS_STARTUP};
 
 /// VA in init's VSpace where the active manifest read from the boot disk is
 /// mapped (one 2 MiB scratch frame).
+#[cfg(target_arch = "riscv64")]
+const DISK_MANIFEST_VA: u64 = 0x31_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const DISK_MANIFEST_VA: u64 = 0x88_0000_0000;
 
 /// Embedded manifest frame VA (the kernel maps root-task frames at fixed VAs
@@ -56,7 +59,13 @@ const HDR_FRAME_BYTES: u64 = 2 << 20;
 
 /// Fixed VAs in init's VSpace used while copying a clean service image frame
 /// into the per-spawn working frame (both 2 MiB aligned, below USER_TOP).
+#[cfg(target_arch = "riscv64")]
+const CLEAN_VA: u64 = 0x33_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const CLEAN_VA: u64 = 0x8A_0000_0000;
+#[cfg(target_arch = "riscv64")]
+const WORK_TMP_VA: u64 = 0x34_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const WORK_TMP_VA: u64 = 0x8B_0000_0000;
 
 static mut MANIFEST_VA: u64 = 0;
@@ -231,6 +240,9 @@ impl DynSvc {
 /// VAs in init's VSpace used to temporarily map each child image frame (one
 /// 2 MiB page per slot) while init reads the ELF segment bytes straight from
 /// the disk content store into it. No whole-image staging buffer exists.
+#[cfg(target_arch = "riscv64")]
+const IMG_LOAD_VA: u64 = 0x32_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const IMG_LOAD_VA: u64 = 0x89_0000_0000;
 
 /// Slot of the n-th device untyped in BootInfo (isDevice=1), if any.
@@ -285,6 +297,9 @@ static mut VIRTIO_N: usize = 0;
 /// registers at every 0x200-aligned window offset in the page. This selects
 /// devices by the virtio DeviceID (a hardware fact), not by BootInfo slot
 /// order (which is not part of the seL4 ABI).
+#[cfg(target_arch = "riscv64")]
+const VIRTIO_SCAN_VA: u64 = 0x35_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const VIRTIO_SCAN_VA: u64 = 0x7600_1000_0000;
 
 /// Collect all virtio-mmio windows inside one huge seL4 device untyped (e.g.
@@ -379,40 +394,54 @@ unsafe fn scan_virtio_devices() {
         let size = 1u64 << bits;
         if size <= 0x10000 {
             // Small device untyped: page-granular window scan (DT platforms).
-            let pages = size / 0x1000;
-            for _pg in 0..pages.min(16) {
-                if VIRTIO_N >= 32 { break; }
-                let frame = match caps::create_frame_from(slot) { Ok(f) => f, Err(_) => break };
-                let paddr = e::frame_get_address(frame).unwrap_or(0);
-                let page_va = VIRTIO_SCAN_VA + ((paddr >> 12) & 0x3f) * 0x1000;
-                if caps::frame_map(frame, e::SELF_VSPACE, page_va, e::CAP_READ_WRITE, 0).is_err() {
-                    let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
-                    continue;
-                }
-                let p = page_va as *const u32;
-                let mut off = 0u64;
-                while off < 0x1000 {
-                    let w = p.add((off / 4) as usize);
-                    let magic = core::ptr::read_volatile(w);
-                    let version = core::ptr::read_volatile(w.add(1));
-                    let did = core::ptr::read_volatile(w.add(2));
-                    if magic == 0x7472_6976 && version >= 2 && did != 0 {
-                        let copy = caps::alloc_slot();
-                        if e::cnode_copy(copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, frame,
-                                         e::ROOT_DEPTH as u64, e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
-                            && VIRTIO_N < 32
-                        {
-                            VIRTIO_DEVS[VIRTIO_N] = VirtioDev { did: did as u8, frame: copy, window_off: off };
-                            VIRTIO_N += 1;
-                        } else if VIRTIO_N >= 32 {
-                            let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
-                        }
-                    }
-                    off += 0x200;
-                }
-                let _ = e::frame_unmap(frame);
+            // Every 4 KiB device untyped is its own device window; retype one
+            // Frame per untyped and map it at a distinct scan VA. (The old
+            // loop retyped the same untyped `pages` times, which failed for
+            // size == 4 KiB and re-mapped identical pages at one VA.)
+            let _pages = size / 0x1000;
+            let frame = match caps::create_frame_from(slot) { Ok(f) => f, Err(_) => continue };
+            let paddr = e::frame_get_address(frame).unwrap_or(0);
+            // One scan slot per device untyped index so the VA is unique and
+            // never collides with an already-mapped scan page.
+            let page_va = VIRTIO_SCAN_VA + ((slot & 0x3f) * 0x1000);
+            if caps::frame_map(frame, e::SELF_VSPACE, page_va, e::CAP_READ_WRITE, 0).is_err() {
                 let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+                continue;
             }
+            let p = page_va as *const u32;
+            // On aarch64 the virtio-mmio windows are 0x200-strided inside a
+            // single 4 KiB device page; on riscv64 each window is its own
+            // 4 KiB page (0x1000 stride) and the rest of the page is unmapped
+            // in QEMU (reading past offset 0 would raise a load access fault).
+            #[cfg(target_arch = "riscv64")]
+            let mut offs: [u64; 1] = [0];
+            #[cfg(target_arch = "aarch64")]
+            let mut offs: [u64; 8] = [0, 0x200, 0x400, 0x600, 0x800, 0xa00, 0xc00, 0xe00];
+            let mut oi = 0usize;
+            while oi < offs.len() {
+                let mut off = offs[oi]; oi += 1;
+                let w = p.add((off / 4) as usize);
+                let magic = core::ptr::read_volatile(w);
+                if magic != 0x7472_6976 { continue; }
+                let version = core::ptr::read_volatile(w.add(1));
+                let did = core::ptr::read_volatile(w.add(2));
+                if magic == 0x7472_6976 && version >= 2 && did != 0 {
+                    let copy = caps::alloc_slot();
+                    if e::cnode_copy(copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, frame,
+                                     e::ROOT_DEPTH as u64, e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
+                        && VIRTIO_N < 32
+                    {
+                        VIRTIO_DEVS[VIRTIO_N] = VirtioDev { did: did as u8, frame: copy, window_off: off };
+                        VIRTIO_N += 1;
+                    } else if VIRTIO_N >= 32 {
+                        let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
+                    }
+                }
+                off += 0x200;
+            }
+            let _ = e::frame_unmap(frame);
+            let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
+            let _ = paddr;
         }
     }
     // Huge device untyped(s): one pass over the x86 microvm MMIO window
@@ -639,8 +668,14 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
     (s, provides)
 }
 
+#[cfg(target_arch = "riscv64")]
+const STORE_BUF_VA: u64 = 0x36_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const STORE_BUF_VA: u64 = 0x7500_0000_0000;
 /// Per-service BootInfo page VA (read-only in the child VSpace).
+#[cfg(target_arch = "riscv64")]
+const CHILD_BOOTINFO_VA: u64 = 0x37_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const CHILD_BOOTINFO_VA: u64 = 0x87_0000_0000;
 
 /// Map a frame cap into init's VSpace at a scratch VA, run `f` with the VA,
@@ -1113,6 +1148,9 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                 child_ut_bits = bits;
             }
         }
+        #[cfg(target_arch = "riscv64")]
+        let ipb_va = 0x20_3000_0000u64;
+        #[cfg(not(target_arch = "riscv64"))]
         let ipb_va = 0x80_3000_0000u64;
         if caps::frame_map(ipb, vspace, ipb_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'B'); }
 
@@ -1204,6 +1242,9 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         // Startup page frame: argv/env/cap list. argv[0] is always the service
         // name; argv[1..] come from the manifest, followed by NUL-separated env.
         let sp = match caps::create_frame() { Ok(v) => v, Err(_) => return fail_at(b'C') };
+        #[cfg(target_arch = "riscv64")]
+        let sp_va = 0x38_0000_1000u64;
+        #[cfg(not(target_arch = "riscv64"))]
         let sp_va = 0x7400_0000_1000u64;
         let sp_copy = caps::alloc_slot();
         if e::cnode_copy(sp_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, sp, e::ROOT_DEPTH as u64,
@@ -1341,8 +1382,26 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         let fault_cap = SVC_ST[idx].fault_cap;
         if e::tcb_set_sched_params(tcb, e::SELF_TCB, prio, prio, sc, fault_cap).is_err() { return fail_at(b'G'); }
         let sp_top = loader::STACK_BASE + loader::STACK_SIZE - 16;
-        if e::tcb_write_registers(tcb, false, 9,
-            &[svc.entry, sp_top, 0x202, 0, 0, 0, 0, 0, CHILD_BOOTINFO_VA]).is_err() { return fail_at(b'H'); }
+        // seL4 UserContext register order is architecture-specific:
+        //   x86_64:  [FaultIP, RSP, RFLAGS, ..., RDI(capReg)]  (9 words)
+        //   aarch64: [FaultIP, SP_EL0, SPSR, x0(capReg)]       (4 words)
+        //   riscv64: [FaultIP, ra, sp, gp, s0..s11, a0(capReg)] (17 words)
+        // The child's cap register carries the BootInfo VA.
+        #[cfg(target_arch = "x86_64")]
+        let init_regs: [u64; 9] = [svc.entry, sp_top, 0x202, 0, 0, 0, 0, 0, CHILD_BOOTINFO_VA];
+        #[cfg(target_arch = "aarch64")]
+        let init_regs: [u64; 4] = [svc.entry, sp_top, 0, CHILD_BOOTINFO_VA];
+        #[cfg(target_arch = "riscv64")]
+        let init_regs: [u64; 17] = {
+            let mut r = [0u64; 17];
+            r[0] = svc.entry; // FaultIP (mepc)
+            r[1] = 0;         // ra
+            r[2] = sp_top;    // sp
+            r[3] = 0;         // gp
+            r[16] = CHILD_BOOTINFO_VA; // a0
+            r
+        };
+        if e::tcb_write_registers(tcb, false, init_regs.len() as u64, &init_regs).is_err() { return fail_at(b'H'); }
         if e::tcb_resume(tcb).is_err() { return fail_at(b'I'); }
         SVC_ST[idx].tcb = tcb;
         SVC_ST[idx].present = true;
@@ -1476,7 +1535,7 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
             // Map the blob Frame and decode its header + raw ELF slice.
             if fs_cap == 0 { out[0] = reply_err(EINVAL_ERR); return 1; }
             let c = caps::alloc_slot();
-            let va = 0x8F_0000_0000u64;
+            let va = if cfg!(target_arch = "riscv64") { 0x39_0000_0000u64 } else { 0x8F_0000_0000u64 };
             // The blob may be a 2 MiB Frame: create the intermediate page
             // tables under `va` before Page_Map (4 KiB Frames are unaffected).
             // A fresh VA is required: 0x8E already has a 4 KiB PT leaf from
@@ -1557,7 +1616,7 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
             let src_copy = caps::alloc_slot();
             if e::cnode_copy(src_copy, e::ROOT_DEPTH as u64, e::SELF_CNODE, fs_cap, e::ROOT_DEPTH as u64,
                              e::CAP_READ, e::SELF_CNODE).is_err() { ok = false; break; }
-            let src_va = 0x8C_0000_0000u64;
+            let src_va = if cfg!(target_arch = "riscv64") { 0x3A_0000_0000u64 } else { 0x8C_0000_0000u64 };
             if caps::frame_map(src_copy, e::SELF_VSPACE, src_va, e::CAP_READ, 0).is_err() {
                 let _ = e::cnode_delete(src_copy, e::ROOT_DEPTH as u64);
                 ok = false; break;
@@ -1576,7 +1635,7 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
         }
         // Parse the ELF entry point (first 64 bytes) and load PT_LOAD
         // segments into the clean frames via IMG_LOAD_VA (writeable copy).
-        let hdr_va = 0x8C_0000_0000u64;
+        let hdr_va = if cfg!(target_arch = "riscv64") { 0x3A_0000_0000u64 } else { 0x8C_0000_0000u64 };
         let hcopy = caps::alloc_slot();
         let mut entry = name_hash_or_entry;
         let hdr_ok = e::cnode_copy(hcopy, e::ROOT_DEPTH as u64, e::SELF_CNODE, slots[0], e::ROOT_DEPTH as u64,
@@ -1604,7 +1663,7 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
         // Load segments: map each clean frame RW at IMG_LOAD_VA, read the
         // header's program headers from the source Frame (mapped read-only).
         let src_copy = caps::alloc_slot();
-        let src_va = if blob_mode { 0x8F_0000_0000u64 } else { 0x8C_0000_0000u64 };
+        let src_va = if cfg!(target_arch = "riscv64") { if blob_mode { 0x39_0000_0000u64 } else { 0x3A_0000_0000u64 } } else if blob_mode { 0x8F_0000_0000u64 } else { 0x8C_0000_0000u64 };
         if blob_mode {
             for level in 1u8..=2 {
                 if let Ok(pt) = caps::create_pagetable(level) {
@@ -1649,7 +1708,7 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
                         let dstoff = abs % fsz;
                         let seg = core::cmp::min(filesz - done, fsz - dstoff);
                         // Map destination frame writeable and copy.
-                        let dv_va = 0x8D_0000_0000u64;
+                        let dv_va = if cfg!(target_arch = "riscv64") { 0x3B_0000_0000u64 } else { 0x8D_0000_0000u64 };
                         let dc = caps::alloc_slot();
                         if e::cnode_copy(dc, e::ROOT_DEPTH as u64, e::SELF_CNODE, slots[fi], e::ROOT_DEPTH as u64,
                                          e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
@@ -1683,7 +1742,7 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
                  else if flags & SPAWN_FROM_MANIFEST != 0 { fs_cap } else { 0 };
         if sc != 0 {
         let c = caps::alloc_slot();
-        let va = 0x8E_0000_0000u64;
+        let va = if cfg!(target_arch = "riscv64") { 0x3C_0000_0000u64 } else { 0x8E_0000_0000u64 };
         if e::cnode_copy(c, e::ROOT_DEPTH as u64, e::SELF_CNODE, sc, e::ROOT_DEPTH as u64,
                          e::CAP_READ, e::SELF_CNODE).is_ok()
             && caps::frame_map(c, e::SELF_VSPACE, va, e::CAP_READ, 0).is_ok()
@@ -1859,7 +1918,22 @@ fn main() -> ! {
             e::console_write(b"[init] virtio-blk window not found\n");
             e::exit(1);
         }
-        if virtio_core::blk_dev::virtio_blk_init(easy_virtio::hal(), base as usize) != 0 {
+        // On DT platforms virtio-mmio devices are modern-only (version 2):
+        // Page_Map must use the non-cacheable/device attribute (aarch64
+        // VMAttributes Cacheable bit clear). easy_svc::caps::frame_map already
+        // handles the page-table levels; here we pass device attributes so the
+        // device sees our writes coherently.
+        {
+            let b = base as *const u32;
+            let magic = core::ptr::read_volatile(b);
+            let ver = core::ptr::read_volatile(b.add(1));
+            let did = core::ptr::read_volatile(b.add(2));
+            if magic != 0x7472_6976 || ver != 2 || did != 2 {
+                e::console_write(b"[init] virtio-blk mmio probe failed\n"); e::exit(1);
+            }
+        }
+        let irc = virtio_core::blk_dev::virtio_blk_init(easy_virtio::hal(), base as usize);
+        if irc != 0 {
             e::console_write(b"[init] virtio-blk init failed\n");
             e::exit(1);
         }

@@ -61,6 +61,9 @@ pub const OP_WRITE_BLK: u32 = 0x7F;
 /// caller-supplied Frame (extra cap 0): `words = [hash, off, len]`.
 pub const OP_GET_FRAME: u32 = 0x81;
 /// Fixed VA in the store server's VSpace where the caller Frame is mapped.
+#[cfg(target_arch = "riscv64")]
+pub const STORE_FRAME_VA: u64 = 0x36_2000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 pub const STORE_FRAME_VA: u64 = 0x7500_2000_0000;
 
 /// Error codes returned by the store (match `easy_svc::errno`).

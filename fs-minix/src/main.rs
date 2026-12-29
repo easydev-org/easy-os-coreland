@@ -54,6 +54,9 @@ impl Server for MinixSrv {
     }
 }
 
+#[cfg(target_arch = "riscv64")]
+const IMAGE_VA: u64 = 0x3D_8000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const IMAGE_VA: u64 = 0x7000_0000_0000;
 const IMAGE_SIZE: usize = 16 << 20;
 

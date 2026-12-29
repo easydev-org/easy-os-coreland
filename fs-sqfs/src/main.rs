@@ -14,6 +14,9 @@
 use easyrt as e;
 use easy_svc::{fsd, session, startup, Request, Server};
 
+#[cfg(target_arch = "riscv64")]
+const IMAGE_VA: u64 = 0x3D_8000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const IMAGE_VA: u64 = 0x7000_0000_0000;
 
 struct FrameImg { base: *const u8, len: usize }

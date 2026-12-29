@@ -21,6 +21,9 @@ use easy_svc::{fsd, session, startup, Request, Server};
 /// inline `OP_GET` path was capped at 896 bytes per RPC and forced a separate
 /// store IPC plus head/tail block requests for every chunk.
 const BLOB_WIN_BYTES: usize = 2 << 20;
+#[cfg(target_arch = "riscv64")]
+const BLOB_WIN_VA: u64 = 0x3D_C000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const BLOB_WIN_VA: u64 = 0x7000_8000_0000;
 
 struct StoreBlob { ep: u64, frame: u64, win: *mut u8 }
@@ -55,8 +58,14 @@ impl fs_image::BlobReader for StoreBlob {
 static mut ROOTFS_HASH: u64 = 0;
 static mut ROOTFS_LEN: u64 = 0;
 
+#[cfg(target_arch = "riscv64")]
+const IMAGE_VA: u64 = 0x3D_8000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const IMAGE_VA: u64 = 0x7000_0000_0000;
 /// Contiguous VA for the BlobFs metadata cache arena (N x 2 MiB frames).
+#[cfg(target_arch = "riscv64")]
+const CACHE_VA: u64 = 0x3D_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const CACHE_VA: u64 = 0x7000_4000_0000;
 const CACHE_FRAME_BYTES: u64 = 2 << 20;
 const CACHE_FRAMES: usize = 4;

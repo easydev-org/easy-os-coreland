@@ -28,6 +28,9 @@ const OP_INFO: u32 = 0x10;
 const OP_TX: u32 = 0x11;
 const OP_RX: u32 = 0x12;
 
+#[cfg(target_arch = "riscv64")]
+const SCRATCH_VA: u64 = 0x3D_4000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const SCRATCH_VA: u64 = 0x7000_5000_0000;
 const CLOCK_VA: u64 = if cfg!(target_arch = "riscv64") { 0x23_0000_0000 } else { 0x80_2000_0000 };
 

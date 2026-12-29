@@ -39,6 +39,7 @@ members = [
     "tests/dynprobe",
     "tests/dynchild",
     "tests/vfsprobe",
+    "tests/archprobe",
 ]
 
 [profile.release]
