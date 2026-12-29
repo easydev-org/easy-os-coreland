@@ -282,6 +282,73 @@ fn device_untyped_slot_at(paddr: u64) -> Option<u64> {
     }
 }
 
+/// ACPI discovery for `platform` (issue #19): the RSDP lives in the legacy
+/// BIOS area (0xf0000..0x100000, 16-byte aligned; seL4 `acpi_get_rsdp`). init
+/// scans the BIOS device untyped, validates the ACPI 1.0 checksum, and reads
+/// the XSDT/RSDT physical address from the RSDP. It returns
+/// `(rsdp_pa, table_root_pa)` where `table_root_pa` is the XSDT (ACPI 2.0+)
+/// or RSDT (ACPI 1.0) physical address; `(0, 0)` when no ACPI is present.
+#[cfg(target_arch = "x86_64")]
+unsafe fn acpi_discover() -> (u64, u64) {
+    const BIOS_SCAN_VA: u64 = 0x88_4000_0000;
+    let ut = match device_untyped_slot_at(0xf0000) { Some(s) => s, None => return (0, 0) };
+    let mut found = (0u64, 0u64);
+    // Keep every retyped Frame cap alive until the scan finishes: seL4
+    // Untyped_Retype resets a childless untyped (freeIndex = 0), so deleting
+    // each Frame before retyping the next would return page 0 again.
+    let mut frames = [0u64; 16];
+    let mut nf = 0usize;
+    for pg in 0..16u64 {
+        let frame = match caps::create_frame_from(ut) { Ok(f) => f, Err(_) => break };
+        frames[nf] = frame;
+        nf += 1;
+        let pa = e::frame_get_address(frame).unwrap_or(0);
+        if pa == 0 { break; }
+        let va = BIOS_SCAN_VA + pg * 0x1000;
+        if caps::frame_map(frame, e::SELF_VSPACE, va, e::CAP_READ, 0).is_err() { continue; }
+        let p = va as *const u8;
+        let mut off = 0usize;
+        while off + 20 <= 0x1000 {
+            let sig = core::slice::from_raw_parts(p.add(off), 8);
+            if sig == b"RSD PTR " {
+                let mut sum: u8 = 0;
+                for i in 0..20 { sum = sum.wrapping_add(*p.add(off + i)); }
+                if sum == 0 {
+                    let rev = *p.add(off + 15);
+                    let rd32 = |o: usize| -> u32 {
+                        u32::from_le_bytes([*p.add(off + o), *p.add(off + o + 1),
+                                            *p.add(off + o + 2), *p.add(off + o + 3)])
+                    };
+                    let rd64 = |o: usize| -> u64 {
+                        let lo = rd32(o) as u64;
+                        let hi = rd32(o + 4) as u64;
+                        lo | (hi << 32)
+                    };
+                    let table_root = if rev >= 2 { rd64(24) } else { rd32(16) as u64 };
+                    found = (pa + off as u64, table_root);
+                    break;
+                }
+            }
+            off += 16;
+        }
+        let _ = e::frame_unmap(frame);
+        if found.0 != 0 { break; }
+    }
+    for i in 0..nf { let _ = e::cnode_delete(frames[i], e::ROOT_DEPTH as u64); }
+    found
+}
+
+/// Write `LABEL=<16 hex digits>\0` into `buf`; returns the length written.
+#[cfg(target_arch = "x86_64")]
+fn put_hex_env(buf: &mut [u8; 96], label: &[u8], v: u64) -> usize {
+    let mut pos = 0usize;
+    for &b in label { if pos < buf.len() { buf[pos] = b; pos += 1; } }
+    let mut h = [0u8; 16];
+    for i in 0..16 { let n = ((v >> (60 - i * 4)) & 0xf) as u8; h[i] = if n < 10 { b'0' + n } else { b'a' + n - 10 }; }
+    for &b in &h { if pos < buf.len() { buf[pos] = b; pos += 1; } }
+    if pos < buf.len() { buf[pos] = 0; pos += 1; }
+    pos
+}
 /// A scanned virtio-mmio device: the virtio DeviceID and the 4 KiB Frame cap
 /// retyped from the seL4 device untyped that covers its MMIO window. init
 /// keeps these Frames in its own CNode and copies one to each driver that
@@ -293,6 +360,15 @@ static mut VIRTIO_N: usize = 0;
 /// PCI ECAM config-space Frame (first 4 KiB page at 0xe000_0000), retyped from
 /// the ECAM device untyped BEFORE the virtio scan consumes its free_index.
 static mut ECAM_FRAME: u64 = 0;
+/// ACPI RSDP physical address + XSDT/RSDT physical address (issue #19),
+/// discovered by `acpi_discover()` at platform spawn and passed to `platform`
+/// via the `ACPI_RSDP_PA` / `ACPI_ROOT_PA` startup env.
+static mut ACPI_RSDP_PA: u64 = 0;
+static mut ACPI_ROOT_PA: u64 = 0;
+/// Physical base of the ACPI table region granted to `platform` (0 = none).
+static mut ACPI_TABLE_BASE: u64 = 0;
+/// True when the GED register page Frame was granted to `platform`.
+static mut ACPI_GED_FRAME_GRANTED: bool = false;
 
 /// Scan the seL4 device untypeds for virtio-mmio windows: retype one 4 KiB
 /// Frame per device untyped page, Page_Map it temporarily with device
@@ -1260,6 +1336,77 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                     }
                 }
             }
+            // ACPI discovery + power management (issue #19): the ACPI tables
+            // live in a small reserved region at the top of RAM (QEMU microvm:
+            // 0x3fffc000..0x40000000, 4 pages) and the hw-reduced ACPI GED
+            // reset/sleep registers in page 0xfea0_0000. init retypes those
+            // pages as 4 KiB Frames from their device untypeds (the ACPI
+            // region untyped is page-granular: retyping its pages in order
+            // yields them) and grants the Frames to `platform`, which maps
+            // them read/write. `ACPI_RSDP_PA` / `ACPI_ROOT_PA` / `ACPI_TABLE_BASE`
+            // / `GED_BASE` env tell platform the physical addresses.
+            #[cfg(target_arch = "x86_64")]
+            {
+                let (rsdp_pa, root_pa) = acpi_discover();
+                ACPI_RSDP_PA = rsdp_pa;
+                ACPI_ROOT_PA = root_pa;
+                if rsdp_pa != 0 && root_pa != 0 {
+                    // ACPI table region: the page-aligned 16 KiB block that
+                    // contains the XSDT/RSDT (retype its 4 pages in order).
+                    let table_base = (root_pa & !0xfff) & !0x3fff;
+                    ACPI_TABLE_BASE = table_base;
+                    // The ACPI table untyped is page-granular and may span
+                    // more than the 4-page block (e.g. 16 KiB at 0x3fffc000):
+                    // grant its pages in order; they map contiguously at
+                    // ACPI_VA + p*0x1000. Grant enough pages to cover the
+                    // whole untyped (capped at 8), since the XSDT/DSDT/FADT
+                    // can sit anywhere inside it.
+                    if let Some(ut) = device_untyped_slot_at(table_base) {
+                        let mut n_pages = 4u64;
+                        // The untyped descriptor's size gives the page count.
+                        let (ustart, uend) = e::bootinfo_region(e::BI_UNTYPED);
+                        let _ = ustart;
+                        for i in 0..(uend.saturating_sub(e::bootinfo_region(e::BI_UNTYPED).0)).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64) {
+                            let (base, bits, dev) = e::bootinfo_untyped_desc(i as usize);
+                            if dev && bits < 64 && base <= table_base && table_base < base + (1u64 << bits) {
+                                let pages = (1u64 << bits) >> 12;
+                                if pages > 0 && pages <= 16 { n_pages = pages; }
+                                break;
+                            }
+                        }
+                        if n_pages > 8 { n_pages = 8; }
+                        for _ in 0..n_pages {
+                            if k >= 32 || ngranted >= granted.len() { break; }
+                            if let Ok(fr) = caps::create_frame_from(ut) {
+                                let slot = 64 + k as u64;
+                                if e::cnode_copy(slot, CHILD_CNODE_DEPTH, e::SELF_CNODE, fr,
+                                                 e::ROOT_DEPTH as u64,
+                                                 e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode).is_ok() {
+                                    granted[ngranted] = slot;
+                                    ngranted += 1;
+                                    k += 1;
+                                }
+                            }
+                        }
+                    }
+                    // GED register page (hw-reduced ACPI reset/sleep).
+                    if k < 32 && ngranted < granted.len() {
+                        if let Some(ut) = device_untyped_slot_at(0xfea0_0000) {
+                            if let Ok(fr) = caps::create_frame_from(ut) {
+                                let slot = 64 + k as u64;
+                                if e::cnode_copy(slot, CHILD_CNODE_DEPTH, e::SELF_CNODE, fr,
+                                                 e::ROOT_DEPTH as u64,
+                                                 e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode).is_ok() {
+                                    granted[ngranted] = slot;
+                                    ngranted += 1;
+                                    k += 1;
+                                    ACPI_GED_FRAME_GRANTED = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Startup page frame: argv/env/cap list. argv[0] is always the service
@@ -1320,6 +1467,10 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         let mut plat_buf = [0u8; 256];
         let mut plat_len = 0usize;
         let mut ecam_env_buf = [0u8; 32];
+        let mut acpi_rsdp_buf = [0u8; 96];
+        let mut acpi_root_buf = [0u8; 96];
+        let mut acpi_table_buf = [0u8; 96];
+        let mut acpi_ged_buf = [0u8; 96];
         if svc.name == b"platform" {
             let mut first = true;
             let mut put = |b: u8, len: &mut usize| { if *len < plat_buf.len() { plat_buf[*len] = b; *len += 1; } };
@@ -1349,6 +1500,31 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                 ecam_env_buf[el] = 0; el += 1;
                 envs[nenv] = &ecam_env_buf[..el];
                 nenv += 1;
+            }
+            // ACPI table physical addresses for platform (issue #19):
+            //   ACPI_RSDP_PA=<pa>      RSDP in the BIOS area (0 = no ACPI)
+            //   ACPI_TABLE_BASE=<pa>   page-aligned 16 KiB ACPI table block
+            //   ACPI_GED_BASE=<pa>     GED register page (reset/sleep)
+            #[cfg(target_arch = "x86_64")]
+            if ACPI_RSDP_PA != 0 && nenv < 32 {
+                let el = put_hex_env(&mut acpi_rsdp_buf, b"ACPI_RSDP_PA=", ACPI_RSDP_PA);
+                envs[nenv] = &acpi_rsdp_buf[..el];
+                nenv += 1;
+                if ACPI_ROOT_PA != 0 && nenv < 32 {
+                    let lr = put_hex_env(&mut acpi_root_buf, b"ACPI_ROOT_PA=", ACPI_ROOT_PA);
+                    envs[nenv] = &acpi_root_buf[..lr];
+                    nenv += 1;
+                }
+                if ACPI_TABLE_BASE != 0 && nenv < 32 {
+                    let l2 = put_hex_env(&mut acpi_table_buf, b"ACPI_TABLE_BASE=", ACPI_TABLE_BASE);
+                    envs[nenv] = &acpi_table_buf[..l2];
+                    nenv += 1;
+                }
+                if ACPI_GED_FRAME_GRANTED && nenv < 32 {
+                    let l3 = put_hex_env(&mut acpi_ged_buf, b"ACPI_GED_BASE=", 0xfea0_0000);
+                    envs[nenv] = &acpi_ged_buf[..l3];
+                    nenv += 1;
+                }
             }
         }
         if svc.rootfs_hash != 0 {

@@ -28,6 +28,7 @@ pub mod fsd;
 pub mod net;
 pub mod display;
 pub mod platform;
+pub mod acpi;
 pub mod rng;
 pub mod name;
 pub mod store;

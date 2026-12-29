@@ -26,6 +26,20 @@ fn put_num(mut v: u64) {
 /// Reduce a slot number to a 32-bit register value for nameserver tests.
 fn name32(slot: u64) -> u64 { (slot & 0xffff) | 1 }
 
+fn put_hex_small(mut v: u64) {
+    let mut started = false;
+    let mut shift = 60i32;
+    while shift >= 0 {
+        let nib = ((v >> shift) & 0xf) as u8;
+        if nib != 0 { started = true; }
+        if started || shift == 0 {
+            let c = if nib < 10 { b'0' + nib } else { b'a' + nib - 10 };
+            e::console_put(c);
+        }
+        shift -= 4;
+    }
+}
+
 fn fail(what: &[u8]) -> ! {
     e::console_write(b"[dynprobe] FAIL ");
     e::console_write(what);
@@ -393,6 +407,43 @@ fn main() -> ! {
             let _ = e::frame_unmap(blob_cap);
             let _ = e::cnode_delete(blob_cap, e::ROOT_DEPTH as u64);
             e::console_write(b"[dynprobe] spawn blob ok\n");
+        }
+        // Issue #19: ACPI table discovery + power management mechanism.
+        // platform maps the ACPI table pages granted by init and serves
+        // OP_ACPI_RSDP / OP_ACPI_FIND / OP_ACPI_READ; the FADT (FACP) must
+        // expose the hw-reduced reset/sleep registers QEMU microvm declares.
+        {
+            let pslot = startup::cap_slot(8).unwrap_or(0);
+            let pl = match easy_svc::platform::PlatformClient::from_slot(pslot) {
+                Ok(p) => p,
+                Err(_) => fail(b"acpi PlatformClient::from_slot"),
+            };
+            let rsdp = match pl.acpi_rsdp() { Ok(v) => v, Err(_) => fail(b"acpi rsdp") };
+            if rsdp == 0 { fail(b"acpi rsdp zero"); }
+            if !(0xe0000..0x100000).contains(&rsdp) { fail(b"acpi rsdp not in BIOS area"); }
+            let facp = match pl.acpi_find(b"FACP") { Ok(v) => v, Err(_) => fail(b"acpi find FACP") };
+            if facp == 0 { fail(b"acpi FACP zero"); }
+            // Read the FADT flags dword (offset 112) and the reset register GAS
+            // (offset 116..128) + reset value (offset 128).
+            let flags = match pl.acpi_read(facp, 112, 4) { Ok(v) => v, Err(_) => fail(b"acpi read flags") };
+            // HW_REDUCED_ACPI (bit 10) | RESET_REG_SUP (bit 12) on QEMU microvm.
+            if flags & (1 << 10) == 0 { fail(b"acpi FADT RESET_REG_SUP"); }
+            let reset_lo = match pl.acpi_read(facp, 120, 4) { Ok(v) => v, Err(_) => fail(b"acpi read reset lo") };
+            let reset_hi = match pl.acpi_read(facp, 124, 4) { Ok(v) => v, Err(_) => fail(b"acpi read reset hi") };
+            let reset_addr = (reset_lo as u64) | ((reset_hi as u64) << 32);
+            let reset_val = match pl.acpi_read(facp, 128, 1) { Ok(v) => v, Err(_) => fail(b"acpi read reset val") };
+            if reset_addr == 0 || reset_val == 0 { fail(b"acpi reset register empty"); }
+            // The DSDT must be discoverable too (the _S5 sleep type lives there).
+            if pl.acpi_find(b"DSDT").is_err() { fail(b"acpi find DSDT"); }
+            // Reading a mapped ACPI page at a bogus offset must fail cleanly.
+            if pl.acpi_read(facp, 0x1000, 1).is_ok() { fail(b"acpi read out of range accepted"); }
+            e::console_write(b"[dynprobe] acpi rsdp=0x");
+            put_hex_small(rsdp);
+            e::console_write(b" facp=0x");
+            put_hex_small(facp);
+            e::console_write(b" reset=0x");
+            put_hex_small(reset_addr);
+            e::console_write(b"\n");
         }
         e::console_write(b"[dynprobe] spawn/wait/kill + typed clients ok\n");
         e::console_write(b"DYNPROBE_OK\n");

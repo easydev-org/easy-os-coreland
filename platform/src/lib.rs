@@ -34,6 +34,17 @@ pub const OP_IRQ_ISSUE: u32 = 5;
 /// function is absent (vendor 0xffff).
 pub const OP_PCI_READ: u32 = 6;
 pub const OP_PCI_ENUM: u32 = 7;
+/// ACPI discovery + power management (issue #19).
+///   OP_ACPI_RSDP (8) -> RSDP physical address (0 = no ACPI)
+///   OP_ACPI_FIND (9): word0 = 4-byte signature -> table physical address
+///   OP_ACPI_READ (10): word0 = pa, word1 = offset, word2 = width -> value
+///   OP_POWER_OFF (11) -> ACPI S5 power off (does not return on success)
+///   OP_RESET (12)     -> ACPI reset (does not return on success)
+pub const OP_ACPI_RSDP: u32 = 8;
+pub const OP_ACPI_FIND: u32 = 9;
+pub const OP_ACPI_READ: u32 = 10;
+pub const OP_POWER_OFF: u32 = 11;
+pub const OP_RESET: u32 = 12;
 pub const PROTOCOL_VERSION: u64 = 1;
 pub const MAX_DEVICES: usize = 32;
 

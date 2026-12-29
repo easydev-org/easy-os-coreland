@@ -89,7 +89,9 @@ QEMU_TIMEOUT=60 bash tests/run_qemu_arch.sh riscv64   # -> QEMU_ARCH_PASS riscv6
 ### Open issues
 
 - coreland **#18** — IOMMU / DMA-domain brokering for ring-3 drivers (not started).
-- coreland **#19** — ACPI table discovery + power management mechanism (not started).
+- coreland **#19** — ACPI table discovery + power management mechanism (in
+  progress: ACPI discovery + FADT reset/sleep register mechanism landed;
+  `OP_POWER_OFF` / `OP_RESET` opcodes exist, QEMU GED power-off smoke pending).
 
 ### Closed issues (this work cycle)
 
@@ -112,6 +114,7 @@ QEMU_TIMEOUT=60 bash tests/run_qemu_arch.sh riscv64   # -> QEMU_ARCH_PASS riscv6
 | coreland | #22 | `FsSession OP_SYMLINK` + `Overlay::symlink` + directory rename |
 | kernel | #38 | `easyrt::safe` fault delegation, full register ctx, CNode copy/mint, `ProcessBuilder` grants/startup page, `Process` wait/kill, `Endpoint::recv_fault`, `FaultMessage`, `DeferredReply` |
 | kernel | #39 | VSpace teardown O(pages log entries): ownership snapshots, batched PMM frees, sorted boot-untyped ranges |
+| coreland | #19 | ACPI table discovery + power management mechanism: `easy-svc::acpi` host-testable parser (RSDP/XSDT/RSDT/FADT/`_S5`), kernel exposes non-RAM PVH intervals + GED page as device untypeds, `platform` maps the ACPI table block and GED page and serves `OP_ACPI_RSDP`/`OP_ACPI_FIND`/`OP_ACPI_READ`/`OP_POWER_OFF`/`OP_RESET`, `dynprobe` asserts RSDP/FACP/DSDT + reset register; verified x86 QEMU (`rsdp=0xf5560 facp=0x3ffffe31 reset=0xfea00202`) |
 | kernel | #40 | Frame cap finalisation O(1) for final Frame/PageTable caps: `finaliseCap(cap, final, ...)` with `isFinalCapability` from MDB neighbours, leaf fast path `object::destroy_leaf_final` (no `any_cap_to` / `revoke_object_everywhere` sweep), `tcb_embedded_refs` for non-MDB TCB slots; ktest `tests/finalise.rs` (1024 duplicate Frame deletes in 0 ticks) |
 
 ## 3. Recent commit history (coreland)
@@ -196,14 +199,31 @@ bits 32..47, bus/dev/fun bits 48..63). Not yet exposed through `platform` or
 bind device rid) and a client; test with `intel-iommu` QEMU device (needs a
 q35 machine / `-device intel-iommu`; microvm has no DMAR).
 
-### coreland #19 — ACPI table discovery + power management
-Kernel parses RSDP->XSDT/RSDT->MADT and DMAR at boot and emits the ACPI RSDP
-BootInfo extra chunk (type 3, 36 bytes) on x86; there is no ring-3 ACPI table
-access or power-off/reset service. Suggested work: expose RSDP/ACPI table
-Frames through `platform` (or a new `acpi`/power mechanism opcode) + a
-host-testable ACPI table parser crate (RSDT/XSDT/MADT/FADT/DSDT headers),
-and power-off via ACPI PM1a or QEMU debug-exit / SBI SRST; QEMU microvm has
-limited ACPI tables, so verify what is available before promising a QEMU test.
+### coreland #19 — ACPI table discovery + power management (landed, QEMU power-off smoke pending)
+- `easy-svc/src/acpi.rs`: host-testable parser — RSDP (v1/v2 checksums,
+  BIOS-area 16-byte scan), SDT header, XSDT/RSDT entry lists, FADT
+  (PM1a_CNT_BLK, ACPI 2.0+ RESET_REG/RESET_VALUE, ACPI 5.0 hw-reduced
+  SLEEP_CONTROL/STATUS GAS, flags bit 10 RESET_REG_SUP / bit 20
+  HW_REDUCED_ACPI), DSDT `_S5` SLP_TYP scan, `sleep_ctl_s5()`.
+- Kernel (`a00257c`): x86 boot exposes PVH non-RAM intervals (ACPI table
+  block, BIOS/RSDP area) as device untypeds (seL4 `create_untypeds`
+  semantics) and splits the PCI/MMIO hole around the hw-reduced ACPI GED
+  page `0xfea00000`; `acpi_mapped` also accepts the BIOS area.
+- `platform`: init discovers the RSDP by scanning the BIOS device untyped,
+  grants the ACPI table pages + GED page Frames and passes `ACPI_RSDP_PA` /
+  `ACPI_ROOT_PA` / `ACPI_TABLE_BASE` / `ACPI_GED_BASE`; platform maps the
+  table block read-only at `ACPI_VA` and GED read/write at `GED_VA`, parses
+  the FADT, and serves `OP_ACPI_RSDP` (8), `OP_ACPI_FIND` (9),
+  `OP_ACPI_READ` (10), `OP_POWER_OFF` (11), `OP_RESET` (12).
+  `PlatformClient` has `acpi_rsdp/acpi_find/acpi_read/power_off/reset`.
+- `dynprobe` asserts RSDP in the BIOS area, FACP with RESET_REG_SUP +
+  HW_REDUCED_ACPI, non-zero reset GAS/value, DSDT discoverable, and an
+  out-of-range ACPI read rejected. QEMU output:
+  `[dynprobe] acpi rsdp=0xf5560 facp=0x3ffffe31 reset=0xfea00202`.
+- Remaining: a real `OP_POWER_OFF` smoke (writing SLP_TYP|SLP_EN to the GED
+  sleep-control register should make QEMU exit; not wired into the shared
+  QEMU regression because it terminates the machine) and legacy PM1a I/O
+  port path (needs an IOPort cap in platform; hw-reduced platforms only).
 
 ### Optional follow-ups (not issues yet)
 - `OP_CHMOD` for overlay modes (issue #22 left it optional; `dump_upper`

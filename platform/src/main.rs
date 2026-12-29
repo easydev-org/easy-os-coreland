@@ -13,11 +13,14 @@
 #![allow(unsafe_code)]
 
 mod service;
+mod acpi;
 
 use easyrt as e;
 use easy_svc::{session, startup, Request, Server};
-use platform::{Inventory, OP_DEVICE_BY_ID, OP_DEVICE_COUNT, OP_INFO, OP_IRQ_ISSUE, OP_LIST,
-               OP_PCI_ENUM, OP_PCI_READ};
+use platform::{Inventory, OP_ACPI_FIND, OP_ACPI_READ, OP_ACPI_RSDP, OP_DEVICE_BY_ID,
+               OP_DEVICE_COUNT, OP_INFO, OP_IRQ_ISSUE, OP_LIST, OP_PCI_ENUM, OP_PCI_READ,
+               OP_POWER_OFF, OP_RESET};
+use acpi::AcpiState;
 
 /// Fixed VA where the platform service maps the PCI ECAM config-space Frame
 /// (one 4 KiB page covering the first 256 PCI buses x 32 dev x 8 func would be
@@ -39,6 +42,8 @@ struct PlatformSrv {
     ecam_va: u64,
     /// Size in bytes of the mapped ECAM window (0 = none).
     ecam_len: u64,
+    /// ACPI table / power-management state (issue #19).
+    acpi: AcpiState,
 }
 
 impl Server for PlatformSrv {
@@ -129,6 +134,38 @@ impl Server for PlatformSrv {
                     }
                 }
             }
+            OP_ACPI_RSDP => Ok(self.acpi.rsdp_pa),
+            OP_ACPI_FIND => unsafe {
+                let mut sig = [0u8; 4];
+                let w = req.word(0);
+                sig[0] = w as u8; sig[1] = (w >> 8) as u8; sig[2] = (w >> 16) as u8; sig[3] = (w >> 24) as u8;
+                match self.acpi.find_table(&sig) {
+                    Some(pa) => Ok(pa),
+                    None => Err(easy_svc::errno::ENOENT),
+                }
+            },
+            OP_ACPI_READ => unsafe {
+                let pa = req.word(0);
+                let off = req.word(1);
+                let width = req.word(2) as u8;
+                if width != 1 && width != 2 && width != 4 { Err(easy_svc::errno::EINVAL) }
+                else if off >= 0x1000 { Err(easy_svc::errno::EINVAL) }
+                else { self.acpi.read(pa + off, width).map(|v| v as u64) }
+            },
+            OP_POWER_OFF => unsafe {
+                // On success the machine powers off and the reply never
+                // arrives; an Err is returned when no sleep register exists.
+                match self.acpi.power_off() {
+                    Ok(()) => return session::Action::Stop,
+                    Err(e) => Err(e),
+                }
+            },
+            OP_RESET => unsafe {
+                match self.acpi.reset() {
+                    Ok(()) => return session::Action::Stop,
+                    Err(e) => Err(e),
+                }
+            },
             _ => Err(easy_svc::errno::ENOSYS),
         };
         session::Action::Reply(session::reply_result(r))
@@ -189,8 +226,10 @@ fn main() -> ! {
                 have_ecam = rest.iter().any(|c| c.is_ascii_digit());
             }
         }
+        let mut next_cap = 3 + nframes as u64;
         if have_ecam {
-            let cap = startup::cap_slot(3 + nframes).unwrap_or(0);
+            let cap = startup::cap_slot(next_cap as usize).unwrap_or(0);
+            next_cap += 1;
             if cap != 0 && e::debug_cap_identify(cap) == 1 {
                 if easy_svc::caps::frame_map(cap, e::SELF_VSPACE, ECAM_VA, e::CAP_READ_WRITE, 0).is_ok() {
                     ecam_va = ECAM_VA;
@@ -198,8 +237,53 @@ fn main() -> ! {
                 }
             }
         }
+        // ACPI discovery + power management (issue #19): init grants the
+        // ACPI table pages (4 x 4 KiB Frames) and the GED register page
+        // (1 Frame) after the ECAM frame, and passes their physical addresses
+        // through ACPI_* env vars. Map the table block read-only at ACPI_VA
+        // and the GED page read/write at GED_VA.
+        let mut acpi = AcpiState::empty();
+        let mut acpi_table_base = 0u64;
+        let mut acpi_ged_base = 0u64;
+        let mut acpi_root_pa = 0u64;
+        for i in 0..32 {
+            let mut buf = [0u8; 96];
+            let n = startup::env(i, &mut buf);
+            if n == 0 { break; }
+            if let Some(rest) = buf[..n].strip_prefix(b"ACPI_RSDP_PA=") {
+                acpi.rsdp_pa = acpi::parse_hex(rest);
+            } else if let Some(rest) = buf[..n].strip_prefix(b"ACPI_ROOT_PA=") {
+                acpi_root_pa = acpi::parse_hex(rest);
+            } else if let Some(rest) = buf[..n].strip_prefix(b"ACPI_TABLE_BASE=") {
+                acpi_table_base = acpi::parse_hex(rest);
+            } else if let Some(rest) = buf[..n].strip_prefix(b"ACPI_GED_BASE=") {
+                acpi_ged_base = acpi::parse_hex(rest);
+            }
+        }
+        acpi.root_pa = acpi_root_pa;
+        if acpi_table_base != 0 {
+            for p in 0..acpi::ACPI_PAGES as u64 {
+                let cap = startup::cap_slot(next_cap as usize).unwrap_or(0);
+                next_cap += 1;
+                if cap == 0 || e::debug_cap_identify(cap) != 1 { continue; }
+                let va = acpi::ACPI_VA + p * 0x1000;
+                if easy_svc::caps::frame_map(cap, e::SELF_VSPACE, va, e::CAP_READ, 0).is_ok() {
+                    acpi.table_base = acpi_table_base;
+                }
+            }
+        }
+        if acpi_ged_base != 0 {
+            let cap = startup::cap_slot(next_cap as usize).unwrap_or(0);
+            next_cap += 1;
+            if cap != 0 && e::debug_cap_identify(cap) == 1 {
+                if easy_svc::caps::frame_map(cap, e::SELF_VSPACE, acpi::GED_VA, e::CAP_READ_WRITE, 0).is_ok() {
+                    acpi.ged_base = acpi_ged_base;
+                }
+            }
+        }
+        if acpi.table_base != 0 { acpi.parse_fadt(); }
         // Satisfy the inventory-order frame lookup.
-        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control, ecam_va, ecam_len })
+        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control, ecam_va, ecam_len, acpi })
     }
 }
 

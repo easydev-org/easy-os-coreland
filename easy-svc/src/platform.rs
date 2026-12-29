@@ -14,6 +14,13 @@
 //!
 //! `PlatformClient::device_by_id` returns an owned
 //! [`easyrt::safe::Frame`] capability for the device's MMIO window.
+//!
+//! ACPI / power management (issue #19):
+//!   OP_ACPI_RSDP (8)  -> RSDP physical address (0 = no ACPI)
+//!   OP_ACPI_FIND (9): word0 = 4-byte signature (LE u32) -> table PA / ENOENT
+//!   OP_ACPI_READ (10): word0 = pa, word1 = offset, word2 = width -> value
+//!   OP_POWER_OFF (11) -> ACPI S5 power off (does not return on success)
+//!   OP_RESET (12)     -> ACPI reset (does not return on success)
 
 use crate::errno;
 use crate::session::Reply;
@@ -35,6 +42,29 @@ pub const OP_PCI_READ: u32 = 6;
 /// Probe a PCI function (word0 = bus<<24 | dev<<16 | func<<8) -> config dword 0
 /// (vendor | device<<16) or ENOENT when absent.
 pub const OP_PCI_ENUM: u32 = 7;
+/// ACPI discovery (issue #19): returns the RSDP physical address, or 0 when
+/// the platform has no ACPI. The RSDP lives in the legacy BIOS area (seL4
+/// `acpi_get_rsdp` scans 0xe0000..0x100000); platform maps the device
+/// untyped covering it and scans at 16-byte alignment.
+pub const OP_ACPI_RSDP: u32 = 8;
+/// Find an ACPI table by 4-byte signature: word0 = signature packed
+/// little-endian (`u32::from_le_bytes(*b"FACP")`) -> physical address of the
+/// table header (u64), or ENOENT when the table is not present. The table
+/// bytes are readable with `OP_ACPI_READ`.
+pub const OP_ACPI_FIND: u32 = 9;
+/// Read bytes from an ACPI table: word0 = physical address inside a mapped
+/// ACPI table page, word1 = byte offset (0..0x1000), word2 = width (1/2/4)
+/// -> value. EINVAL when the address is not in a mapped ACPI page.
+pub const OP_ACPI_READ: u32 = 10;
+/// Power off the machine: platform resolves the FADT sleep-control register
+/// (ACPI 5.0 hw-reduced GED or legacy PM1a) and writes SLP_TYP|SLP_EN for S5.
+/// Returns ENOENT when no ACPI power-off mechanism is available; otherwise
+/// the call does not return (the machine powers off).
+pub const OP_POWER_OFF: u32 = 11;
+/// Reset the machine: platform writes the FADT reset register (GAS
+/// `RESET_REG`/`RESET_VALUE`, e.g. QEMU GED 0xfea00202 = 0x42). Returns ENOENT
+/// when ACPI declares no reset register.
+pub const OP_RESET: u32 = 12;
 pub const PROTOCOL_VERSION: u64 = 1;
 
 /// One discovered platform device.
@@ -133,6 +163,37 @@ impl PlatformClient {
         self.call(OP_PCI_ENUM, &[w]).map(|v| v as u32)
     }
 
+    /// ACPI RSDP physical address, or 0 when the platform has no ACPI
+    /// (issue #19).
+    pub fn acpi_rsdp(&self) -> Result<u64, u32> {
+        self.call(OP_ACPI_RSDP, &[])
+    }
+
+    /// Physical address of the ACPI table header with signature `sig`
+    /// (e.g. `*b"FACP"`), or ENOENT.
+    pub fn acpi_find(&self, sig: &[u8; 4]) -> Result<u64, u32> {
+        let w = u32::from_le_bytes(*sig) as u64;
+        self.call(OP_ACPI_FIND, &[w])
+    }
+
+    /// Read 1/2/4 bytes at physical address `pa` + `off` inside a mapped ACPI
+    /// table page.
+    pub fn acpi_read(&self, pa: u64, off: u64, width: u8) -> Result<u32, u32> {
+        self.call(OP_ACPI_READ, &[pa, off, width as u64]).map(|v| v as u32)
+    }
+
+    /// Power off the machine through the FADT S5 sleep register (does not
+    /// return on success).
+    pub fn power_off(&self) -> Result<(), u32> {
+        self.call(OP_POWER_OFF, &[]).map(|_| ())
+    }
+
+    /// Reset the machine through the FADT reset register (does not return on
+    /// success).
+    pub fn reset(&self) -> Result<(), u32> {
+        self.call(OP_RESET, &[]).map(|_| ())
+    }
+
     /// Get the owned MMIO Frame cap of the device with virtio `did`.
     pub fn device_by_id(&self, did: u8) -> Result<Frame, u32> {
         let m = self.ep.call(OP_DEVICE_BY_ID as u64, &[did as u64]);
@@ -162,5 +223,7 @@ mod tests {
         assert_eq!((IF_PLATFORM, OP_DEVICE_COUNT, OP_DEVICE_BY_ID, OP_LIST, OP_INFO, OP_IRQ_ISSUE,
                     OP_PCI_READ, OP_PCI_ENUM),
                    (22, 1, 2, 3, 4, 5, 6, 7));
+        assert_eq!((OP_ACPI_RSDP, OP_ACPI_FIND, OP_ACPI_READ, OP_POWER_OFF, OP_RESET),
+                   (8, 9, 10, 11, 12));
     }
 }
