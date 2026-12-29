@@ -97,6 +97,42 @@ fn main() -> ! {
             o += dl;
         }
         if !found { fail(b"overlay dump entry missing"); }
+        // Issue #22: overlay symlink (OP_SYMLINK) + readlink + dump.
+        {
+            let mut fs5 = match easy_svc::fs::FsClient::open(fs_ep) {
+                Some(f) => f,
+                None => fail(b"FsClient::open(vfsd) #5"),
+            };
+            if fs5.symlink(b"/ov/link", b"dump.txt").is_err() { fail(b"vfsd overlay symlink"); }
+            let mut tgt = [0u8; 32];
+            let tl = match fs5.readlink(b"/ov/link", &mut tgt) {
+                Ok(n) if n > 0 => n,
+                _ => fail(b"vfsd overlay readlink"),
+            };
+            if &tgt[..tl] != b"dump.txt" { fail(b"overlay readlink target"); }
+            let mut dump2 = [0u8; 4096];
+            let dn2 = match fs5.dump_overlay(&mut dump2) { Ok(n) => n, Err(_) => fail(b"overlay dump2") };
+            if dn2 < 14 || &dump2[0..10] != b"CUBELAYER1" { fail(b"overlay dump2 magic"); }
+            let cnt2 = u32::from_le_bytes(dump2[10..14].try_into().unwrap()) as usize;
+            let mut o2 = 14usize;
+            let mut found = false;
+            for _ in 0..cnt2 {
+                if o2 + 2 > dn2 { break; }
+                let pl = u16::from_le_bytes(dump2[o2..o2 + 2].try_into().unwrap()) as usize; o2 += 2;
+                if o2 + pl + 9 > dn2 { break; }
+                let path = &dump2[o2..o2 + pl]; o2 += pl;
+                let kind = dump2[o2]; o2 += 1;
+                let _mode = u32::from_le_bytes(dump2[o2..o2 + 4].try_into().unwrap()); o2 += 4;
+                let dl = u32::from_le_bytes(dump2[o2..o2 + 4].try_into().unwrap()) as usize; o2 += 4;
+                if o2 + dl > dn2 { break; }
+                if path == b"/ov/link" && kind == fs::KIND_SYMLINK && dl == 8 && &dump2[o2..o2 + 8] == b"dump.txt" {
+                    found = true;
+                }
+                o2 += dl;
+            }
+            if !found { fail(b"overlay dump symlink entry missing"); }
+            e::console_write(b"[vfsprobe] overlay symlink ok\n");
+        }
         e::console_write(b"[vfsprobe] overlay dump ok\n");
         e::console_write(b"[vfsprobe] fs-image -> vfsd -> client ok\n");
         e::console_write(b"VFSPROBE_OK\n");

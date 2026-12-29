@@ -287,6 +287,11 @@ impl FsSession {
                     None => Err(errno::ENAMETOOLONG),
                 }
             }
+            fs::OP_SYMLINK => {
+                // Target is in the data area; length is MR0 (arg).
+                let n = arg.min(data_len);
+                b.symlink(canon, &data[..n]).map(|_| 0)
+            }
             fs::OP_DUMP_OVERLAY => {
                 // The path header is ignored; the whole data area is the
                 // CUBELAYER1 output buffer. `arg` is the caller's buffer size.

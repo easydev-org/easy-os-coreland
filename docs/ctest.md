@@ -132,6 +132,13 @@ DTB virtio scan coverage lives in `easy-os-kernel`'s ktest workflow
   frame is 2 MiB (`shm_bits = 21`), so a lower `OP_READ_AT` forwards a full
   client read per IPC (2 MiB - 256 B) instead of 3840-byte chunks; `SHM_VA` is
   mapped at a 2 MiB-aligned VA on all architectures.
+* **vfsd symlink + dir rename (issue #22)** — `FsSession OP_SYMLINK (0x61)` +
+  `FsClient::symlink` / `Lower::symlink` create overlay symlinks
+  (`Overlay::symlink`, EEXIST/ENOENT/ENOTDIR semantics), and `Overlay::rename`
+  supports directory renames (rewrites every overlay entry under the moved
+  prefix, whiteouts a lower source dir). Host tests cover symlink
+  create/readlink/stat/dump and dir rename; QEMU `vfsprobe` exercises
+  `OP_SYMLINK` + `readlink` + `dump_overlay` end to end.
 * **platform service** — `platform` exposes the virtio-mmio device inventory
   (`IF_PLATFORM = 22`, `OP_DEVICE_BY_ID` returns the MMIO Frame cap, `OP_IRQ_ISSUE`
   issues an IRQHandler via the root task's `IF_INIT_CTL OP_IRQ_ISSUE`); every

@@ -52,6 +52,9 @@ pub const OP_TRUNCATE: u32 = 0x5F;
 /// (`data_len` bytes returned; 0 if the frame is too small). Implemented by
 /// `vfsd`; other fs servers return ENOSYS. Issue #16.
 pub const OP_DUMP_OVERLAY: u32 = 0x60;
+/// Create a symbolic link in the writable overlay: path in the SESS_HDR
+/// header, target in the data area (`arg` = target length). Issue #22.
+pub const OP_SYMLINK: u32 = 0x61;
 
 /// Bytes reserved at the start of a buffer for the path/filename header.
 pub const SESS_HDR: usize = 256;
@@ -169,6 +172,11 @@ pub trait Lower {
     }
     fn truncate(&mut self, path: &[u8], len: usize) -> Result<(), u32> {
         let _ = (path, len);
+        Err(crate::errno::EROFS)
+    }
+    /// Create a symlink `path -> target` in the writable overlay (issue #22).
+    fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<(), u32> {
+        let _ = (path, target);
         Err(crate::errno::EROFS)
     }
     /// Export the writable overlay as `CUBELAYER1` (issue #16). Returns
@@ -340,6 +348,16 @@ impl FsClient {
         let n = core::cmp::min(n, want);
         out[..n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
         Ok(n)
+    }
+
+    /// Create a symlink `path -> target` in the server's writable overlay
+    /// (`OP_SYMLINK`, issue #22). Fails with EEXIST if `path` already exists.
+    pub fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<(), u32> {
+        let max = self.max_data();
+        if target.len() > max { return Err(crate::errno::ENOSPC); }
+        self.put_path(path)?;
+        self.frame()[SESS_HDR..SESS_HDR + target.len()].copy_from_slice(target);
+        self.call(OP_SYMLINK, target.len() as u64, 0, target.len()).map(|_| ())
     }
 
     pub fn readdir(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {

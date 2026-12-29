@@ -289,3 +289,64 @@ fn dump_overlay_through_fs_session() {
     assert!(r.is_err());
     assert_eq!(r.errno(), easy_svc::errno::ENOSYS);
 }
+
+#[test]
+fn symlink_create_readlink_stat_and_dump() {
+    let mut ov = Overlay::new(lower(), arena(), paths());
+    // Create a symlink and read it back; stat reports KIND_SYMLINK.
+    ov.symlink(b"/etc/alias", b"hosts").unwrap();
+    assert_eq!(ov.stat(b"/etc/alias").unwrap().0, easy_svc::fs::KIND_SYMLINK);
+    let mut t = [0u8; 16];
+    let n = ov.readlink(b"/etc/alias", &mut t).unwrap();
+    assert_eq!(&t[..n], b"hosts");
+    // Existing path (overlay or lower) -> EEXIST.
+    assert_eq!(ov.symlink(b"/etc/alias", b"x").unwrap_err(), easy_svc::errno::EEXIST);
+    assert_eq!(ov.symlink(b"/etc/hosts", b"x").unwrap_err(), easy_svc::errno::EEXIST);
+    // Missing / non-directory parent -> ENOENT / ENOTDIR.
+    assert_eq!(ov.symlink(b"/nodir/l", b"x").unwrap_err(), easy_svc::errno::ENOENT);
+    assert_eq!(ov.symlink(b"/etc/hosts/l", b"x").unwrap_err(), easy_svc::errno::ENOTDIR);
+    // Symlink appears in readdir and in the CUBELAYER1 dump.
+    let mut d = [0u8; 128];
+    let dn = ov.readdir(b"/etc", &mut d).unwrap();
+    let mut found = false;
+    let mut o = 0usize;
+    while o < dn {
+        let k = d[o]; let l = d[o + 1] as usize;
+        if &d[o + 2..o + 2 + l] == b"alias" && k == easy_svc::fs::KIND_SYMLINK { found = true; }
+        o += 2 + l;
+    }
+    assert!(found);
+    let mut dump = vec![0u8; 4096];
+    let n = ov.dump_upper(&mut dump);
+    assert!(n > 14);
+    assert!(dump[..n].windows(5).any(|w| w == b"alias"));
+    // Directory rename (issue #22): create /d1/f, rename to /d2, check /d2/f.
+    ov.mkdir(b"/d1").unwrap();
+    ov.write_at(b"/d1/f", 0, b"hello").unwrap();
+    ov.rename(b"/d1", b"/d2").unwrap();
+    assert_eq!(ov.stat(b"/d1").unwrap_err(), easy_svc::errno::ENOENT);
+    assert_eq!(ov.stat(b"/d2").unwrap().0, KIND_DIR);
+    let mut b = [0u8; 8];
+    assert_eq!(ov.read_at(b"/d2/f", 0, &mut b).unwrap(), 5);
+    assert_eq!(&b[..5], b"hello");
+}
+
+#[test]
+fn symlink_through_fs_session() {
+    let mut ov = Overlay::new(lower(), arena(), paths());
+    let mut s = FsSession::new();
+    let mut f = frame("/etc/alias", 64);
+    f[SESS_HDR..SESS_HDR + 5].copy_from_slice(b"hosts");
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_SYMLINK, 5, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 0);
+    let mut f = frame("/etc/alias", 64);
+    let r = unsafe { s.handle(&mut ov, &req(fs::OP_READLINK, 64, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.value(), 5);
+    assert_eq!(&f[SESS_HDR..SESS_HDR + 5], b"hosts");
+    // A non-overlay backend returns EROFS.
+    let mut plain = lower();
+    let mut f = frame("/x", 64);
+    f[SESS_HDR..SESS_HDR + 1].copy_from_slice(b"y");
+    let r = unsafe { s.handle(&mut plain, &req(fs::OP_SYMLINK, 1, 0), f.as_mut_ptr(), f.len()) };
+    assert_eq!(r.errno(), easy_svc::errno::EROFS);
+}

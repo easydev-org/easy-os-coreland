@@ -282,10 +282,29 @@ impl<L: Lower> Overlay<L> {
         }
         o
     }
+
+    /// Create a symlink `path -> target` in the overlay (issue #22). Fails
+    /// with EEXIST when `path` already exists (overlay or lower), ENOENT when
+    /// the parent directory is missing, ENOTDIR when the parent is a file.
+    pub fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<(), u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        if canon == b"/" { return Err(errno::EEXIST); }
+        if self.find_index(canon).is_some() { return Err(errno::EEXIST); }
+        if self.hidden_by_ancestor(canon) { return Err(errno::ENOENT); }
+        if self.lower.stat(canon).is_ok() { return Err(errno::EEXIST); }
+        match self.stat(fs::parent(canon))? {
+            (KIND_DIR, _) => {}
+            _ => return Err(errno::ENOTDIR),
+        }
+        // A lower entry at the same path is shadowed by the overlay entry.
+        self.set_entry(canon, KIND_SYMLINK, target)
+    }
 }
 
 impl<L: Lower> Lower for Overlay<L> {
     fn dump_overlay(&mut self, out: &mut [u8]) -> Option<usize> { Some(self.dump_upper(out)) }
+    fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<(), u32> { Overlay::symlink(self, path, target) }
 
     fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
         let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
@@ -474,7 +493,89 @@ impl<L: Lower> Lower for Overlay<L> {
         let fcanon = &fp[..fn_];
         let tcanon = &tp[..tn];
         let (kind, size) = self.stat(fcanon)?;
-        if kind == KIND_DIR { return Err(errno::EINVAL); }
+        if kind == KIND_DIR {
+            // Issue #22: directory rename (linuxserver rename(2) / desktop
+            // sessions). The directory and every overlay entry below it are
+            // rewritten from `fcanon` to `tcanon`; a lower directory is
+            // materialised as an overlay directory first so it can be renamed.
+            if tcanon == fcanon { return Ok(()); }
+            if self.find_index(tcanon).is_some() || self.lower.stat(tcanon).is_ok() {
+                self.unlink(tcanon)?;
+            }
+            if self.find_index(fcanon).is_none() {
+                self.set_kind_only(fcanon, KIND_DIR)?;
+            }
+            let fl = fcanon.len();
+            let tl = tcanon.len();
+            // Snapshot (path, kind, data) of entries under the source dir.
+            let mut moved: [([u8; PATH_MAX], u8, usize, usize); 64] =
+                [([0u8; PATH_MAX], 0, 0, 0); 64];
+            let mut nm = 0usize;
+            for i in 0..MAX_ENTRIES {
+                let e = self.entries[i];
+                if !e.used { continue; }
+                let ep = self.name_of(&e);
+                if ep == fcanon || (ep.len() > fl && ep.starts_with(fcanon) && ep[fl] == b'/') {
+                    if nm < moved.len() && ep.len() - fl + tl < PATH_MAX {
+                        moved[nm].0[..tl].copy_from_slice(tcanon);
+                        let rest = &ep[fl..];
+                        moved[nm].0[tl..tl + rest.len()].copy_from_slice(rest);
+                        moved[nm].1 = e.kind;
+                        moved[nm].2 = e.data_off;
+                        moved[nm].3 = e.data_len;
+                        nm += 1;
+                    }
+                }
+            }
+            if nm == 0 { return Err(errno::ENOENT); }
+            // Remove the source entries (freeing paths/data) then re-add under
+            // the destination prefix. Copy data before removal (remove_entry
+            // frees the arena range, so copy into a temporary buffer first).
+            let mut tmp = [0u8; 64 * 1024];
+            let mut data_spans: [([u8; PATH_MAX], u8, usize, usize); 64] =
+                [([0u8; PATH_MAX], 0, 0, 0); 64];
+            let mut total = 0usize;
+            for k in 0..nm {
+                let (_, kind2, off, len) = moved[k];
+                if total + len > tmp.len() { return Err(errno::ENOSPC); }
+                data_spans[k] = (moved[k].0, kind2, total, len);
+                if len > 0 {
+                    tmp[total..total + len].copy_from_slice(&self.arena[off..off + len]);
+                }
+                total += len;
+            }
+            // Remove the source entries. Note: set_entry() below reuses the
+            // freed path/arena ranges, so remove them by original source path.
+            for i in 0..MAX_ENTRIES {
+                let e = self.entries[i];
+                if !e.used { continue; }
+                let ep = self.name_of(&e);
+                let is_src = ep == fcanon || (ep.len() > fl && ep.starts_with(fcanon) && ep[fl] == b'/');
+                if is_src {
+                    let path_copy = {
+                        let mut buf = [0u8; PATH_MAX];
+                        buf[..ep.len()].copy_from_slice(ep);
+                        (buf, ep.len())
+                    };
+                    self.remove_entry(&path_copy.0[..path_copy.1]);
+                }
+            }
+            for k in 0..nm {
+                let (p, kind2, doff, dlen) = data_spans[k];
+                let plen = {
+                    let mut l = 0usize;
+                    while l < PATH_MAX && p[l] != 0 { l += 1; }
+                    l
+                };
+                self.set_entry(&p[..plen], kind2, &tmp[doff..doff + dlen])?;
+            }
+            if self.lower.stat(fcanon).is_ok() {
+                // A lower directory cannot be moved; whiteout the old path so
+                // the lower tree does not remain visible under the old name.
+                self.set_kind_only(fcanon, KIND_WHITEOUT)?;
+            }
+            return Ok(());
+        }
         let mut buf = [0u8; 64 * 1024];
         let len;
         if kind == KIND_SYMLINK {
