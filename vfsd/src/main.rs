@@ -10,8 +10,9 @@
 //!   cap[1] = Reply object
 //!   cap[2] = lower fs request endpoint (0 = in-memory overlay only)
 //!   cap[3] = lower fs Reply object
-//!   cap[4] = a 4 KiB frame mapped at `SHM_VA` in BOTH vfsd and the lower
-//!            server (shared session data frame for forwarded requests)
+//!   cap[4] = a 2 MiB frame mapped at `SHM_VA` in BOTH vfsd and the lower
+//!            server (shared session data frame for forwarded requests; large
+//!            enough to forward a full client read per IPC, issue #21)
 //!   cap[5..7] = two 2 MiB Frames: 4 MiB overlay data arena (mapped
 //!               contiguously at ARENA_VA)
 //!   cap[7] = a 2 MiB frame: overlay path storage (issue #16)
@@ -24,14 +25,17 @@ use easyrt as e;
 use easy_svc::fs::Lower;
 use easy_svc::{fs, fsd, session, startup, Request, Server};
 
+/// Shared session Frame VA (cap[4]): a 2 MiB Frame (seL4's largest RAM Frame
+/// size below 1 GiB; issue #21: a 4 KiB frame forced every lower read into
+/// 3840-byte chunks). 2 MiB aligned so Page_Map can map it directly.
 #[cfg(target_arch = "riscv64")]
-const SHM_VA: u64 = 0x3D_8000_2000;
+const SHM_VA: u64 = 0x3D_0000_0000;
 #[cfg(not(target_arch = "riscv64"))]
-const SHM_VA: u64 = 0x7000_0000_2000;
+const SHM_VA: u64 = 0x7000_0000_0000;
 /// Size of the shared session Frame (cap[4]); the path header (`SESS_HDR`)
 /// lives at its start, so a single forwarded request can carry at most
 /// `SHM_LEN - SESS_HDR` data bytes (the frame must never be overrun).
-const SHM_LEN: usize = 4096;
+const SHM_LEN: usize = 2 << 20;
 const SHM_DATA_MAX: usize = SHM_LEN - fs::SESS_HDR;
 #[cfg(target_arch = "riscv64")]
 const ARENA_VA: u64 = 0x3D_9000_0000;
@@ -158,6 +162,8 @@ fn main() -> ! {
         let lower_ep = startup::cap_slot(2).unwrap_or(0);
         let lower_rep = startup::cap_slot(3).unwrap_or(0);
         let shm_cap = startup::cap_slot(4).unwrap_or(0);
+        // Map the shared frame (2 MiB) at SHM_VA; `frame_map` creates the
+        // intermediate page tables as needed on all three architectures.
         let paths_cap = startup::cap_slot(5 + ARENA_FRAMES).unwrap_or(0);
         if ep == 0 || reply == 0 || paths_cap == 0 {
             e::console_write(b"[vfsd] missing caps\n");

@@ -8,7 +8,7 @@ lib.mkService {
   kind = "server",
   provides = [ { kind = 2, name = "vfsd" } ],
   options = {
-    shm_bits | default = 12,     # 4 KiB shared session frame
+    shm_bits | default = 21,     # 2 MiB shared session frame (issue #21: large-I/O forwarding)
     arena_bits | default = 21,   # 2 MiB per overlay arena Frame
     arena_frames | default = 4,  # 4 x 2 MiB = 8 MiB overlay arena (issue #16)
     paths_bits | default = 21,   # 2 MiB path storage (issue #16)

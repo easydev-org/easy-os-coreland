@@ -128,6 +128,10 @@ DTB virtio scan coverage lives in `easy-os-kernel`'s ktest workflow
   overlay as `CUBELAYER1` (whiteouts as `KIND_WHITEOUT`, empty data). Host
   tests cover 300-entry/18 KiB-path desktop-shaped workload, space reuse and
   dump round-trip; QEMU `vfsprobe` verifies the dump end-to-end.
+* **vfsd large-I/O forwarding (issue #21)** — the `IpcLower` shared session
+  frame is 2 MiB (`shm_bits = 21`), so a lower `OP_READ_AT` forwards a full
+  client read per IPC (2 MiB - 256 B) instead of 3840-byte chunks; `SHM_VA` is
+  mapped at a 2 MiB-aligned VA on all architectures.
 * **platform service** — `platform` exposes the virtio-mmio device inventory
   (`IF_PLATFORM = 22`, `OP_DEVICE_BY_ID` returns the MMIO Frame cap, `OP_IRQ_ISSUE`
   issues an IRQHandler via the root task's `IF_INIT_CTL OP_IRQ_ISSUE`); every
