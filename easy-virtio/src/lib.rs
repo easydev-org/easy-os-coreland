@@ -306,31 +306,22 @@ impl VirtioBlk {
     }
 
     /// Read `len` bytes starting at 512-byte `sector` into `buf`.
+    ///
+    /// The whole slice is submitted to `virtio-core` in one call: it splits
+    /// internally at its DMA buffer size (`MAX_IO_CHUNK = 32 KiB` in the
+    /// external virtio-core crate), so there is no reason to pre-slice here
+    /// (issue #24).
     pub unsafe fn read_at(&self, sector: u64, buf: &mut [u8]) -> bool {
         if buf.is_empty() { return true; }
-        let mut done = 0usize;
-        while done < buf.len() {
-            let n = (buf.len() - done).min(32 * 1024);
-            let r = virtio_core::blk_dev::virtio_blk_read(sector + (done / 512) as u64,
-                buf[done..].as_mut_ptr(), n);
-            if r != n as i32 { return false; }
-            done += n;
-        }
-        true
+        let r = virtio_core::blk_dev::virtio_blk_read(sector, buf.as_mut_ptr(), buf.len());
+        r == buf.len() as i32
     }
 
     /// Write `len` bytes starting at 512-byte `sector` from `buf`.
     pub unsafe fn write_at(&self, sector: u64, buf: &[u8]) -> bool {
         if buf.is_empty() { return true; }
-        let mut done = 0usize;
-        while done < buf.len() {
-            let n = (buf.len() - done).min(32 * 1024);
-            let r = virtio_core::blk_dev::virtio_blk_write(sector + (done / 512) as u64,
-                buf[done..].as_ptr(), n);
-            if r != n as i32 { return false; }
-            done += n;
-        }
-        true
+        let r = virtio_core::blk_dev::virtio_blk_write(sector, buf.as_ptr(), buf.len());
+        r == buf.len() as i32
     }
 }
 

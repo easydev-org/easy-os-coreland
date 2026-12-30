@@ -705,25 +705,26 @@ impl ContentStore {
         let n = out.len().min((e.len - off64) as usize);
         let end = off + n;
         let mut done = 0usize;
-        // Buffer for misaligned spans: large enough that a 64 KiB / 2 MiB
-        // OP_GET_FRAME read becomes only a few bulk requests.
-        const SPAN_BLOCKS: usize = 64; // 32 KiB
-        let mut tmp = [0u8; SPAN_BLOCKS * BLOCK];
+        // Scratch for misaligned spans: small, because one read of
+        // `TMP_BLOCKS` blocks starting mid-block always realigns `pos` to a
+        // block boundary, after which the aligned branch below bulk-reads the
+        // rest of the request directly into `out` (no 32 KiB cap — issue #24).
+        const TMP_BLOCKS: usize = 4;
+        let mut tmp = [0u8; TMP_BLOCKS * BLOCK];
         let mut pos = off;
         while pos < end {
             let in_blk = pos % BLOCK;
             if in_blk == 0 {
                 let remaining = end - pos;
-                // Aligned run: bulk-read as many whole blocks as fit directly
-                // into `out` (still coalescing the tail bytes of the request).
+                // Aligned run: bulk-read the WHOLE run directly into `out`
+                // (tail bytes stay for the short-tail branch below).
                 if remaining >= BLOCK {
                     let whole = (remaining / BLOCK) * BLOCK;
-                    let take = whole.min(SPAN_BLOCKS * BLOCK);
                     let blk = e.start + (pos / BLOCK) as u32;
-                    if !dev.read_bulk((self.start + blk) as usize, &mut out[done..done + take]) {
+                    if !dev.read_bulk((self.start + blk) as usize, &mut out[done..done + whole]) {
                         return Err(E_IO);
                     }
-                    pos += take; done += take;
+                    pos += whole; done += whole;
                     continue;
                 }
             }
@@ -732,7 +733,7 @@ impl ContentStore {
             let blk = e.start + (pos / BLOCK) as u32;
             let want = end - pos;
             let blocks_needed = (in_blk + want + BLOCK - 1) / BLOCK;
-            let nb = blocks_needed.min(SPAN_BLOCKS);
+            let nb = blocks_needed.min(TMP_BLOCKS);
             if !dev.read_bulk((self.start + blk) as usize, &mut tmp[..nb * BLOCK]) {
                 return Err(E_IO);
             }

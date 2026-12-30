@@ -41,6 +41,9 @@ fn main() -> ! {
             Some(s) => s,
             None => { e::console_write(b"[store] init failed\n"); e::exit(1); }
         };
+        // STORE_FRAME_SLOT (129) owns the cached OP_GET_FRAME Frame cap; keep
+        // the dynamic slot allocator from ever handing it out.
+        easy_svc::caps::bump_slot_allocator(store::STORE_FRAME_SLOT + 1);
         let mut words = [0u64; 120];
         let mut reply = [0u64; 120];
         loop {
@@ -53,9 +56,10 @@ fn main() -> ! {
             let rlen = srv.dispatch(op, &words[..nwords.min(120)], &mut reply);
             let info2 = e::mi_new(0, 0, 0, rlen as u64);
             e::reply_send(rep, info2, &reply[..rlen], &[]);
-            // A Frame cap delivered with the request (OP_GET_FRAME) was
-            // installed into RECV_SLOT and mapped by the handler; release it
-            // so the next transfer can install a new capability.
+            // A Frame cap delivered with the request (OP_GET_FRAME) is moved
+            // by the handler into the cached mapping slot (STORE_FRAME_SLOT),
+            // leaving RECV_SLOT empty. Only release whatever a request left
+            // behind on an error path (e.g. invalid length / non-Frame cap).
             if easy_svc::caps::slot_occupied(128) {
                 easy_svc::session::release_recv_slot();
             }

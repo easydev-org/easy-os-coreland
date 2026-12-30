@@ -24,6 +24,11 @@ use easy_svc::store::STAGE_MAX;
 pub const OP_GET_FRAME: u32 = easy_svc::store::OP_GET_FRAME;
 /// Fixed VA in the store's VSpace where the caller's Frame is mapped.
 pub const STORE_FRAME_VA: u64 = easy_svc::store::STORE_FRAME_VA;
+/// Dedicated CNode slot that owns the cached OP_GET_FRAME Frame cap once it
+/// has been moved out of the kernel receive slot (`easy_svc::ipc::RECV_SLOT`).
+/// Keeping the cap (and its mapping at STORE_FRAME_VA) across requests avoids a
+/// Page_Map + Page_Unmap pair per request (issue #24).
+pub const STORE_FRAME_SLOT: u64 = 129;
 
 /// The ring-3 `store` server's disk: a real virtio-blk device (blocks) or a
 /// host-test memory buffer (`Disk`). Both implement `easy_svc::store::BlockDev`.
@@ -40,6 +45,12 @@ pub struct StoreServer<'a> {
     pub put_partial_len: usize,
     pub put_start: u32,
     pub put_blocks_total: u32,
+    /// Cached OP_GET_FRAME mapping (issue #24): slot of the Frame cap mapped
+    /// at STORE_FRAME_VA (0 = none) and its physical address. A request that
+    /// passes the same Frame again (fs-image always reuses its 2 MiB window)
+    /// reuses the mapping instead of Page_Unmap + Page_Map.
+    pub frame_cap: u64,
+    pub frame_pa: u64,
 }
 
 /// Staging buffers kept in BSS (not on the server task's user stack).
@@ -72,6 +83,8 @@ impl<'a> StoreServer<'a> {
             put_partial_len: 0,
             put_start: 0,
             put_blocks_total: 0,
+            frame_cap: 0,
+            frame_pa: 0,
         };
         // Format an unformatted store region.
         if srv.cs.count(srv.disk) == 0 && srv.cs.len(srv.disk, 0).is_none() {
@@ -203,15 +216,56 @@ impl<'a> StoreServer<'a> {
                     reply[0] = 1u64 << 63 | E_INVAL as u64;
                     return 1;
                 }
-                match unsafe { easy_svc::caps::frame_map(128, e::SELF_VSPACE, STORE_FRAME_VA, e::CAP_READ_WRITE, 0) } {
-                    Ok(()) => {}
+                // The kernel installed the caller's Frame cap into RECV_SLOT.
+                // Keep it mapped across requests (issue #24): if it is the
+                // same physical frame as the cached one, drop the duplicate
+                // (unmapped) cap and reuse the existing mapping; otherwise
+                // unmap/delete the old cached cap (deleting a mapped Frame cap
+                // finalises its mapping) and map the new one, then move it out
+                // of RECV_SLOT so the next receive can install a new cap.
+                use easy_svc::ipc::RECV_SLOT;
+                let in_slot = RECV_SLOT;
+                if unsafe { e::debug_cap_identify(in_slot) } != 1 {
+                    reply[0] = 1u64 << 63 | E_INVAL as u64;
+                    return 1;
+                }
+                let pa = match unsafe { e::frame_get_address(in_slot) } {
+                    Ok(p) => p,
                     Err(_) => { reply[0] = 1u64 << 63 | E_IO as u64; return 1; }
+                };
+                if self.frame_cap != 0 && self.frame_pa == pa {
+                    unsafe { let _ = e::cnode_delete(in_slot, e::ROOT_DEPTH as u64); }
+                } else {
+                    if self.frame_cap != 0 {
+                        unsafe {
+                            let _ = e::frame_unmap(self.frame_cap);
+                            let _ = e::cnode_delete(self.frame_cap, e::ROOT_DEPTH as u64);
+                        }
+                        self.frame_cap = 0;
+                    }
+                    match unsafe { easy_svc::caps::frame_map(in_slot, e::SELF_VSPACE, STORE_FRAME_VA, e::CAP_READ_WRITE, 0) } {
+                        Ok(()) => {}
+                        Err(_) => { reply[0] = 1u64 << 63 | E_IO as u64; return 1; }
+                    }
+                    match unsafe {
+                        e::cnode_move(STORE_FRAME_SLOT, e::ROOT_DEPTH as u64,
+                                      e::SELF_CNODE, in_slot, e::ROOT_DEPTH as u64, e::SELF_CNODE)
+                    } {
+                        Ok(()) => { self.frame_cap = STORE_FRAME_SLOT; self.frame_pa = pa; }
+                        Err(_) => {
+                            unsafe {
+                                let _ = e::frame_unmap(in_slot);
+                                let _ = e::cnode_delete(in_slot, e::ROOT_DEPTH as u64);
+                            }
+                            reply[0] = 1u64 << 63 | E_IO as u64;
+                            return 1;
+                        }
+                    }
                 }
                 let out = unsafe {
                     core::slice::from_raw_parts_mut((STORE_FRAME_VA as *mut u8).add(dst_off), len)
                 };
                 let r = self.cs.read(&mut *self.disk, hash, off, out);
-                unsafe { let _ = e::frame_unmap(128); }
                 match r {
                     Ok(n) => reply[0] = n as u64,
                     Err(e) => reply[0] = 1u64 << 63 | e as u64,

@@ -205,6 +205,37 @@ fn content_store_read_coalesces_bulk_requests() {
     assert_eq!(&big[..], &data[..8192]);
 }
 
+/// Issue #24: an aligned 64 KiB read (the linuxserver/vfsd chunk) must be a
+/// single `read_bulk` request that writes directly into `out` (no 32 KiB
+/// chunking, no scratch buffer) and return the exact bytes.
+#[test]
+fn content_store_read_large_aligned_is_single_bulk() {
+    let layout = Layout::compute(2048, 64, 1024).unwrap();
+    let mut inner = MemDev::new(2048);
+    assert!(layout.write(&mut inner));
+    let cs = ContentStore::new(&layout);
+    assert!(cs.format(&mut inner));
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let h = content_hash(&data);
+    assert!(cs.put(&mut inner, h, &data).is_ok());
+    let mut dev = BulkCountDev { inner, read_calls: std::cell::Cell::new(0), read_bulk_calls: std::cell::Cell::new(0) };
+    // Warm the index cache, then read a 64 KiB aligned chunk.
+    let mut warm = [0u8; 512];
+    assert_eq!(cs.read(&mut dev, h, 0, &mut warm), Ok(512));
+    dev.read_bulk_calls.set(0); dev.read_calls.set(0);
+    let mut out = vec![0u8; 64 * 1024];
+    assert_eq!(cs.read(&mut dev, h, 1024, &mut out), Ok(64 * 1024));
+    assert_eq!(dev.read_bulk_calls.get(), 1, "64 KiB aligned read must be one bulk request");
+    assert_eq!(dev.read_calls.get(), 0);
+    assert_eq!(&out[..], &data[1024..1024 + 64 * 1024]);
+    // Misaligned large read: 2 KiB realign + 1 aligned bulk (<= 3 bulk calls).
+    dev.read_bulk_calls.set(0);
+    let mut mis = vec![0u8; 64 * 1024];
+    assert_eq!(cs.read(&mut dev, h, 123, &mut mis), Ok(64 * 1024));
+    assert!(dev.read_bulk_calls.get() <= 3, "misaligned 64 KiB read used {} bulk calls", dev.read_bulk_calls.get());
+    assert_eq!(&mis[..], &data[123..123 + 64 * 1024]);
+}
+
 #[test]
 fn content_store_caches_index_across_reads() {
     let layout = Layout::compute(2048, 64, 1024).unwrap();
