@@ -243,9 +243,46 @@ impl PlatformSrv {
                 if self.ios_space == 0 { Err(easy_svc::errno::ENOSYS) }
                 else if rid == 0 || domain == 0 || (domain as usize) > platform::MAX_DOMAINS {
                     Err(easy_svc::errno::EINVAL)
-                } else if self.domains.iter().any(|d| matches!(d, Some(x) if x.rid == rid || x.domain == domain)) {
-                    Err(easy_svc::errno::EEXIST)
                 } else {
+                    // A domain is owned per PCI requester id. The same (rid,
+                    // domain) pair is an idempotent re-bind (a driver that
+                    // faulted and was restarted re-creates its domain): tear
+                    // the old domain down first — unmap/delete every leaf
+                    // (Page_Unmap on the mapped Frame copy in seL4 terms),
+                    // delete each IOPageTable (IOPageTable_Unmap detaches its
+                    // tree slot and clears the table page), then delete the
+                    // IOSpace cap (final IOSpace cap deletion clears the
+                    // device's context entry via unmapVTDContextEntry). A
+                    // restarted driver then re-maps its DMA Frames and the old
+                    // domain can never keep stale DMA mappings alive.
+                    // A different domain for an already-bound rid (or the same
+                    // domain id for another rid) is a conflict: EEXIST — one
+                    // PCI function has exactly one DMA domain at a time.
+                    if self.domains.iter().any(|d| matches!(d, Some(x) if (x.rid == rid) != (x.domain == domain))) {
+                        return Err(easy_svc::errno::EEXIST);
+                    }
+                    if let Some(di) = self.domains.iter().position(|d| matches!(d, Some(x) if x.rid == rid && x.domain == domain)) {
+                        let dom = self.domains[di].take().unwrap();
+                        for li in 0..dom.n_leaves {
+                            let cap = dom.leaves[li].1;
+                            let _ = e::frame_unmap(cap);
+                            let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64);
+                        }
+                        // Only the final capability may unmap an IOPageTable
+                        // (seL4 RevokeFirst): the cap re-mapped the table
+                        // into the parent as a derived child, so drop it
+                        // first (its mapping is removed by the final delete),
+                        // then unmap the original (detaches the tree slot,
+                        // clears the table page) and delete it.
+                        for ti in (0..dom.n_tables).rev() {
+                            let (base, cap, lvl) = dom.tables[ti];
+                            let _ = (base, lvl);
+                            let _ = e::iopt_unmap(cap);
+                            let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64);
+                        }
+                        let _ = e::cnode_delete(dom.root_cap, e::ROOT_DEPTH as u64);
+                        let _ = e::cnode_delete(dom.ios_cap, e::ROOT_DEPTH as u64);
+                    }
                     let mut ok = false;
                     let mut ios_cap = 0u64;
                     let mut root_cap = 0u64;
