@@ -31,6 +31,8 @@ pub struct AcpiState {
     pub root_pa: u64,
     /// Physical base of the mapped ACPI table block (0 = not mapped).
     pub table_base: u64,
+    /// Number of 4 KiB pages mapped at ACPI_VA (from ACPI_TABLE_PAGES).
+    pub table_pages: u64,
     /// GED page physical base (0 = not mapped).
     pub ged_base: u64,
     /// Parsed FADT (None = no FACP table).
@@ -41,13 +43,13 @@ pub struct AcpiState {
 
 impl AcpiState {
     pub const fn empty() -> AcpiState {
-        AcpiState { rsdp_pa: 0, root_pa: 0, table_base: 0, ged_base: 0, fadt: None, s5_slp_typ: None }
+        AcpiState { rsdp_pa: 0, root_pa: 0, table_base: 0, table_pages: 0, ged_base: 0, fadt: None, s5_slp_typ: None }
     }
 
     /// Physical address -> mapped VA, or None when the page is not mapped.
     pub fn map_va(&self, pa: u64) -> Option<u64> {
         let page = pa & !0xfff;
-        if self.table_base != 0 && page >= self.table_base && page < self.table_base + (ACPI_PAGES as u64) * 0x1000 {
+        if self.table_base != 0 && page >= self.table_base && page < self.table_base + self.table_pages * 0x1000 {
             return Some(ACPI_VA + (page - self.table_base));
         }
         if self.ged_base != 0 && page == self.ged_base {
@@ -164,7 +166,7 @@ impl AcpiState {
         let page_off = off & !0xfff;
         for i in 0..n {
             let a = page_off + i;
-            if a >= ACPI_PAGES * 0x1000 { break; }
+            if a >= (self.table_pages as usize) * 0x1000 { break; }
             let base = (va - off as u64) + page_off as u64;
             buf[i] = core::ptr::read_volatile((base + a as u64) as *const u8);
         }
@@ -174,7 +176,7 @@ impl AcpiState {
             if let Some(dva) = self.map_va(dsdt_pa) {
                 let doff = (dsdt_pa & 0xfff) as usize;
                 let mut dbuf = [0u8; 512];
-                let dn = dbuf.len().min(ACPI_PAGES * 0x1000 - doff);
+                let dn = dbuf.len().min((self.table_pages as usize) * 0x1000 - doff);
                 for i in 0..dn {
                     dbuf[i] = core::ptr::read_volatile((dva + (doff + i) as u64) as *const u8);
                 }

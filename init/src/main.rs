@@ -367,6 +367,8 @@ static mut ACPI_RSDP_PA: u64 = 0;
 static mut ACPI_ROOT_PA: u64 = 0;
 /// Physical base of the ACPI table region granted to `platform` (0 = none).
 static mut ACPI_TABLE_BASE: u64 = 0;
+/// Number of 4 KiB ACPI table pages granted to `platform` (0 = none).
+static mut ACPI_TABLE_PAGES: u64 = 0;
 /// True when the GED register page Frame was granted to `platform`.
 static mut ACPI_GED_FRAME_GRANTED: bool = false;
 
@@ -1427,33 +1429,37 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                 ACPI_RSDP_PA = rsdp_pa;
                 ACPI_ROOT_PA = root_pa;
                 if rsdp_pa != 0 && root_pa != 0 {
-                    // ACPI table region: the page-aligned 16 KiB block that
-                    // contains the XSDT/RSDT (retype its 4 pages in order).
-                    let table_base = (root_pa & !0xfff) & !0x3fff;
-                    ACPI_TABLE_BASE = table_base;
-                    // The ACPI table untyped is page-granular and may span
-                    // more than the 4-page block (e.g. 16 KiB at 0x3fffc000):
-                    // grant its pages in order; they map contiguously at
-                    // ACPI_VA + p*0x1000. Grant enough pages to cover the
-                    // whole untyped (capped at 8), since the XSDT/DSDT/FADT
-                    // can sit anywhere inside it.
-                    if let Some(ut) = device_untyped_slot_at(table_base) {
-                        let mut n_pages = 4u64;
-                        // The untyped descriptor's size gives the page count.
+                    // ACPI table region: use the device untyped that actually
+                    // contains the XSDT/RSDT (issue #23: with the kernel
+                    // reserving the ACPI pages the untyped is page-granular at
+                    // 0x3ffff000, not a 16 KiB block at 0x3fffc000). Retype its
+                    // pages in order starting at the untyped base and pass both
+                    // the base and the exact granted page count to platform
+                    // (ACPI_TABLE_BASE / ACPI_TABLE_PAGES) so the mapping and
+                    // map_va() agree on the window.
+                    let mut table_base = 0u64;
+                    let mut n_pages = 0u64;
+                    let mut acpi_ut = 0u64;
+                    if let Some(ut) = device_untyped_slot_at(root_pa) {
+                        acpi_ut = ut;
                         let (ustart, uend) = e::bootinfo_region(e::BI_UNTYPED);
                         let _ = ustart;
                         for i in 0..(uend.saturating_sub(e::bootinfo_region(e::BI_UNTYPED).0)).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64) {
                             let (base, bits, dev) = e::bootinfo_untyped_desc(i as usize);
-                            if dev && bits < 64 && base <= table_base && table_base < base + (1u64 << bits) {
+                            if dev && bits >= 12 && bits < 64 && base <= root_pa && root_pa < base + (1u64 << bits) {
+                                table_base = base;
                                 let pages = (1u64 << bits) >> 12;
-                                if pages > 0 && pages <= 16 { n_pages = pages; }
+                                n_pages = if pages > 8 { 8 } else { pages };
                                 break;
                             }
                         }
-                        if n_pages > 8 { n_pages = 8; }
+                    }
+                    if table_base != 0 && n_pages > 0 {
+                        ACPI_TABLE_BASE = table_base;
+                        let mut granted_pages = 0u64;
                         for _ in 0..n_pages {
                             if k >= 32 || ngranted >= granted.len() { break; }
-                            if let Ok(fr) = caps::create_frame_from(ut) {
+                            if let Ok(fr) = caps::create_frame_from(acpi_ut) {
                                 let slot = 64 + k as u64;
                                 if e::cnode_copy(slot, CHILD_CNODE_DEPTH, e::SELF_CNODE, fr,
                                                  e::ROOT_DEPTH as u64,
@@ -1461,9 +1467,11 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                                     granted[ngranted] = slot;
                                     ngranted += 1;
                                     k += 1;
+                                    granted_pages += 1;
                                 }
                             }
                         }
+                        ACPI_TABLE_PAGES = granted_pages;
                     }
                     // GED register page (hw-reduced ACPI reset/sleep).
                     if k < 32 && ngranted < granted.len() {
@@ -1546,6 +1554,7 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         let mut acpi_rsdp_buf = [0u8; 96];
         let mut acpi_root_buf = [0u8; 96];
         let mut acpi_table_buf = [0u8; 96];
+        let mut acpi_pages_buf = [0u8; 32];
         let mut acpi_ged_buf = [0u8; 96];
         if svc.name == b"platform" {
             let mut first = true;
@@ -1591,10 +1600,24 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                     envs[nenv] = &acpi_root_buf[..lr];
                     nenv += 1;
                 }
-                if ACPI_TABLE_BASE != 0 && nenv < 32 {
+                if ACPI_TABLE_BASE != 0 && ACPI_TABLE_PAGES != 0 && nenv < 32 {
                     let l2 = put_hex_env(&mut acpi_table_buf, b"ACPI_TABLE_BASE=", ACPI_TABLE_BASE);
                     envs[nenv] = &acpi_table_buf[..l2];
                     nenv += 1;
+                    if nenv < 32 {
+                        let mut n = 0usize;
+                        for &b in b"ACPI_TABLE_PAGES=" { acpi_pages_buf[n] = b; n += 1; }
+                        let mut v = ACPI_TABLE_PAGES;
+                        if v == 0 { acpi_pages_buf[n] = b'0'; n += 1; }
+                        else {
+                            let mut d = [0u8; 8]; let mut nd = 0usize;
+                            while v > 0 { d[nd] = b'0' + (v % 10) as u8; nd += 1; v /= 10; }
+                            while nd > 0 { nd -= 1; acpi_pages_buf[n] = d[nd]; n += 1; }
+                        }
+                        acpi_pages_buf[n] = 0; n += 1;
+                        envs[nenv] = &acpi_pages_buf[..n];
+                        nenv += 1;
+                    }
                 }
                 if ACPI_GED_FRAME_GRANTED && nenv < 32 {
                     let l3 = put_hex_env(&mut acpi_ged_buf, b"ACPI_GED_BASE=", 0xfea0_0000);

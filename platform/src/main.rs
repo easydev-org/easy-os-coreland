@@ -244,6 +244,7 @@ fn main() -> ! {
         // and the GED page read/write at GED_VA.
         let mut acpi = AcpiState::empty();
         let mut acpi_table_base = 0u64;
+        let mut acpi_table_pages = acpi::ACPI_PAGES as u64;
         let mut acpi_ged_base = 0u64;
         let mut acpi_root_pa = 0u64;
         for i in 0..32 {
@@ -256,20 +257,31 @@ fn main() -> ! {
                 acpi_root_pa = acpi::parse_hex(rest);
             } else if let Some(rest) = buf[..n].strip_prefix(b"ACPI_TABLE_BASE=") {
                 acpi_table_base = acpi::parse_hex(rest);
+            } else if let Some(rest) = buf[..n].strip_prefix(b"ACPI_TABLE_PAGES=") {
+                let p = acpi::parse_hex(rest);
+                if p > 0 && p <= 8 { acpi_table_pages = p; }
             } else if let Some(rest) = buf[..n].strip_prefix(b"ACPI_GED_BASE=") {
                 acpi_ged_base = acpi::parse_hex(rest);
             }
         }
         acpi.root_pa = acpi_root_pa;
         if acpi_table_base != 0 {
-            for p in 0..acpi::ACPI_PAGES as u64 {
+            // Map exactly the pages init granted (ACPI_TABLE_PAGES); the
+            // window base and count are passed explicitly so map_va() and the
+            // Page_Map loop always agree with init's grant (issue #23).
+            let mut mapped = 0u64;
+            for p in 0..acpi_table_pages {
                 let cap = startup::cap_slot(next_cap as usize).unwrap_or(0);
                 next_cap += 1;
                 if cap == 0 || e::debug_cap_identify(cap) != 1 { continue; }
                 let va = acpi::ACPI_VA + p * 0x1000;
                 if easy_svc::caps::frame_map(cap, e::SELF_VSPACE, va, e::CAP_READ, 0).is_ok() {
-                    acpi.table_base = acpi_table_base;
+                    mapped += 1;
                 }
+            }
+            if mapped != 0 {
+                acpi.table_base = acpi_table_base;
+                acpi.table_pages = acpi_table_pages;
             }
         }
         if acpi_ged_base != 0 {

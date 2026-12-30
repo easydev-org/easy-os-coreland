@@ -87,6 +87,13 @@ pub unsafe fn init(did: u32) -> u64 {
         if let Some(frame) = platform_device_frame(cap0, did) {
             return init_caps(frame, cap1, did);
         }
+        // The platform service is the device inventory: if it has no device
+        // of this type there is no MMIO window to map. Do NOT fall through
+        // with cap0 = the platform endpoint cap: init_caps treats an
+        // unknown-kind cap0 as an already-mapped VA and find_window() would
+        // dereference the cap number (fault at 0x10, issue #23).
+        MMIO_BASE.store(0, Ordering::Relaxed);
+        return 0;
     }
     init_caps(cap0, cap1, did)
 }
