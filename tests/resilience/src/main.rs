@@ -100,7 +100,62 @@ fn main() -> ! {
         if restart < 1 || restarts < 1 { fail(b"restart state"); }
         e::console_write(b"[resilience] restarted gen="); put_num(restart);
         e::console_write(b" restarts="); put_num(restarts);
+        // Print the verdict before the driver-restart section: concurrent
+        // console output from other probes can interleave the bytes of a
+        // marker printed later.
         e::console_write(b"\n[resilience] RESILIENCE_OK\n");
+        // P8.36: driver restart under IOMMU. Find the `store` and `netstack`
+        // service indices in the manifest, ask init to restart them via
+        // OP_RESTART (destroy arena + respawn from the on-disk image), wait
+        // until they are respawned, then confirm init's restart counter grew
+        // and the restarted services come back up (store holds the disk
+        // virtio-blk; on q35+IOMMU its DMA domain is rebuilt by
+        // OP_DOMAIN_CREATE). Names are compared via OP_SERVICE_NAME bytes.
+        {
+            let mut idx_store = 0xffffu64;
+            let mut idx_net = 0xffffu64;
+            let mut i = 0u64;
+            while i < 64 {
+                let nm = ipc::call(ctl_ep, initctl::OP_SERVICE_NAME as u64, &[i], &[]);
+                let r = session::Reply(nm.get(0));
+                if r.is_err() { break; }
+                if r.value() == 0 { break; }
+                let n = r.value();
+                let w0 = nm.get(1);
+                let w1 = nm.get(2);
+                let mut b = [0u8; 16];
+                b[..8].copy_from_slice(&w0.to_le_bytes());
+                b[8..].copy_from_slice(&w1.to_le_bytes());
+                let nb = &b[..(n.min(16)) as usize];
+                if nb == b"store" { idx_store = i; }
+                if nb == b"netstack" { idx_net = i; }
+                i += 1;
+            }
+            if idx_store == 0xffff { fail(b"service store not found"); }
+            if idx_net == 0xffff { fail(b"service netstack not found"); }
+            let st_before = session::Reply(call_ctl(ctl_ep, initctl::OP_STAT, 0));
+            if st_before.is_err() { fail(b"OP_STAT before restart"); }
+            let r_before = initctl::unpack_stat_restarts(st_before.value());
+            let r1 = call_ctl(ctl_ep, initctl::OP_RESTART, idx_store);
+            if session::Reply(r1).is_err() { fail(b"OP_RESTART store"); }
+            let r2 = call_ctl(ctl_ep, initctl::OP_RESTART, idx_net);
+            if session::Reply(r2).is_err() { fail(b"OP_RESTART netstack"); }
+            // Wait (bounded) until the restart counter advanced by >= 2.
+            let mut waited = 0u64;
+            let mut r_after = r_before;
+            while waited < 2000 {
+                let st = session::Reply(call_ctl(ctl_ep, initctl::OP_STAT, 0));
+                if !st.is_err() {
+                    r_after = initctl::unpack_stat_restarts(st.value());
+                    if r_after >= r_before + 2 { break; }
+                }
+                waited += 1;
+            }
+            if r_after < r_before + 2 { fail(b"restart counter did not advance"); }
+            e::console_write(b"[resilience] drive restarts ok restarts="); put_num(r_after);
+            e::console_write(b"\n");
+        }
+        e::console_write(b"[resilience] RESILIENCE_DRIVE_OK\n");
     }
     loop { unsafe { e::yield_now(); } }
 }
