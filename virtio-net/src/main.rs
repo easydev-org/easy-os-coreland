@@ -79,9 +79,14 @@ fn main() -> ! {
     let mut have_dev = false;
     unsafe {
         let base = easy_virtio::init(1);
-        if base != 0 && virtio_core::net_dev::virtio_net_init(easy_virtio::hal(), base as usize) == 0 {
-            have_dev = true;
+        let ok = if base == 0 {
+            if let Some(bars) = easy_virtio::bars() {
+                virtio_core::net_dev::virtio_net_init_pci(easy_virtio::hal(), &bars) == 0
+            } else { false }
         } else {
+            virtio_core::net_dev::virtio_net_init(easy_virtio::hal(), base as usize) == 0
+        };
+        if ok { have_dev = true; } else {
             e::console_write(b"[virtio-net] no device (policy-only mode)\n");
         }
     }

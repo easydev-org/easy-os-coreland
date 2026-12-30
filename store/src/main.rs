@@ -29,11 +29,15 @@ fn main() -> ! {
             None => { e::console_write(b"[store] missing caps\n"); e::exit(1); }
         };
         let _ = startup::cap_slot(0);
-        if base == 0 {
-            e::console_write(b"[store] no virtio-blk window\n");
-            e::exit(1);
-        }
-        if virtio_core::blk_dev::virtio_blk_init(easy_virtio::hal(), base as usize) != 0 {
+        let init_rc = if base == 0 {
+            match easy_virtio::bars() {
+                Some(bars) => virtio_core::blk_dev::virtio_blk_init_pci(easy_virtio::hal(), &bars),
+                None => { e::console_write(b"[store] no virtio-blk window\n"); e::exit(1); }
+            }
+        } else {
+            virtio_core::blk_dev::virtio_blk_init(easy_virtio::hal(), base as usize)
+        };
+        if init_rc != 0 {
             e::console_write(b"[store] virtio-blk init failed\n");
             e::exit(1);
         }

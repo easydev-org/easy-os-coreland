@@ -42,6 +42,11 @@ members = [
 [profile.release]
 panic = "abort"
 opt-level = 2
+# Strip symbols: QEMU loads the init ELF via -initrd and places it at the top
+# of RAM on microvm; an unstripped ~139 KiB init would overlap the ACPI tables
+# in the last page of RAM (0x3ffff000..0x40000000, FACP/XSDT). Stripped init
+# is ~119 KiB and fits below them (<= 0x1f000).
+strip = true
 
 [workspace.dependencies]
 easyrt = { git = "https://github.com/easydev-org/easy-os-kernel.git", branch = "main", default-features = false }

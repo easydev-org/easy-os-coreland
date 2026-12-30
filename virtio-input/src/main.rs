@@ -52,8 +52,15 @@ impl Server for InputSrv {
 fn main() -> ! {
     unsafe {
         let base = easy_virtio::init(18);
-        if base == 0 { e::console_write(b"[virtio-input] no mmio window\n"); e::exit(1); }
-        if virtio_core::input_dev::virtio_input_init(easy_virtio::hal(), base as usize) != 0 {
+        if base == 0 {
+            if let Some(bars) = easy_virtio::bars() {
+                if virtio_core::input_dev::virtio_input_init_pci(easy_virtio::hal(), &bars) != 0 {
+                    e::console_write(b"[virtio-input] init failed (pci)\n"); e::exit(1);
+                }
+            } else {
+                e::console_write(b"[virtio-input] no mmio window\n"); e::exit(1);
+            }
+        } else if virtio_core::input_dev::virtio_input_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-input] init failed\n"); e::exit(1);
         }
     }

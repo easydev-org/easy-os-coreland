@@ -253,11 +253,20 @@ fn main() -> ! {
                     if mx == 0 { fail(b"domain info zero max"); }
                     e::console_write(b"[dynprobe] domain info: max="); put_num(mx as u64);
                     e::console_write(b"\n");
-                    // Live IOMMU path: create a domain for a virtio PCI
-                    // function if ECAM enumerated one; map/unmap a probe page
-                    // is done by the driver (easy-virtio), here only the
-                    // broker's create/info/duplicate rejection is exercised.
-                    let _ = pl.domain_faults();
+                    // Live IOMMU path: the DMA-domain broker is active. The
+                    // virtio-pci drivers (easy-virtio) create their device
+                    // domain and map every DMA Frame (OP_DOMAIN_CREATE/MAP)
+                    // at init; report how many domains are active and that
+                    // duplicate/domain-0 creates are rejected.
+                    let active = pl.domain_faults().unwrap_or(0);
+                    if active == 0 { fail(b"domain active count zero"); }
+                    if pl.domain_create(0x18, 0).is_ok() { fail(b"domain create domain0 accepted"); }
+                    // A duplicate rid (already bound by virtio-blk/store to the
+                    // blk function 00:03.0 = rid 0x18) must be rejected: the
+                    // broker's OP_DOMAIN_CREATE EEXIST path on live domains.
+                    if pl.domain_create(0x18, 9).is_ok() { fail(b"duplicate rid accepted"); }
+                    e::console_write(b"[dynprobe] domain active="); put_num(active);
+                    e::console_write(b"\n");
                 }
                 Err(_) => fail(b"domain info"),
             }
@@ -283,11 +292,15 @@ fn main() -> ! {
                 }
             }
             if pci_found > 0 {
-                // QEMU microvm pcie=on: host bridge at 00:00.0 (1b36:0008).
-                // Verify the enumerated vendor/device through a config-space
-                // read of offset 0 (dword 0) and the class register.
+                // Host bridge at 00:00.0: microvm pcie=on is 1b36:0008,
+                // q35 is 8086:29c0 (and i440fx 8086:1237). Verify the
+                // enumerated vendor/device through a config-space read of
+                // offset 0 (dword 0) and the class register: device 0 is the
+                // host bridge (PCI class base 0x06) with vendor 0x8086 (Intel)
+                // or 0x1b36 (Red Hat).
                 let d0 = match pl.pci_read(0, 0, 0, 0x00, 4) { Ok(v) => v, Err(_) => fail(b"pci read d0") };
-                if d0 & 0xffff != 0x1b36 || (d0 >> 16) != 0x0008 { fail(b"pci vendor/device"); }
+                let vendor = d0 & 0xffff;
+                if (vendor != 0x1b36 && vendor != 0x8086) || (d0 >> 16) == 0 { fail(b"pci vendor/device"); }
                 let class = match pl.pci_read(0, 0, 0, 0x08, 4) { Ok(v) => v, Err(_) => fail(b"pci read class") };
                 if (class >> 24) != 0x06 { fail(b"pci class base"); }
                 // Unaligned 4-byte read must be rejected.

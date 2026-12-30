@@ -372,6 +372,7 @@ impl PlatformSrv {
     }
 }
 
+
 fn main() -> ! {
     unsafe {
         let ep = startup::cap_slot(0).unwrap_or(0);
@@ -380,6 +381,22 @@ fn main() -> ! {
         // Frames follow at cap[3..].
         let irq_control = startup::cap_slot(2).unwrap_or(0);
         if ep == 0 || rep == 0 { e::console_write(b"[platform] missing caps\n"); e::exit(1); }
+        // Startup cap base: the declared caps (own_ep, own_reply,
+        // IF_INIT_CTL, optional io_space) are granted first, then init appends
+        // the device frames, ECAM and ACPI Frames right after them. The
+        // declared cap count varies (io_space exists only with a DMAR IOMMU),
+        // so init passes the first appended startup cap index as env
+        // `PLATFORM_CAP_BASE=<n>` (default: 3 declared caps).
+        let mut cap_base = 3u64;
+        for i in 0..32 {
+            let mut buf = [0u8; 64];
+            let n = startup::env(i, &mut buf);
+            if n == 0 { break; }
+            if let Some(rest) = buf[..n].strip_prefix(b"PLATFORM_CAP_BASE=") {
+                let v = acpi::parse_hex(rest);
+                if v != 0 { cap_base = v; }
+            }
+        }
         let mut inv = Inventory::new();
         let mut frames = [0u64; platform::MAX_DEVICES];
         let mut nframes = 0usize;
@@ -395,7 +412,7 @@ fn main() -> ! {
                     if c == b':' { part = 1; }
                     else if c == b',' {
                         if did != 0 {
-                            let cap = startup::cap_slot(3 + inv.len()).unwrap_or(0);
+                            let cap = startup::cap_slot((cap_base + inv.len() as u64) as usize).unwrap_or(0);
                             if cap != 0 && inv.add(did as u8, off) {
                                 frames[nframes] = cap; nframes += 1;
                             }
@@ -426,7 +443,7 @@ fn main() -> ! {
                 have_ecam = rest.iter().any(|c| c.is_ascii_digit());
             }
         }
-        let mut next_cap = 3 + nframes as u64;
+        let mut next_cap = cap_base + nframes as u64;
         if have_ecam {
             let cap = startup::cap_slot(next_cap as usize).unwrap_or(0);
             next_cap += 1;

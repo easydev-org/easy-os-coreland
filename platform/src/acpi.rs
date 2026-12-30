@@ -130,15 +130,24 @@ impl AcpiState {
         let roff = (root & 0xfff) as usize;
         if roff + 36 > 0x1000 { return None; }
         let p = (root_va + roff as u64) as *const u8;
+        // The mapped ACPI block is `table_pages` pages at ACPI_VA; the root
+        // table (RSDT/XSDT) may span more than one page. Bound the byte range
+        // accessible through the root table pointer to the mapped window so a
+        // large/bogus `len` (or entries past the last mapped page) can never
+        // read beyond the mapping (q35 RSDT sits at table_base+0x2456, so its
+        // entries approach the end of the 8-page window).
+        let win_end = root_va + ((self.table_base + self.table_pages * 0x1000) - (root & !0xfff));
+        let root_start = root_va + roff as u64;
+        let avail = win_end.saturating_sub(root_start) as usize;
         let rd32 = |o: usize| -> u32 {
             u32::from_le_bytes([*p.add(o), *p.add(o + 1), *p.add(o + 2), *p.add(o + 3)])
         };
-        let len = rd32(4) as usize;
+        let len = (rd32(4) as usize).min(avail);
         if len < 36 { return None; }
         let ents = (len - 36) / if is_xsdt { 8 } else { 4 };
         for i in 0..ents {
             let eoff = 36 + i * if is_xsdt { 8 } else { 4 };
-            if eoff + if is_xsdt { 8 } else { 4 } > len { break; }
+            if eoff + if is_xsdt { 8 } else { 4 } > len || eoff + 4 > avail { break; }
             let tbl = if is_xsdt {
                 let lo = rd32(eoff) as u64;
                 let hi = rd32(eoff + 4) as u64;

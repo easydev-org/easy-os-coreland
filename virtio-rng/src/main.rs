@@ -35,8 +35,15 @@ impl Server for RngSrv {
 fn main() -> ! {
     unsafe {
         let base = easy_virtio::init(4);
-        if base == 0 { e::console_write(b"[virtio-rng] no mmio window\n"); e::exit(1); }
-        if virtio_core::rng_dev::virtio_rng_init(easy_virtio::hal(), base as usize) != 0 {
+        if base == 0 {
+            if let Some(bars) = easy_virtio::bars() {
+                if virtio_core::rng_dev::virtio_rng_init_pci(easy_virtio::hal(), &bars) != 0 {
+                    e::console_write(b"[virtio-rng] init failed (pci)\n"); e::exit(1);
+                }
+            } else {
+                e::console_write(b"[virtio-rng] no mmio window\n"); e::exit(1);
+            }
+        } else if virtio_core::rng_dev::virtio_rng_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-rng] init failed\n"); e::exit(1);
         }
     }

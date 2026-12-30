@@ -1,0 +1,144 @@
+//! virtio-pci (modern 1.0+) transport glue for easyos (q35 / i440fx).
+//!
+//! virtio-core's `pci.rs` implements the protocol (vendor capability parsing,
+//! common/notify/ISR structures, `VirtioPci::probe`, `BarMap`). This module
+//! only supplies the platform pieces:
+//!
+//!   * `cap[4]` — the PCI ECAM config-space page (4 KiB Frame, one page per
+//!     PCI function: ECAM offset (dev<<15 | fn<<12)) mapped read/write at
+//!     [`ECAM_VA`]. All `pci_read_config` / `pci_write_config` accesses of
+//!     the located function go through this page (config offset 0..0xfff maps
+//!     directly).
+//!   * `cap[5..]` — one 4 KiB Frame per page of every memory BAR of the
+//!     function (BAR order, pages ascending). Each BAR's pages are mapped at
+//!     [`BAR_VA`] + bar*0x10000 + page*0x1000 and handed to virtio-core as a
+//!     `BarMap`.
+//!
+//! `init_pci(did)` maps these and fills the BarMap; the driver then calls the
+//! device-specific `virtio_*_init_pci(hal, &bars)` instead of the mmio
+//! `virtio_*_init(hal, base)`.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+use easyrt as e;
+use easy_svc::startup;
+use virtio_core::hal::HalTable;
+
+use crate::{BarMap, ECAM_VA, BAR_VA};
+
+const CFG_VENDOR: u16 = 0x00;
+const CFG_BAR0: u16 = 0x10;
+
+static ECAM_BASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+fn ecam_base() -> u64 { ECAM_BASE.load(Ordering::Relaxed) }
+
+/// Read `len` (1/2/4) bytes at config offset `off` of the located function.
+pub unsafe fn pci_read(off: u16, len: u8) -> u32 {
+    let p = (ecam_base() + off as u64) as *const u8;
+    match len {
+        1 => core::ptr::read_volatile(p) as u32,
+        2 => core::ptr::read_volatile(p as *const u16) as u32,
+        _ => core::ptr::read_volatile(p as *const u32),
+    }
+}
+
+/// Write `len` (1/2/4) bytes at config offset `off`.
+pub unsafe fn pci_write(off: u16, len: u8, v: u32) {
+    let p = (ecam_base() + off as u64) as *mut u8;
+    match len {
+        1 => core::ptr::write_volatile(p, v as u8),
+        2 => core::ptr::write_volatile(p as *mut u16, v as u16),
+        _ => core::ptr::write_volatile(p as *mut u32, v),
+    }
+}
+
+/// Size of the memory BAR at `bar_off` in bytes (by the standard all-ones
+/// probe; returns 0 for an I/O or empty BAR).
+unsafe fn bar_size(bar_off: u16) -> u64 {
+    let raw = pci_read(bar_off, 4);
+    if raw & 1 != 0 { return 0; }
+    let orig = raw;
+    pci_write(bar_off, 4, 0xffff_ffff);
+    let sz = pci_read(bar_off, 4) & !0xf;
+    pci_write(bar_off, 4, orig);
+    if sz == 0 { 0 } else { (!sz as u64) + 1 }
+}
+
+/// Enable memory space + bus master in the PCI command register.
+unsafe fn enable_device() {
+    let cmd = pci_read(0x04, 2);
+    pci_write(0x04, 2, (cmd & 0xffff) | 0x6);
+}
+
+/// Map the granted ECAM function page (4 KiB, startup `cap[4]`) and the BAR
+/// page Frames (startup `cap[5..]`), fill the BarMap and enable the device.
+/// The ECAM cap IS this function's config page (config offset 0..0xfff maps
+/// directly at ECAM_VA), so no scan is needed.
+unsafe fn map_transport(ecam_cap: u64, bar_caps: &[u64], _did: u32) -> Option<BarMap> {
+    if ecam_cap == 0 || e::debug_cap_identify(ecam_cap) != 1 { return None; }
+    if easy_svc::caps::frame_map(ecam_cap, e::SELF_VSPACE, ECAM_VA, e::CAP_READ_WRITE, 0).is_err() {
+        return None;
+    }
+    ECAM_BASE.store(ECAM_VA, Ordering::Relaxed);
+    // Enable memory space + bus master on the function.
+    let cmd = pci_read(0x04, 2);
+    pci_write(0x04, 2, (cmd & 0xffff) | 0x6);
+    // Walk the memory BARs; consume the granted frames in BAR order.
+    let mut bars = BarMap::default();
+    let mut next = 0usize;
+    let mut i = 0u8;
+    while i < 6 {
+        let off = CFG_BAR0 + (i as u16) * 4;
+        let raw = pci_read(off, 4);
+        if raw & 1 != 0 { i += 1; continue; } // I/O BAR
+        let is64 = (raw >> 1) & 0x3 == 2;
+        let size = bar_size(off);
+        if size == 0 { i += if is64 { 2 } else { 1 }; continue; }
+        let pages = core::cmp::min(16u64, core::cmp::max(1u64, size / 0x1000));
+        let base_va = BAR_VA + (i as u64) * 0x10000;
+        let mut mapped = 0u64;
+        while mapped < pages && next < bar_caps.len() {
+            let cap = bar_caps[next];
+            next += 1;
+            if cap == 0 || e::debug_cap_identify(cap) != 1 { break; }
+            if easy_svc::caps::frame_map(cap, e::SELF_VSPACE,
+                base_va + mapped * 0x1000, e::CAP_READ_WRITE, 0).is_err() { break; }
+            mapped += 1;
+        }
+        if mapped == pages { bars.bases[i as usize] = base_va as usize; }
+        i += if is64 { 2 } else { 1 };
+    }
+    if bars.bases.iter().all(|&b| b == 0) { return None; }
+    Some(bars)
+}
+
+/// PCI transport entry: map the granted ECAM/BAR pages (startup cap[4..]) and
+/// fill the BarMap. Returns true when a functional PCI transport is up.
+pub unsafe fn init_pci_from_caps(cap1: u64, did: u32) -> bool {
+    let ecam_cap = startup::cap_slot(4).unwrap_or(0);
+    let mut bars_caps = [0u64; 32];
+    let mut n = 0usize;
+    // BAR frames follow the ECAM page: startup caps 5.. while they are Frames.
+    let mut i = 5usize;
+    while i < startup::MAX_CAPS {
+        let c = match startup::cap_slot(i) { Some(v) => v, None => break };
+        if c == 0 || e::debug_cap_identify(c) != 1 { break; }
+        if n < bars_caps.len() { bars_caps[n] = c; n += 1; }
+        i += 1;
+    }
+    let bars = match map_transport(ecam_cap, &bars_caps[..n], did) { Some(b) => b, None => return false };
+    crate::store_bars(bars);
+    let plat_ep = startup::cap_slot(0).unwrap_or(0);
+    if !crate::init_dma(cap1, did, plat_ep) { return false; }
+    crate::set_pci_mode(true);
+    true
+}
+
+/// PCI transport for the root task (init): explicit ECAM frame + BAR frames.
+pub unsafe fn init_pci_caps(ecam_cap: u64, bar_caps: &[u64], dma_cap: u64, did: u32) -> BarMap {
+    match map_transport(ecam_cap, bar_caps, did) {
+        Some(b) => { crate::store_bars(b); let _ = crate::init_dma_root(dma_cap); b }
+        None => BarMap::default(),
+    }
+}

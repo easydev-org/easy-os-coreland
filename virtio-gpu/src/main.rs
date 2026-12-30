@@ -100,8 +100,15 @@ impl Server for GpuSrv {
 fn main() -> ! {
     unsafe {
         let base = easy_virtio::init(16);
-        if base == 0 { e::console_write(b"[virtio-gpu] no mmio window\n"); e::exit(1); }
-        if virtio_core::gpu_dev::virtio_gpu_init(easy_virtio::hal(), base as usize) != 0 {
+        if base == 0 {
+            if let Some(bars) = easy_virtio::bars() {
+                if virtio_core::gpu_dev::virtio_gpu_init_pci(easy_virtio::hal(), &bars) != 0 {
+                    e::console_write(b"[virtio-gpu] init failed (pci)\n"); e::exit(1);
+                }
+            } else {
+                e::console_write(b"[virtio-gpu] no mmio window\n"); e::exit(1);
+            }
+        } else if virtio_core::gpu_dev::virtio_gpu_init(easy_virtio::hal(), base as usize) != 0 {
             e::console_write(b"[virtio-gpu] init failed\n"); e::exit(1);
         }
         // Geometry: DISPLAY_GEO=<w>:<h>:<bpp> from the startup env, else the

@@ -357,9 +357,26 @@ fn put_hex_env(buf: &mut [u8; 96], label: &[u8], v: u64) -> usize {
 struct VirtioDev { did: u8, frame: u64, window_off: u64 }
 static mut VIRTIO_DEVS: [VirtioDev; 32] = [VirtioDev { did: 0, frame: 0, window_off: 0 }; 32];
 static mut VIRTIO_N: usize = 0;
-/// PCI ECAM config-space Frame (first 4 KiB page at 0xe000_0000), retyped from
-/// the ECAM device untyped BEFORE the virtio scan consumes its free_index.
+/// PCI ECAM config-space Frame (first 4 KiB page at the machine's ECAM base,
+/// e.g. 0xe000_0000 on microvm or 0xb000_0000 on q35), retyped from the ECAM
+/// device untyped BEFORE the virtio-mmio scan consumes free_index.
 static mut ECAM_FRAME: u64 = 0;
+/// Physical base of the machine's PCI ECAM (0 = none).
+static mut ECAM_BASE_PA: u64 = 0;
+/// PCI transport devices found by scanning ECAM (virtio-pci on q35).
+#[derive(Clone, Copy)]
+struct PciVirtioDev {
+    did: u8,
+    dev: u8,
+    func: u8,
+    /// 4 KiB Frame cap of this function's ECAM config page.
+    ecam: u64,
+    /// Per-BAR 4 KiB page Frame caps (up to 8 pages per BAR, BARs 0..5).
+    bars: [[u64; 8]; 6],
+    bar_pages: [u8; 6],
+}
+static mut PCI_DEVS: [PciVirtioDev; 16] = [PciVirtioDev { did: 0, dev: 0, func: 0, ecam: 0, bars: [[0; 8]; 6], bar_pages: [0; 6] }; 16];
+static mut PCI_N: usize = 0;
 /// ACPI RSDP physical address + XSDT/RSDT physical address (issue #19),
 /// discovered by `acpi_discover()` at platform spawn and passed to `platform`
 /// via the `ACPI_RSDP_PA` / `ACPI_ROOT_PA` startup env.
@@ -371,6 +388,10 @@ static mut ACPI_TABLE_BASE: u64 = 0;
 static mut ACPI_TABLE_PAGES: u64 = 0;
 /// True when the GED register page Frame was granted to `platform`.
 static mut ACPI_GED_FRAME_GRANTED: bool = false;
+/// PCI requester id (bus<<8|dev<<3|fn) of the virtio-pci function granted to
+/// the service currently being spawned (0 = none); passed to the driver as
+/// env `VIRTIO_PCI_RID=<dec>` so it can create its DMA domain.
+static mut VIRTIO_PCI_RID: u64 = 0;
 
 /// Scan the seL4 device untypeds for virtio-mmio windows: retype one 4 KiB
 /// Frame per device untyped page, Page_Map it temporarily with device
@@ -544,12 +565,265 @@ unsafe fn scan_virtio_devices() {
     }
 }
 
+
+/// virtio DeviceID for a service by its manifest name (virtio-* drivers).
+fn svc_virtio_did(name: &[u8]) -> u8 {
+    if name == b"virtio-net" { 1 }
+    else if name == b"virtio-blk" || name == b"store" { 2 }
+    else if name == b"virtio-serial" || name == b"virtio-console" { 3 }
+    else if name == b"virtio-rng" { 4 }
+    else if name == b"virtio-balloon" { 5 }
+    else if name == b"virtio-gpu" { 16 }
+    else if name == b"virtio-input" { 18 }
+    else if name == b"virtio-snd" { 25 }
+    else { 0 }
+}
+
 /// Frame cap for the virtio-mmio device with this virtio DeviceID.
 unsafe fn virtio_device_frame(did: u8) -> Option<u64> {
     for i in 0..VIRTIO_N {
         if VIRTIO_DEVS[i].did == did { return Some(VIRTIO_DEVS[i].frame); }
     }
     None
+}
+
+// ---- virtio-pci discovery (q35 / i440fx; no virtio-mmio there) -----------
+
+/// Fixed VA where init maps a 4 KiB ECAM function page while scanning.
+#[cfg(target_arch = "x86_64")]
+const ECAM_SCAN_VA: u64 = 0x7600_4000_0000;
+
+/// Find the machine's PCI ECAM base: probe the two standard x86 locations
+/// (q35 MMCONFIG 0xb000_0000 and microvm ECAM 0xe000_0000). Returns the base
+/// address or 0. Device memory can only be mapped as 4 KiB Frames (device
+/// untyped frames are SmallPage-only in easyos), so the ECAM is scanned one
+/// function page at a time.
+#[cfg(target_arch = "x86_64")]
+static mut DEV_FRAMES: [(u64, u64); 2048] = [(0, 0); 2048];
+#[cfg(target_arch = "x86_64")]
+static mut DEV_FN: usize = 0;
+#[cfg(target_arch = "x86_64")]
+unsafe fn pci_find_ecam() -> u64 {
+    let bases: [u64; 2] = [0xb000_0000, 0xe000_0000];
+    for &base in &bases {
+        let ut = match device_untyped_slot_at(base) { Some(s) => s, None => continue };
+        let f = match caps::create_frame_from(ut) { Ok(f) => f, Err(_) => continue };
+        let fpa = e::frame_get_address(f).unwrap_or(0);
+        if fpa != base {
+            // The untyped's first page is not the ECAM base (e.g. 0xb000_0000
+            // on microvm is not an ECAM window): skip it.
+            let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64);
+            continue;
+        }
+        if caps::frame_map(f, e::SELF_VSPACE, ECAM_SCAN_VA, e::CAP_READ_WRITE, 0).is_err() {
+            let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64);
+            continue;
+        }
+        let id = core::ptr::read_volatile(ECAM_SCAN_VA as *const u32);
+        let _ = e::frame_unmap(f);
+        // Keep this frame in the cache table so dev_frame() can reuse it.
+        if DEV_FN < DEV_FRAMES.len() { DEV_FRAMES[DEV_FN] = (fpa, f); DEV_FN += 1; }
+        else { let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64); }
+        let vendor = id & 0xffff;
+        if vendor != 0xffff && vendor != 0 { return base; }
+    }
+    0
+}
+
+#[inline]
+unsafe fn ecam_r32(va: u64, off: u32) -> u32 {
+    core::ptr::read_volatile((va + off as u64) as *const u32)
+}
+#[inline]
+unsafe fn ecam_w32(va: u64, off: u32, v: u32) {
+    core::ptr::write_volatile((va + off as u64) as *mut u32, v);
+}
+
+/// Retype a 4 KiB Frame for each page of the PCI-hole device untypeds, in
+/// ascending physical address order, until `pa` is found. Cached in a table
+/// so later requests (BAR pages of different devices) reuse already-retyped
+/// frames. Returns the Frame cap or 0.
+#[cfg(target_arch = "x86_64")]
+unsafe fn dev_frame(pa: u64) -> u64 {
+    let pa = pa & !0xfff;
+    for i in 0..DEV_FN { if DEV_FRAMES[i].0 == pa { return DEV_FRAMES[i].1; } }
+    let ut = match device_untyped_slot_at(pa) { Some(s) => s, None => return 0 };
+    // Find the untyped's base: pages are handed out sequentially, so walk
+    // until we reach `pa` (or overshoot).
+    loop {
+        let f = match caps::create_frame_from(ut) { Ok(f) => f, Err(_) => return 0 };
+        let fpa = e::frame_get_address(f).unwrap_or(0);
+        if fpa == 0 { let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64); return 0; }
+        if DEV_FN < DEV_FRAMES.len() {
+            DEV_FRAMES[DEV_FN] = (fpa, f); DEV_FN += 1;
+        }
+        if fpa == pa { return f; }
+        if fpa > pa { return 0; }
+    }
+}
+
+/// Scan the ECAM (one 4 KiB function page per (dev, func), offset in the
+/// ECAM untyped = (dev<<15 | func<<12)) for virtio-pci functions, record each
+/// device's ECAM function page Frame and BAR page Frames.
+#[cfg(target_arch = "x86_64")]
+unsafe fn scan_pci_virtio(ecam_base: u64) {
+    PCI_N = 0;
+    if ecam_base == 0 { return; }
+    let ut = match device_untyped_slot_at(ecam_base) { Some(s) => s, None => return };
+    let mut scratch = [0u64; 1];
+    let _ = scratch;
+    let mut bar_want: [(u64, u16, u8, u8); 128] = [(0, 0, 0, 0); 128]; // (pa, devidx, bar, page)
+    let mut nw = 0usize;
+    // 32 devices x 8 functions = 256 function pages (bus 0).
+    let mut devs: [PciVirtioDev; 16] = [PciVirtioDev { did: 0, dev: 0, func: 0, ecam: 0, bars: [[0; 8]; 6], bar_pages: [0; 6] }; 16];
+    let mut dev_bar_idx: [[(u64, u8); 8]; 16] = [[(0, 0); 8]; 16]; // bar pa + page per (device, flat bar page idx)
+    let mut nbarpage = [0u8; 16];
+    // The untyped's pages are handed out in ascending physical order; derive
+    // the device/function from each frame's physical offset from the ECAM
+    // base (NOT from the loop index: pci_find_ecam already consumed page 0).
+    for _ in 0..256usize {
+        let f = match caps::create_frame_from(ut) { Ok(f) => f, Err(_) => break };
+        let fpa = e::frame_get_address(f).unwrap_or(0);
+        if fpa == 0 { let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64); break; }
+        if fpa < ecam_base || fpa >= ecam_base + 0x10_0000 { let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64); break; }
+        let off = fpa - ecam_base;
+        let dev = (off >> 15) as u8;
+        let func = ((off >> 12) & 7) as u8;
+
+        if DEV_FN < DEV_FRAMES.len() { DEV_FRAMES[DEV_FN] = (fpa, f); DEV_FN += 1; }
+        // Keep the frame mapped only for the duration of the read.
+        if caps::frame_map(f, e::SELF_VSPACE, ECAM_SCAN_VA, e::CAP_READ_WRITE, 0).is_err() {
+            continue;
+        }
+        let va = ECAM_SCAN_VA;
+        let id = ecam_r32(va, 0x00);
+        let vendor = (id & 0xffff) as u16;
+        let device = (id >> 16) as u16;
+        if vendor == 0x1af4 {
+            let d = device as u32;
+            // PCI device id -> virtio DeviceID (same mapping as
+            // virtio-core::pci::virtio_device_type): modern 0x1040+d;
+            // transitional: 0x1000=net, 0x1001=blk, 0x1002=balloon,
+            // 0x1003=console, 0x1005=rng.
+            let did = if d >= 0x1040 && d < 0x1080 { d - 0x1040 }
+                      else if d == 0x1000 { 1 }
+                      else if d == 0x1001 { 2 }
+                      else if d == 0x1002 { 5 }
+                      else if d == 0x1003 { 3 }
+                      else if d == 0x1005 { 4 }
+                      else { 0 };
+            if did != 0 && PCI_N < devs.len() && PCI_N < 16 {
+                // Enable memory space + bus master.
+                let cmd = ecam_r32(va, 0x04) & 0xffff;
+                ecam_w32(va, 0x04, cmd | 0x6);
+                let mut ent = PciVirtioDev { did: did as u8, dev, func, ecam: f, bars: [[0; 8]; 6], bar_pages: [0; 6] };
+                let mut i = 0usize;
+                while i < 6 {
+                    let off = 0x10 + (i as u32) * 4;
+                    let raw = ecam_r32(va, off);
+                    if raw & 1 != 0 { i += 1; continue; } // I/O BAR
+                    let is64 = (raw >> 1) & 0x3 == 2;
+                    let lo = (raw & !0xf) as u64;
+                    let hi = if is64 { (ecam_r32(va, off + 4) as u64) << 32 } else { 0 };
+                    let base = lo | hi;
+                    if base != 0 && base != 0xffff_ffff_ffff_ffff {
+                        ecam_w32(va, off, 0xffff_ffff);
+                        let sz = ecam_r32(va, off) & !0xf;
+                        ecam_w32(va, off, base as u32);
+                        let size = if sz == 0 { 0x1000 } else { ((!sz as u64) + 1).min(0x10000) };
+                        let pages = core::cmp::min(8u64, core::cmp::max(1u64, size / 0x1000));
+                        let mut k = 0u64;
+                        while k < pages {
+                            let bpa = base + k * 0x1000;
+                            let ni = nbarpage[PCI_N] as usize;
+                            if ni < 8 && nw < bar_want.len() {
+                                bar_want[nw] = (bpa, PCI_N as u16, i as u8, k as u8);
+                                nw += 1;
+                                dev_bar_idx[PCI_N][ni] = (bpa, (i as u8) << 4 | k as u8);
+                                nbarpage[PCI_N] = (ni + 1) as u8;
+                            }
+                            k += 1;
+                        }
+                        ent.bar_pages[i] = pages as u8;
+                    }
+                    i += if is64 { 2 } else { 1 };
+                }
+                devs[PCI_N] = ent;
+                // Do NOT keep the scan frame in the table for reuse by the driver
+                // yet; we keep `f` alive in devs[].ecam (must not delete).
+                PCI_N += 1;
+            }
+        }
+        let _ = e::frame_unmap(f);
+        if vendor != 0x1af4 {
+            let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64);
+            // Remove it from the cache table too (keep frames for virtio funcs only).
+            if DEV_FN > 0 && DEV_FRAMES[DEV_FN - 1].1 == f { DEV_FN -= 1; }
+        }
+    }
+    // Allocate BAR page frames in ascending PA order (device untyped free
+    // index walks forward), then fill each device's bars.
+    for i in 1..nw {
+        let x = bar_want[i]; let mut j = i;
+        while j > 0 && bar_want[j - 1].0 > x.0 { bar_want[j] = bar_want[j - 1]; j -= 1; }
+        bar_want[j] = x;
+    }
+    for i in 0..nw { let _ = dev_frame(bar_want[i].0); }
+    for di in 0..PCI_N {
+        for ni in 0..(nbarpage[di] as usize) {
+            let (pa, tag) = dev_bar_idx[di][ni];
+            let bi = (tag >> 4) as usize;
+            let k = (tag & 0xf) as usize;
+            for fi in 0..DEV_FN {
+                if DEV_FRAMES[fi].0 == (pa & !0xfff) {
+                    devs[di].bars[bi][k] = DEV_FRAMES[fi].1;
+                    break;
+                }
+            }
+        }
+        PCI_DEVS[di] = devs[di];
+    }
+}
+
+/// Find the PCI device record for virtio DeviceID `did`.
+unsafe fn pci_device(did: u8) -> Option<*const PciVirtioDev> {
+    for i in 0..PCI_N {
+        if PCI_DEVS[i].did == did { return Some(&raw const PCI_DEVS[i]); }
+    }
+    None
+}
+
+/// Grant the PCI transport of device `did` to a child CNode: ECAM page at
+/// startup cap 4, BAR page Frames at cap 5..; returns the number of caps
+/// appended (0 when no PCI device of that did).
+unsafe fn grant_pci_caps(did: u8, cnode: u64, granted: &mut [u64], ngranted: &mut usize, base_slot: u64) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let dev = match pci_device(did) { Some(d) => d, None => return false };
+        let dev = &*dev;
+        // ECAM: this function's own 4 KiB config page Frame.
+        let ecam_page = dev.ecam;
+        if ecam_page == 0 { return false; }
+        let mut slot = base_slot;
+        let _ = e::cnode_copy(slot, CHILD_CNODE_DEPTH, e::SELF_CNODE, ecam_page, e::ROOT_DEPTH as u64,
+                              e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+        if *ngranted < granted.len() { granted[*ngranted] = slot; *ngranted += 1; }
+        slot += 1;
+        for bi in 0..6usize {
+            let n = dev.bar_pages[bi] as usize;
+            for k in 0..n {
+                let f = dev.bars[bi][k];
+                if f == 0 { continue; }
+                let _ = e::cnode_copy(slot, CHILD_CNODE_DEPTH, e::SELF_CNODE, f, e::ROOT_DEPTH as u64,
+                                      e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+                if *ngranted < granted.len() { granted[*ngranted] = slot; *ngranted += 1; }
+                slot += 1;
+            }
+        }
+        true
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    { let _ = (did, cnode, granted, ngranted, base_slot); false }
 }
 
 /// Allocate a Frame of `size_bits` from the RAM untyped into a free init CNode
@@ -1395,6 +1669,11 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
             if ngranted < granted.len() { granted[ngranted] = 16 + i as u64; ngranted += 1; }
         }
 
+        // Startup cap index where the appended (non-declared) caps begin: the
+        // number of declared caps ACTUALLY granted (io_space is skipped when
+        // no DMAR IOMMU exists), captured before the platform append block.
+        let mut plat_cap_base = ngranted as u64;
+        let _ = &mut plat_cap_base;
         // Platform mechanism service: the device inventory frames are granted
         // to `platform` (fixed child slots 64..) so drivers obtain their MMIO
         // Frame from it via IF_PLATFORM OP_DEVICE_BY_ID instead of init
@@ -1514,6 +1793,28 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
             }
         }
 
+        // virtio-pci transport (q35 / i440fx): when this service is a virtio
+        // driver and no virtio-mmio device of its DeviceID was found (or the
+        // machine has PCI virtio devices), append the ECAM page (cap[4]) and
+        // the BAR page Frames (cap[5..]) after the declared caps. easy-virtio
+        // detects this layout by the presence of the ECAM frame at cap[4].
+        {
+            let did = svc_virtio_did(svc.name);
+            if did != 0 && PCI_N > 0 && virtio_device_frame(did).is_none() {
+                let base_slot = 16 + svc.caps.len() as u64;
+                VIRTIO_PCI_RID = 0;
+                if grant_pci_caps(did, cnode, &mut granted, &mut ngranted, base_slot) {
+                    if let Some(d) = pci_device(did) {
+                        let d = &*d;
+                        // bus 0: rid = dev<<3 | fn
+                        VIRTIO_PCI_RID = ((d.dev as u64) << 3) | (d.func as u64 & 7);
+                    }
+                    // Tell the driver its DeviceID for PCI discovery? The
+                    // driver already knows its did (calls easy_virtio::init(did)).
+                }
+            }
+        }
+
         // Startup page frame: argv/env/cap list. argv[0] is always the service
         // name; argv[1..] come from the manifest, followed by NUL-separated env.
         let sp = match caps::create_frame() { Ok(v) => v, Err(_) => return fail_at(b'C') };
@@ -1571,15 +1872,33 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         // forwarded yet (drivers still receive them directly from init).
         let mut plat_buf = [0u8; 256];
         let mut plat_len = 0usize;
-        let mut ecam_env_buf = [0u8; 32];
+        let mut ecam_env_buf = [0u8; 96];
         let mut acpi_rsdp_buf = [0u8; 96];
         let mut acpi_root_buf = [0u8; 96];
         let mut acpi_table_buf = [0u8; 96];
         let mut acpi_pages_buf = [0u8; 32];
         let mut acpi_ged_buf = [0u8; 96];
+        let mut cap_base_buf = [0u8; 48];
         if svc.name == b"platform" {
             let mut first = true;
             let mut put = |b: u8, len: &mut usize| { if *len < plat_buf.len() { plat_buf[*len] = b; *len += 1; } };
+            // Tell platform at which startup cap index the appended
+            // (non-declared) caps begin: the declared cap count (io_space is
+            // present only when a DMAR IOMMU exists, so this varies).
+            {
+                let mut n = 0usize;
+                for &b in b"PLATFORM_CAP_BASE=" { cap_base_buf[n] = b; n += 1; }
+                // Startup-page cap index where appended caps begin: all
+                // declared caps are granted first (own_ep, own_reply,
+                // interfaces, io_space ...), then the appended ones.
+                let mut v = plat_cap_base;
+                if v == 0 { cap_base_buf[n] = b'0'; n += 1; }
+                let mut d = [0u8; 8]; let mut nd = 0usize;
+                while v > 0 { d[nd] = b'0' + (v % 10) as u8; nd += 1; v /= 10; }
+                while nd > 0 { nd -= 1; cap_base_buf[n] = d[nd]; n += 1; }
+                cap_base_buf[n] = 0; n += 1;
+                if nenv < 32 { envs[nenv] = &cap_base_buf[..n]; nenv += 1; }
+            }
             for &b in b"PLATFORM_DEVS=" { put(b, &mut plat_len); }
             for k in 0..VIRTIO_N {
                 let d = VIRTIO_DEVS[k];
@@ -1598,12 +1917,14 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
             }
             put(0, &mut plat_len);
             if nenv < 32 { envs[nenv] = &plat_buf[..plat_len]; nenv += 1; }
-            // Tell platform the ECAM window base when one was granted.
+            // Tell platform the ECAM window base when one was granted: the
+            // 4 KiB ECAM page is the page of dev0/fn0 (host bridge), so
+            // platform reports the machine ECAM base only if that page was
+            // mapped; ECAM_PAGE_PA is the physical address of the ECAM_FRAME.
             #[cfg(target_arch = "x86_64")]
-            if device_untyped_slot_at(0xe000_0000).is_some() && nenv < 32 {
-                let mut el = 0usize;
-                for &b in b"ECAM_BASE=0xe0000000" { ecam_env_buf[el] = b; el += 1; }
-                ecam_env_buf[el] = 0; el += 1;
+            if ECAM_FRAME != 0 && nenv < 32 {
+                let ecam_pa0 = e::frame_get_address(ECAM_FRAME).unwrap_or(0) & !0xfff;
+                let el = put_hex_env(&mut ecam_env_buf, b"ECAM_BASE=", ecam_pa0);
                 envs[nenv] = &ecam_env_buf[..el];
                 nenv += 1;
             }
@@ -1646,6 +1967,20 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                     nenv += 1;
                 }
             }
+        }
+        // PCI requester id for a virtio-pci driver (issue: virtio-pci on q35).
+        let mut pci_rid_buf = [0u8; 48];
+        if VIRTIO_PCI_RID != 0 && nenv < 32 {
+            let mut n = 0usize;
+            for &b in b"VIRTIO_PCI_RID=" { pci_rid_buf[n] = b; n += 1; }
+            let mut v = VIRTIO_PCI_RID;
+            let mut d = [0u8; 8]; let mut nd = 0usize;
+            if v == 0 { d[0] = b'0'; nd = 1; }
+            while v > 0 { d[nd] = b'0' + (v % 10) as u8; nd += 1; v /= 10; }
+            while nd > 0 { nd -= 1; pci_rid_buf[n] = d[nd]; n += 1; }
+            pci_rid_buf[n] = 0; n += 1;
+            envs[nenv] = &pci_rid_buf[..n];
+            nenv += 1;
         }
         if svc.rootfs_hash != 0 {
             let mut put = |s: &[u8]| { for &b in s { if rfs_len < rfs_buf.len() { rfs_buf[rfs_len] = b; rfs_len += 1; } } };
@@ -2254,22 +2589,58 @@ fn main() -> ! {
         // free_index, so the first retype lands at 0xe000_0000).
         #[cfg(target_arch = "x86_64")]
         {
-            if let Some(ut) = device_untyped_slot_at(0xe000_0000) {
-                if let Ok(fr) = caps::create_frame_from(ut) {
-                    ECAM_FRAME = fr;
-                }
+            // Find the machine's PCI ECAM (q35: 0xb000_0000, microvm:
+            // 0xe000_0000) and keep the first page Frame for platform. The
+            // ECAM page is mapped read/write at ECAM_SCAN_VA for the scan.
+            let ecam_pa = pci_find_ecam();
+            ECAM_BASE_PA = ecam_pa;
+            ECAM_FRAME = 0;
+            scan_pci_virtio(ecam_pa);
+            // platform's 4 KiB ECAM page = the page of the first found PCI
+            // function (dev 0 fn 0: the host bridge) so OP_PCI_READ/ENUM keep
+            // working for the microvm test (dev 0).
+            if ecam_pa != 0 {
+                ECAM_FRAME = dev_frame(ecam_pa);
             }
         }
         scan_virtio_devices();
-        let dev_frame = match virtio_device_frame(2) {
-            Some(f) => f,
-            None => { e::console_write(b"[init] no virtio-blk device\n"); e::exit(1); }
-        };
         let dma = match alloc_init_frame(21) {
             Some(f) => f,
             None => { e::console_write(b"[init] no DMA frame\n"); e::exit(1); }
         };
-
+        if virtio_device_frame(2).is_none() {
+            // No virtio-mmio block device (q35): bring up the PCI transport.
+            #[cfg(target_arch = "x86_64")]
+            {
+                let dev = match pci_device(2) { Some(d) => &*d, None => {
+                    e::console_write(b"[init] no virtio-blk device\n"); e::exit(1);
+                } };
+                // ECAM page for this function + its BAR page Frames.
+                let ecam_page = dev.ecam;
+                if ecam_page == 0 { e::console_write(b"[init] pci ecam page failed\n"); e::exit(1); }
+                let mut barcaps = [0u64; 32];
+                let mut nb = 0usize;
+                for bi in 0..6usize {
+                    for k in 0..(dev.bar_pages[bi] as usize) {
+                        let f = dev.bars[bi][k];
+                        if f != 0 && nb < barcaps.len() { barcaps[nb] = f; nb += 1; }
+                    }
+                }
+                let bars = easy_virtio::init_pci_caps(ecam_page, &barcaps[..nb], dma, 2);
+                if bars.bases.iter().all(|&b| b == 0) {
+                    e::console_write(b"[init] pci bars not mapped\n"); e::exit(1);
+                }
+                if virtio_core::blk_dev::virtio_blk_init_pci(easy_virtio::hal(), &bars) != 0 {
+                    e::console_write(b"[init] virtio-pci blk init failed\n"); e::exit(1);
+                }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            { e::console_write(b"[init] no virtio-blk device\n"); e::exit(1); }
+        } else {
+        let dev_frame = match virtio_device_frame(2) {
+            Some(f) => f,
+            None => { e::console_write(b"[init] no virtio-blk device\n"); e::exit(1); }
+        };
         let base = easy_virtio::init_caps(dev_frame, dma, 2);
         if base == 0 {
             e::console_write(b"[init] virtio-blk window not found\n");
@@ -2293,6 +2664,7 @@ fn main() -> ! {
         if irc != 0 {
             e::console_write(b"[init] virtio-blk init failed\n");
             e::exit(1);
+        }
         }
         let mut dev = match easy_virtio::VirtioBlk::from_inited() {
             Some(v) => v,

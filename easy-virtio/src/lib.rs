@@ -26,10 +26,14 @@
 #![no_std]
 #![allow(unsafe_code)]
 
+mod pci;
+
 use core::sync::atomic::{AtomicU64, Ordering};
 use easyrt as e;
 use easy_svc::startup;
 use virtio_core::hal::{DmaBuf, HalTable};
+pub use virtio_core::pci::BarMap;
+pub use pci::init_pci_caps;
 
 /// Fixed VA where the driver maps its MMIO window. The x86 microvm host
 /// bridge aperture is 0xfeb0_0000..0x100000000, which falls inside the
@@ -46,6 +50,45 @@ pub const MMIO_VA: u64 = 0x7F00_0000_0000;
 pub const DMA_VA_FIXED: u64 = 0x3D_8000_0000;
 #[cfg(not(target_arch = "riscv64"))]
 pub const DMA_VA_FIXED: u64 = 0x7000_0000_0000;
+/// Fixed VA where the PCI ECAM config-space page (1 MiB for bus 0) is mapped
+/// when the PCI transport is used (issue: virtio-pci on q35).
+#[cfg(target_arch = "riscv64")]
+pub const ECAM_VA: u64 = 0x2F_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+pub const ECAM_VA: u64 = 0x7E00_0000_0000;
+/// Fixed VA where a PCI BAR page is mapped (bar slot i at BAR_VA + i*0x10000).
+#[cfg(target_arch = "riscv64")]
+pub const BAR_VA: u64 = 0x2F_1000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+pub const BAR_VA: u64 = 0x7E10_0000_0000;
+
+static BARS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static PCI_MODE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Store the located PCI function's BarMap (see `virtio_core::pci::BarMap`).
+pub fn store_bars(b: BarMap) {
+    let mut buf = [0u64; 6];
+    let mut i = 0usize; while i < 6 { buf[i] = b.bases[i] as u64; i += 1; }
+    let ptr = BARS.swap(0, Ordering::Relaxed);
+    let _ = ptr;
+    let boxed = unsafe { &mut *(&raw mut BARS_STORAGE as *mut [u64; 6]) };
+    *boxed = buf;
+    BARS.store(boxed.as_ptr() as u64, Ordering::Relaxed);
+}
+static mut BARS_STORAGE: [u64; 6] = [0; 6];
+
+/// The located PCI function's BarMap, or None when not in PCI mode.
+pub fn bars() -> Option<BarMap> {
+    let p = BARS.load(Ordering::Relaxed);
+    if p == 0 { return None; }
+    let a = unsafe { &*(p as *const [u64; 6]) };
+    let mut m = BarMap::default();
+    let mut i = 0usize; while i < 6 { m.bases[i] = a[i] as usize; i += 1; }
+    Some(m)
+}
+
+pub fn set_pci_mode(v: bool) { PCI_MODE.store(v, Ordering::Relaxed); }
+pub fn is_pci_mode() -> bool { PCI_MODE.load(Ordering::Relaxed) }
 
 static MMIO_BASE: AtomicU64 = AtomicU64::new(0);
 static DMA_VA: AtomicU64 = AtomicU64::new(0);
@@ -95,14 +138,15 @@ pub unsafe fn init(did: u32) -> u64 {
     // endpoint.
     if cap0 != 0 && e::debug_cap_identify(cap0) == 4 {
         if let Some(frame) = platform_device_frame(cap0, did) {
+            // virtio-mmio transport: pass the DMA arena as cap1 (the untyped
+            // or 2 MiB Frame granted at startup slot 1).
             return init_caps(frame, cap1, did);
         }
-        // The platform service is the device inventory: if it has no device
-        // of this type there is no MMIO window to map. Do NOT fall through
-        // with cap0 = the platform endpoint cap: init_caps treats an
-        // unknown-kind cap0 as an already-mapped VA and find_window() would
-        // dereference the cap number (fault at 0x10, issue #23).
+        // No virtio-mmio device of this type: try the PCI transport
+        // (q35/i440fx has no virtio-mmio; virtio-pci devices are found via
+        // the ECAM config-space page granted by init at startup cap slot 4).
         MMIO_BASE.store(0, Ordering::Relaxed);
+        if pci::init_pci_from_caps(cap1, did) { return MMIO_BASE.load(Ordering::Relaxed); }
         return 0;
     }
     init_caps(cap0, cap1, did)
@@ -202,51 +246,12 @@ unsafe fn retype_frames(ut: u64, out: &mut [u64]) -> usize {
 }
 
 
-pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
-    let mut page_va = 0u64;
-    if cap0 != 0 {
-        match e::debug_cap_identify(cap0) {
-            // 2 = untyped_cap (device untyped): retype one Frame and Page_Map it.
-            2 => {
-                if let Ok(frame) = easy_svc::caps::create_frame_from(cap0) {
-                    if easy_svc::caps::frame_map(frame, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
-                        page_va = MMIO_VA;
-                    }
-                }
-            }
-            // 1 = frame_cap (retyped from the device untyped by init).
-            1 => {
-                // Device Frame: aarch64 VMAttributes Cacheable=bit0 must be
-                // clear so the leaf is mapped Device-nGnRnE (easyrt::frame_map
-                // rewrites 0 to the normal-memory default 3); pass 2 (Parity
-                // only). Other arches use 0.
-                #[cfg(target_arch = "aarch64")]
-                let attrs = 2u64;
-                #[cfg(not(target_arch = "aarch64"))]
-                let attrs = 0u64;
-                if easy_svc::caps::frame_map(cap0, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, attrs).is_ok() {
-                    page_va = MMIO_VA;
-                }
-            }
-            // Any other non-zero value is treated as a ready-mapped VA.
-            _ => page_va = cap0,
-        }
-    }
-    let mmio_va = if page_va != 0 { find_window(page_va, did) } else { 0 };
 
-
-    MMIO_BASE.store(mmio_va, Ordering::Relaxed);
-    // Issue #18: DMA arena from RAM untyped(s): retype their 4 KiB Frames up
-    // front (they are physically contiguous: free index 0.. in the untyped),
-    // map them into our VSpace, and when an IOMMU is present ask `platform`
-    // to map every frame into the device's DMA domain (seL4 X86_Page_Map_IO,
-    // identity IOVA == frame PA). Without an IOMMU the frames are used
-    // directly by physical address (existing behaviour).
-    //
-    // Page tables for our VSpace are carved from the same untyped (create()
-    // uses the BootInfo untyped), so allocate the leaf page tables FIRST and
-    // only then retype the remaining pages as DMA Frames.
-    if cap1 != 0 && e::debug_cap_identify(cap1) == 2 {
+/// Issue #18: DMA arena from RAM untyped(s): retype 4 KiB Frames, map them at
+/// DMA_VA_FIXED and — when an IOMMU is present — hand each Frame to the
+/// `platform` DMA-domain broker. Shared by the virtio-mmio and virtio-pci
+/// transports. Returns true when the arena is usable.
+pub unsafe fn init_dma(cap1: u64, did: u32, plat_ep: u64) -> bool {
         // Issue #18: the DMA arena is granted as RAM untyped(s). Retype their
         // 4 KiB Frames into our CNode, map them contiguously at DMA_VA_FIXED,
         // and — when an IOMMU is present — hand each Frame cap to the
@@ -295,15 +300,32 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
             }
             pages += nmap as u64;
         }
-        if pages == 0 { e::console_write(b"[virtio] dma untyped empty\n"); return 0; }
+        if pages == 0 { e::console_write(b"[virtio] dma untyped empty\n"); return false; }
         // Physical base of the first chunk (frames are contiguous within each
         // untyped; the device-visible addresses are frame PAs).
-        let pa0 = match e::frame_get_address(DMA_FRAMES[0]) { Ok(v) => v, Err(_) => return 0 };
-        let plat_ep = if cap0 != 0 && e::debug_cap_identify(cap0) == 4 { cap0 } else { 0 };
+        let pa0 = match e::frame_get_address(DMA_FRAMES[0]) { Ok(v) => v, Err(_) => return false };
         if plat_ep != 0 {
             if let Some(info) = platform_call(plat_ep, OP_DOMAIN_INFO, &[]) {
                 if info != 0 {
-                    if let Some(rid) = platform_call(plat_ep, OP_DEVICE_RID, &[did as u64]) {
+                    // The PCI requester id comes from init's env
+                    // VIRTIO_PCI_RID=<dec> (virtio-pci transport); fall back
+                    // to platform OP_DEVICE_RID (ECAM scan) for the mmio path.
+                    let rid = {
+                        let mut rid = None;
+                        for ei in 0..16 {
+                            let mut buf = [0u8; 64];
+                            let n = startup::env(ei, &mut buf);
+                            if n == 0 { break; }
+                            if let Some(rest) = buf[..n].strip_prefix(b"VIRTIO_PCI_RID=") {
+                                let mut v = 0u64;
+                                for &c in rest { if c.is_ascii_digit() { v = v * 10 + (c - b'0') as u64; } }
+                                rid = Some(v);
+                                break;
+                            }
+                        }
+                        rid.or_else(|| platform_call(plat_ep, OP_DEVICE_RID, &[did as u64]))
+                    };
+                    if let Some(rid) = rid {
                         let domain = 1u64 + (did as u64 & 7);
                         if platform_call(plat_ep, OP_DOMAIN_CREATE, &[rid, domain]).is_some() {
                             let count = core::cmp::min(pages as usize, DMA_FRAMES.len());
@@ -324,6 +346,80 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
         DMA_LEN.store(pages * 4096, Ordering::Relaxed);
         DMA_OFF.store(0, Ordering::Relaxed);
         DMA_FRAME.store(DMA_FRAMES[0], Ordering::Relaxed);
+    true
+}
+
+/// Root-task DMA init: `dma_cap` is a 2 MiB Frame (init's direct-disk path).
+pub unsafe fn init_dma_root(dma_cap: u64) -> bool {
+    if dma_cap == 0 { return false; }
+    let va = DMA_VA_FIXED;
+    let pa = e::frame_get_address(dma_cap).unwrap_or(0);
+    let total = 2u64 << 20;
+    if easy_svc::caps::frame_map(dma_cap, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
+        let cap2 = easy_svc::caps::alloc_slot();
+        let _ = e::cnode_copy(cap2, e::ROOT_DEPTH as u64, e::SELF_CNODE, dma_cap,
+                              e::ROOT_DEPTH as u64, e::CAP_READ, e::SELF_CNODE);
+        let _ = easy_svc::caps::frame_map(cap2, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
+    }
+    if pa != 0 {
+        DMA_CHUNKS[0] = (0, pa, total / 4096);
+        DMA_NCHUNKS = 1;
+    }
+    DMA_VA.store(va, Ordering::Relaxed);
+    DMA_PA.store(pa, Ordering::Relaxed);
+    DMA_LEN.store(total, Ordering::Relaxed);
+    DMA_OFF.store(0, Ordering::Relaxed);
+    DMA_FRAME.store(dma_cap, Ordering::Relaxed);
+    pa != 0
+}
+
+pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
+    let mut page_va = 0u64;
+    if cap0 != 0 {
+        match e::debug_cap_identify(cap0) {
+            // 2 = untyped_cap (device untyped): retype one Frame and Page_Map it.
+            2 => {
+                if let Ok(frame) = easy_svc::caps::create_frame_from(cap0) {
+                    if easy_svc::caps::frame_map(frame, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, 0).is_ok() {
+                        page_va = MMIO_VA;
+                    }
+                }
+            }
+            // 1 = frame_cap (retyped from the device untyped by init).
+            1 => {
+                // Device Frame: aarch64 VMAttributes Cacheable=bit0 must be
+                // clear so the leaf is mapped Device-nGnRnE (easyrt::frame_map
+                // rewrites 0 to the normal-memory default 3); pass 2 (Parity
+                // only). Other arches use 0.
+                #[cfg(target_arch = "aarch64")]
+                let attrs = 2u64;
+                #[cfg(not(target_arch = "aarch64"))]
+                let attrs = 0u64;
+                if easy_svc::caps::frame_map(cap0, e::SELF_VSPACE, MMIO_VA, e::CAP_READ_WRITE, attrs).is_ok() {
+                    page_va = MMIO_VA;
+                }
+            }
+            // Any other non-zero value is treated as a ready-mapped VA.
+            _ => page_va = cap0,
+        }
+    }
+    let mmio_va = if page_va != 0 { find_window(page_va, did) } else { 0 };
+
+
+    MMIO_BASE.store(mmio_va, Ordering::Relaxed);
+    // Issue #18: DMA arena from RAM untyped(s): retype their 4 KiB Frames up
+    // front (they are physically contiguous: free index 0.. in the untyped),
+    // map them into our VSpace, and when an IOMMU is present ask `platform`
+    // to map every frame into the device's DMA domain (seL4 X86_Page_Map_IO,
+    // identity IOVA == frame PA). Without an IOMMU the frames are used
+    // directly by physical address (existing behaviour).
+    //
+    // Page tables for our VSpace are carved from the same untyped (create()
+    // uses the BootInfo untyped), so allocate the leaf page tables FIRST and
+    // only then retype the remaining pages as DMA Frames.
+    if cap1 != 0 && e::debug_cap_identify(cap1) == 2 {
+        let pe = if cap0 != 0 && e::debug_cap_identify(cap0) == 4 { cap0 } else { 0 };
+        if !init_dma(cap1, did, pe) { return 0; }
     } else if cap1 != 0 {
         // Legacy path (root task init / direct-driver glue): a 2 MiB DMA Frame
         // cap (plus optional physically contiguous follow-on Frames).
@@ -424,8 +520,12 @@ unsafe extern "C" fn h_r16(_: *mut core::ffi::c_void, a: usize) -> u16 { r16(a) 
 unsafe extern "C" fn h_w16(_: *mut core::ffi::c_void, a: usize, v: u16) { w16(a, v) }
 unsafe extern "C" fn h_r32(_: *mut core::ffi::c_void, a: usize) -> u32 { r32(a) }
 unsafe extern "C" fn h_w32(_: *mut core::ffi::c_void, a: usize, v: u32) { w32(a, v) }
-unsafe extern "C" fn h_pci_r(_: *mut core::ffi::c_void, _o: u16, _l: u8) -> u32 { 0 }
-unsafe extern "C" fn h_pci_w(_: *mut core::ffi::c_void, _o: u16, _l: u8, _v: u32) {}
+unsafe extern "C" fn h_pci_r(_: *mut core::ffi::c_void, o: u16, l: u8) -> u32 {
+    pci::pci_read(o, l)
+}
+unsafe extern "C" fn h_pci_w(_: *mut core::ffi::c_void, o: u16, l: u8, v: u32) {
+    pci::pci_write(o, l, v);
+}
 unsafe extern "C" fn h_dma_alloc(_: *mut core::ffi::c_void, len: usize, align: usize, out: *mut DmaBuf) -> bool {
     match dma_alloc(len, align) { Some(b) => { *out = b; true }, None => false }
 }
