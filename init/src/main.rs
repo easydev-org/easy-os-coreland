@@ -1080,7 +1080,55 @@ unsafe fn ctr_hz() -> u64 {
         v
     }
     #[cfg(target_arch = "riscv64")]
-    { 10_000_000 }
+    {
+        // seL4 TIMER_FREQUENCY comes from the platform DTS timebase-frequency;
+        // init has the kernel's BootInfo FDT chunk (id 6) so parse the same
+        // /cpus/timebase-frequency property, falling back to the QEMU virt
+        // 10 MHz timebase.
+        const FDT_CHUNK: u64 = 6;
+        let bi = e::bootinfo_ptr();
+        if bi != 0 {
+            let p = (bi + e::BI_EXTRA_OFFSET as u64) as *const u8;
+            let total = e::bi(e::BI_EXTRA_LEN) as usize;
+            let mut off = 0usize;
+            while off + 16 <= total {
+                let id = core::ptr::read_volatile(p.add(off) as *const u64);
+                let len = core::ptr::read_volatile(p.add(off + 8) as *const u64) as usize;
+                if len < 16 || off + len > total { break; }
+                if id == FDT_CHUNK && len > 16 + 8 {
+                    let f = p.add(off + 16);
+                    let be32 = |q: *const u8| -> u32 {
+                        u32::from_be_bytes([core::ptr::read_volatile(q), core::ptr::read_volatile(q.add(1)),
+                                            core::ptr::read_volatile(q.add(2)), core::ptr::read_volatile(q.add(3))])
+                    };
+                    if be32(f) == 0xd00d_feed {
+                        let fsz = be32(f.add(4)) as usize;
+                        let rsv = be32(f.add(16)) as usize;
+                        let strings = f.add(be32(f.add(12)) as usize);
+                        let mut q = f.add(rsv);
+                        let end = f.add(fsz.min(len - 16));
+                        while q < end {
+                            let tok = be32(q); q = q.add(4);
+                            if tok == 1 { let mut l = 0; while core::ptr::read_volatile(q.add(l)) != 0 { l += 1; } q = q.add((l + 1 + 3) & !3); }
+                            else if tok == 3 {
+                                let plen = be32(q) as usize; let no = be32(q.add(4)) as usize; q = q.add(8);
+                                let val = q; q = q.add((plen + 3) & !3);
+                                let np = strings.add(no);
+                                let mut nl = 0; while core::ptr::read_volatile(np.add(nl)) != 0 { nl += 1; }
+                                let nm = core::slice::from_raw_parts(np, nl);
+                                if nm == b"timebase-frequency" && plen >= 4 {
+                                    let v = be32(val) as u64;
+                                    if v != 0 { return v; }
+                                }
+                            } else if tok == 9 { break; }
+                        }
+                    }
+                }
+                off += len;
+            }
+        }
+        10_000_000
+    }
 }
 
 fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) -> Option<u64> {
