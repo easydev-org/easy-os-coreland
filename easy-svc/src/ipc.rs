@@ -12,7 +12,11 @@ pub const MSG_WORDS: usize = 16;
 /// The single receive-slot index every easy-svc server installs transferred
 /// capabilities into (seL4 IPC buffer receiveIndex). It is reserved: the
 /// dynamic slot allocator never hands it out for ordinary objects.
-pub const RECV_SLOT: u64 = 128;
+// Top slot of the 4096-entry root CNode. The kernel grants the root task's
+// user image frames / paging caps sequentially after the initial caps in low
+// slots; an init binary larger than ~100 KiB reaches slot 128, so the receive
+// slot must sit at the end of the CNode (alloc_slot skips it).
+pub const RECV_SLOT: u64 = 4095;
 
 /// seL4 Page_Map rights word for read/write mappings.
 pub const fn CAP_RW() -> u64 { easyrt::CAP_READ_WRITE }

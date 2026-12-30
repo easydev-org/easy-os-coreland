@@ -47,7 +47,7 @@ fn main() -> ! {
         let mut words = [0u64; 120];
         let mut reply = [0u64; 120];
         loop {
-            ipc::set_recv_slot(e::SELF_CNODE, 128, e::ROOT_DEPTH as u64);
+            ipc::set_recv_slot(e::SELF_CNODE, easy_svc::ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
             let _ = e::recv_with_badge(ep, rep);
             let (info, n) = e::ipc_get_msg(&mut words);
             let _ = n;
@@ -60,7 +60,7 @@ fn main() -> ! {
             // by the handler into the cached mapping slot (STORE_FRAME_SLOT),
             // leaving RECV_SLOT empty. Only release whatever a request left
             // behind on an error path (e.g. invalid length / non-Frame cap).
-            if easy_svc::caps::slot_occupied(128) {
+            if easy_svc::caps::slot_occupied(easy_svc::ipc::RECV_SLOT) {
                 easy_svc::session::release_recv_slot();
             }
         }

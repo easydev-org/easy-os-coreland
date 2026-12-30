@@ -328,7 +328,7 @@ dependencies = [
 [[package]]
 name = "virtio-core"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-vm-virtio.git?rev=021ff3d6c8a04f808ad64dbd67fea9e727049dd0#021ff3d6c8a04f808ad64dbd67fea9e727049dd0"
+source = "git+https://github.com/easydev-org/easy-vm-virtio.git?rev=8256023313bec47ee431e151489d1516d69deef8#8256023313bec47ee431e151489d1516d69deef8"
 
 [[package]]
 name = "virtio-gpu"
@@ -361,27 +361,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "virtio-p9"
-version = "0.1.0"
-dependencies = [
- "easy-svc",
- "easy-virtio",
- "easyrt",
- "virtio-core",
-]
-
-[[package]]
 name = "virtio-rng"
-version = "0.1.0"
-dependencies = [
- "easy-svc",
- "easy-virtio",
- "easyrt",
- "virtio-core",
-]
-
-[[package]]
-name = "virtio-scsi"
 version = "0.1.0"
 dependencies = [
  "easy-svc",
@@ -402,16 +382,6 @@ dependencies = [
 
 [[package]]
 name = "virtio-snd"
-version = "0.1.0"
-dependencies = [
- "easy-svc",
- "easy-virtio",
- "easyrt",
- "virtio-core",
-]
-
-[[package]]
-name = "virtio-vsock"
 version = "0.1.0"
 dependencies = [
  "easy-svc",
