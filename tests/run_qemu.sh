@@ -86,6 +86,42 @@ PYEOF
 # Run script executed either locally or in a KVM pod (paths relative to OUT).
 # QMP is used after boot to take a screendump of the virtio-gpu scanout and
 # verify displayd's presented buffer reached the host (issue #14).
+if [ "${Q35:-0}" = "1" ]; then
+cat > "$OUT/run.sh" <<RUN
+#!/usr/bin/env bash
+cd \$(dirname \$0)
+rm -f qmp.sock shot.ppm serial.log
+qemu-system-x86_64 \
+  -machine q35,accel=kvm -cpu host -smp 2 -m 1G -nographic -no-reboot \
+  -device intel-iommu \
+  -device virtio-gpu-pci,xres=1024,yres=768 \
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+  -drive id=hd0,file=disk.img,if=none,format=raw \
+  -device virtio-blk-pci,drive=hd0 \
+  -qmp unix:qmp.sock,server=on,wait=off \
+  -initrd elfs/init -kernel kernel.elf > serial.log 2>&1 &
+QPID=\$!
+DEADLINE=\$(($(date +%s) + ${QEMU_TIMEOUT:-45}))
+while kill -0 \$QPID 2>/dev/null; do
+  if grep -aq "CAPCHECK_OK" serial.log 2>/dev/null \
+     && grep -aq "SAFECHECK_OK" serial.log 2>/dev/null \
+     && grep -aq "BIGSVC_OK" serial.log 2>/dev/null \
+     && grep -aq "MEMCHECK_OK" serial.log 2>/dev/null \
+     && grep -aq "RESILIENCE_OK" serial.log 2>/dev/null \
+     && grep -aq "BIGPOOL_OK" serial.log 2>/dev/null \
+     && grep -aq "DYNPROBE_OK" serial.log 2>/dev/null \
+     && grep -aq "DYNCHILD_STARTUP_OK" serial.log 2>/dev/null \
+     && grep -aq "VFSPROBE_OK" serial.log 2>/dev/null; then
+    sleep 1
+    break
+  fi
+  if [ \$(date +%s) -ge \$DEADLINE ]; then break; fi
+  sleep 0.2
+done
+kill \$QPID 2>/dev/null || true
+wait \$QPID 2>/dev/null || true
+RUN
+else
 cat > "$OUT/run.sh" <<RUN
 #!/usr/bin/env bash
 cd \$(dirname \$0)
@@ -150,6 +186,7 @@ done
 kill \$QPID 2>/dev/null || true
 wait \$QPID 2>/dev/null || true
 RUN
+fi
 chmod +x "$OUT/run.sh"
 cp "$K/build/kernel.elf" "$OUT/kernel.elf"
 
@@ -209,7 +246,18 @@ else
   echo "SCREENDUMP shot.ppm missing"
 fi
 
-if [ "$SCANOUT_OK" = "1" ] && grep -aq "CAPCHECK_OK" "$OUT/serial.log" && grep -aq "BIGSVC_OK" "$OUT/serial.log" \
+if [ "${Q35:-0}" = "1" ] && grep -aq "DYNPROBE_OK" "$OUT/serial.log" \
+   && grep -aq "domain active=" "$OUT/serial.log" \
+   && grep -aq "CAPCHECK_OK" "$OUT/serial.log" \
+   && grep -aq "VFSPROBE_OK" "$OUT/serial.log" \
+   && grep -aq "SAFECHECK_OK" "$OUT/serial.log" \
+   && grep -aq "MEMCHECK_OK" "$OUT/serial.log" \
+   && grep -aq "RESILIENCE_OK" "$OUT/serial.log" \
+   && grep -aq "BIGPOOL_OK" "$OUT/serial.log"; then
+  echo "QEMU_Q35_PASS"
+  exit 0
+fi
+if [ "${Q35:-0}" != "1" ] && [ "$SCANOUT_OK" = "1" ] && grep -aq "CAPCHECK_OK" "$OUT/serial.log" && grep -aq "BIGSVC_OK" "$OUT/serial.log" \
    && grep -aq "MEMCHECK_OK" "$OUT/serial.log" \
    && grep -aq "SAFECHECK_OK" "$OUT/serial.log" \
    && grep -aq "RESILIENCE_OK" "$OUT/serial.log" \
