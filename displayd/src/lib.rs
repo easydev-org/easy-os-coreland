@@ -159,6 +159,29 @@ impl Display {
     }
     pub fn flush_count(&self) -> u64 { self.flush_count }
 
+    /// P6.27 least privilege for `OP_GET_FRAME`: the arena is shared at 2
+    /// MiB-Frame granularity, so a client only receives a Frame that covers
+    /// its own buffer(s) or currently-unowned (free) buffers. A Frame
+    /// overlapping a buffer owned by another client is denied.
+    pub fn frame_access(&self, frame_idx: usize, owner: u64) -> bool {
+        if frame_idx >= self.arena_frames() as usize { return false; }
+        let f_lo = frame_idx as u64 * ARENA_FRAME_BYTES;
+        let f_hi = f_lo + ARENA_FRAME_BYTES;
+        let bsz = self.buffer_bytes() as u64;
+        if bsz == 0 { return false; }
+        let n = self.heads * MAX_BUFFERS;
+        for i in 0..n {
+            let lo = i as u64 * bsz;
+            let hi = lo + bsz;
+            if hi <= f_lo || lo >= f_hi { continue; }
+            let b = &self.bufs[i];
+            if b.state != BufState::Free && b.owner != owner && owner != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Acquire a free buffer for `owner` (a client/session badge). Returns
     /// the buffer id, or ENOSPC when all buffers are in use.
     pub fn acquire(&mut self, owner: u64) -> Result<u8, u32> { self.acquire_head(0, owner) }

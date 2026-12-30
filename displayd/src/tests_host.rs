@@ -138,6 +138,42 @@ fn damage_overflow_merges_to_bounding_box() {
 }
 
 #[test]
+fn frame_access_respects_buffer_owner() {
+    // 1024x768x32 = 3 MiB buffers inside 2 MiB Frames: buffer 0 covers
+    // frames 0..=1, buffer 1 covers frames 1..=2. A client may only fetch a
+    // Frame that overlaps its own buffer or free buffers.
+    let mut d = Display::new(1024, 768, 32);
+    assert_eq!(d.buffer_bytes(), 3 << 20);
+    let b0 = d.acquire(10).unwrap();
+    assert_eq!(b0, 0);
+    assert!(d.frame_access(0, 10));
+    assert!(d.frame_access(1, 10));
+    // Frame 0 is inside buffer 0 (owned by 10): other clients denied.
+    assert!(!d.frame_access(0, 20));
+    // Frame 1 spans buffer 0 (owned by 10) and buffer 1 (free): 10 allowed,
+    // 20 denied (it would map 10's pixels).
+    assert!(!d.frame_access(1, 20));
+    // Frames 3.. (buffers 1.. onwards) are free: anyone may fetch them.
+    assert!(d.frame_access(3, 20));
+    assert!(d.frame_access(4, 20));
+    // Second client acquires buffer 1 (3 MiB at offset 3 MiB, frames 1..=3):
+    // owner 10 may no longer fetch frame 1 (20's pixels), owner 20 may fetch
+    // frames 1..3 (its own buffer) but not frame 0 (10's buffer).
+    let b1 = d.acquire(20).unwrap();
+    assert_eq!(b1, 1);
+    // Frame 1 overlaps both buffers (0 and 1) -> nobody gets it while both
+    // are owned. Frame 2 is inside buffer 1 -> only owner 20. Frame 3 covers
+    // free buffers -> anyone.
+    assert!(!d.frame_access(1, 10)); // shared with 20's buffer
+    assert!(!d.frame_access(1, 20)); // shared with 10's buffer
+    assert!(d.frame_access(2, 20));  // frame 2 [4,6) MiB inside b1 [3,6)
+    assert!(!d.frame_access(2, 10)); // frame 2 is 20's pixels
+    assert!(d.frame_access(3, 20));  // free buffers
+    assert!(!d.frame_access(0, 20)); // 10's pixels
+    assert!(!d.frame_access(99, 20));
+}
+
+#[test]
 fn dispatch_protocol() {
     let mut d = Display::new(64, 48, 32);
     assert_eq!(dispatch(&mut d, OP_INFO, 0, 0, 1, core::ptr::null_mut(), 0).unwrap(), 64 | (48 << 16) | (32 << 32));

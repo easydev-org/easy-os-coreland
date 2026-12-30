@@ -130,6 +130,11 @@ impl Server for DisplaySrv {
             if idx >= self.arena_n {
                 return session::Action::Reply(session::reply_result(Err(easy_svc::errno::EINVAL)));
             }
+            // P6.27: only a client owning a buffer in this 2 MiB Frame (or a
+            // Frame with no owner) may receive its capability.
+            if !self.d.frame_access(idx, owner) {
+                return session::Action::Reply(session::reply_result(Err(easy_svc::errno::EACCES)));
+            }
             let mut caps = [0u64; e::MSG_MAX_EXTRA_CAPS];
             caps[0] = self.arena_caps[idx];
             return session::Action::ReplyCaps(session::reply_result(r), caps, 1);
