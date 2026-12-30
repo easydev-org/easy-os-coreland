@@ -53,6 +53,27 @@ pub unsafe fn pci_write(off: u16, len: u8, v: u32) {
     }
 }
 
+/// Place an unassigned memory BAR (firmware-less boot, P2.9): standard
+/// all-ones sizing probe, then write a free base in the PCI hole
+/// (0xf100_0000 + bar*0x4000, aligned to the BAR size). Returns the base or 0.
+unsafe fn bar_assign(bar_off: u16, bar_idx: u8) -> u64 {
+    let raw = pci_read(bar_off, 4);
+    if raw & 1 != 0 { return 0; } // I/O BAR
+    let orig_hi = if (raw >> 1) & 0x3 == 2 { pci_read(bar_off + 4, 4) } else { 0 };
+    pci_write(bar_off, 4, 0xffff_ffff);
+    let sz = pci_read(bar_off, 4) & !0xf;
+    pci_write(bar_off, 4, raw);
+    if sz == 0 || sz == 0xffff_ffff { return 0; }
+    let size = (!sz as u64) + 1;
+    if size > (1u64 << 30) { return 0; }
+    let base = (0xf100_0000u64 + (bar_idx as u64) * 0x4000) & !(size.max(0x1000) - 1);
+    pci_write(bar_off, 4, base as u32);
+    if (raw >> 1) & 0x3 == 2 {
+        pci_write(bar_off + 4, 4, 0);
+    } else { let _ = orig_hi; }
+    base
+}
+
 /// Size of the memory BAR at `bar_off` in bytes (by the standard all-ones
 /// probe; returns 0 for an I/O or empty BAR).
 unsafe fn bar_size(bar_off: u16) -> u64 {
@@ -93,6 +114,12 @@ unsafe fn map_transport(ecam_cap: u64, bar_caps: &[u64], _did: u32) -> Option<Ba
         let raw = pci_read(off, 4);
         if raw & 1 != 0 { i += 1; continue; } // I/O BAR
         let is64 = (raw >> 1) & 0x3 == 2;
+        // Firmware may have left the BAR unassigned (base 0): place it now
+        // and write the base back (P2.9). Reads of the bar base happen in
+        // virtio-core via the capability offsets, not the BAR base, so only
+        // the frame mapping at BAR_VA depends on our base_va.
+        let cur = pci_read(off, 4) & !0xf;
+        if cur == 0 { let _ = bar_assign(off, i); }
         let size = bar_size(off);
         if size == 0 { i += if is64 { 2 } else { 1 }; continue; }
         let pages = core::cmp::min(16u64, core::cmp::max(1u64, size / 0x1000));
