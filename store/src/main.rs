@@ -19,6 +19,10 @@ fn main() -> ! {
         //   [0] virtio-blk device untyped/frame (DeviceID 2)
         //   [1] DMA arena Frame
         //   [2] request Endpoint, [3] Reply object
+        // STORE_FRAME_SLOT (129) owns the cached OP_GET_FRAME Frame cap; keep
+        // the dynamic slot allocator (and easy_virtio's DMA Frame caps) from
+        // ever handing it out.
+        easy_svc::caps::bump_slot_allocator(store::STORE_FRAME_SLOT + 1);
         let base = easy_virtio::init(2);
         let (ep, rep) = match easy_virtio::server_caps() {
             Some(v) => v,
@@ -41,9 +45,6 @@ fn main() -> ! {
             Some(s) => s,
             None => { e::console_write(b"[store] init failed\n"); e::exit(1); }
         };
-        // STORE_FRAME_SLOT (129) owns the cached OP_GET_FRAME Frame cap; keep
-        // the dynamic slot allocator from ever handing it out.
-        easy_svc::caps::bump_slot_allocator(store::STORE_FRAME_SLOT + 1);
         let mut words = [0u64; 120];
         let mut reply = [0u64; 120];
         loop {

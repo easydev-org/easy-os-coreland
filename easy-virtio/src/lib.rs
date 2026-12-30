@@ -53,6 +53,16 @@ static DMA_PA: AtomicU64 = AtomicU64::new(0);
 static DMA_LEN: AtomicU64 = AtomicU64::new(0);
 static DMA_OFF: AtomicU64 = AtomicU64::new(0);
 static DMA_FRAME: AtomicU64 = AtomicU64::new(0);
+/// Frame cap slots of the DMA arena, in IOVA order (issue #18: handed to the
+/// platform DMA-domain broker one by one).
+static mut DMA_FRAMES: [u64; 2048] = [0; 2048];
+/// Physically-contiguous chunks of the DMA arena: (VA offset, PA base, pages).
+/// A DMA buffer must stay inside one chunk (device DMA is contiguous in PA).
+static mut DMA_CHUNKS: [(u64, u64, u64); 8] = [(0, 0, 0); 8];
+static mut DMA_NCHUNKS: usize = 0;
+/// DMA domain (issue #18): PCI requester id of this device when a DMA domain
+/// was brokered by `platform` (0 = no IOMMU: direct physical DMA).
+static DMA_RID: AtomicU64 = AtomicU64::new(0);
 
 /// Locate the virtio-mmio window with device id `did` inside the mapped page
 /// at `page_va` (the 4 KiB Frame covers one or more 0x200-spaced windows).
@@ -131,6 +141,67 @@ unsafe fn platform_device_frame(ep: u64, did: u32) -> Option<u64> {
 /// Initialise the platform glue from explicit device / DMA capability slots
 /// (used by the root task `init`, which drives virtio-blk directly before the
 /// driver services exist).
+/// `platform` endpoint ops used by the DMA-domain client (issue #18).
+const OP_DEVICE_RID: u64 = 18;
+const OP_DOMAIN_INFO: u64 = 13;
+const OP_DOMAIN_CREATE: u64 = 14;
+const OP_DOMAIN_MAP: u64 = 15;
+
+/// Call `platform` (endpoint cap `ep`) with `op`/`words` and no extra caps.
+/// Returns the reply value, or None on an error reply.
+unsafe fn platform_call(ep: u64, op: u64, words: &[u64]) -> Option<u64> {
+    let info = e::mi_new(op, 0, 0, words.len() as u64);
+    e::call(ep, info, words, &[]);
+    let mut rep = [0u64; 4];
+    let _ = e::ipc_get_msg(&mut rep);
+    if rep[0] & (1u64 << 63) != 0 { None } else { Some(rep[0]) }
+}
+
+/// Call `platform` with one extra Frame cap transferred (OP_DOMAIN_MAP).
+unsafe fn platform_call_cap(ep: u64, op: u64, words: &[u64], cap: u64) -> bool {
+    e::ipc_set_receive_slot(e::SELF_CNODE, easy_svc::ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
+    let info = e::mi_new(op, 0, 1, words.len() as u64);
+    let _ = e::call(ep, info, words, &[cap]);
+    let mut rep = [0u64; 4];
+    let _ = e::ipc_get_msg(&mut rep);
+    // On success `platform` moved the received Frame cap out of RECV_SLOT
+    // into its own persistent slot (serve would otherwise release it). On an
+    // error reply the kernel may still have installed the caller's copy in
+    // RECV_SLOT: release it so the next transfer finds the slot empty.
+    let rs = easy_svc::ipc::RECV_SLOT;
+    if rep[0] & (1u64 << 63) != 0 {
+        if e::debug_cap_identify(rs) != 0 {
+            if e::debug_cap_identify(rs) == 1 { let _ = e::frame_unmap(rs); }
+            let _ = e::cnode_delete(rs, e::ROOT_DEPTH as u64);
+        }
+        return false;
+    }
+    let _ = rs;
+    true
+}
+
+/// Retype 4 KiB Frames of a RAM untyped into fresh slots of our root CNode
+/// (one `Untyped_Retype` per page; a failed retype means the untyped is
+/// full). The retyped slots are written to `out`; returns the count.
+unsafe fn retype_frames(ut: u64, out: &mut [u64]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    let ty = e::OT_X86_4K;
+    #[cfg(target_arch = "aarch64")]
+    let ty = e::OT_ARM_SMALL_PAGE;
+    #[cfg(target_arch = "riscv64")]
+    let ty = e::OT_RISCV_4K_PAGE;
+    let mut n = 0usize;
+    while n < out.len() {
+        let slot = easy_svc::caps::alloc_slot();
+        match e::untyped_retype(ut, ty, 12, e::SELF_CNODE, 0, 0, slot, 1) {
+            Ok(()) => { out[n] = slot; n += 1; }
+            Err(_) => break,
+        }
+    }
+    n
+}
+
+
 pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
     let mut page_va = 0u64;
     if cap0 != 0 {
@@ -165,16 +236,112 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
 
 
     MMIO_BASE.store(mmio_va, Ordering::Relaxed);
-    if cap1 != 0 {
+    // Issue #18: DMA arena from RAM untyped(s): retype their 4 KiB Frames up
+    // front (they are physically contiguous: free index 0.. in the untyped),
+    // map them into our VSpace, and when an IOMMU is present ask `platform`
+    // to map every frame into the device's DMA domain (seL4 X86_Page_Map_IO,
+    // identity IOVA == frame PA). Without an IOMMU the frames are used
+    // directly by physical address (existing behaviour).
+    //
+    // Page tables for our VSpace are carved from the same untyped (create()
+    // uses the BootInfo untyped), so allocate the leaf page tables FIRST and
+    // only then retype the remaining pages as DMA Frames.
+    if cap1 != 0 && e::debug_cap_identify(cap1) == 2 {
+        // Issue #18: the DMA arena is granted as RAM untyped(s). Retype their
+        // 4 KiB Frames into our CNode, map them contiguously at DMA_VA_FIXED,
+        // and — when an IOMMU is present — hand each Frame cap to the
+        // `platform` DMA-domain broker (seL4 X86_Page_Map_IO, identity IOVA ==
+        // frame PA). Without an IOMMU (OP_DOMAIN_INFO == 0) the frames are
+        // used directly by physical address (existing behaviour).
+        easy_svc::caps::ensure_leaf_tables(e::SELF_VSPACE, DMA_VA_FIXED);
+        let mut uts = [0u64; 8];
+        let mut nut = 0usize;
+        uts[nut] = cap1; nut += 1;
+        for i in 4..12u64 {
+            let c = match startup::cap_slot(i as usize) { Some(v) => v, None => break };
+            if c == 0 || e::debug_cap_identify(c) != 2 { break; }
+            if nut < uts.len() { uts[nut] = c; nut += 1; }
+        }
+        // Pre-create the leaf page tables for the whole DMA VA window range
+        // (up to 4 x 2 MiB = 16 MiB) BEFORE retyping frames: the page tables
+        // come from the same untyped, and they must not sit in the middle of
+        // the frame run, otherwise the arena's physical addresses would not
+        // be contiguous across 2 MiB window boundaries.
+        for w in 0..4u64 {
+            easy_svc::caps::ensure_leaf_tables(e::SELF_VSPACE, DMA_VA_FIXED + w * 0x20_0000);
+        }
+        let mut pages = 0u64;
+        for k in 0..nut {
+            let mut slots = [0u64; 2048];
+            let n = retype_frames(uts[k], &mut slots);
+            if n == 0 { break; }
+            let va_base = DMA_VA_FIXED + pages * 4096;
+            let mut nmap = 0usize;
+            for i in 0..n {
+                if easy_svc::caps::frame_map(slots[i], e::SELF_VSPACE,
+                    va_base + (i as u64) * 4096, e::CAP_READ_WRITE, 0).is_err() { break; }
+                nmap += 1;
+            }
+            if nmap == 0 { break; }
+            let cpa = match e::frame_get_address(slots[0]) { Ok(v) => v, Err(_) => break };
+            let nc = DMA_NCHUNKS;
+            if nc < DMA_CHUNKS.len() {
+                DMA_CHUNKS[nc] = (pages, cpa, nmap as u64);
+                DMA_NCHUNKS = nc + 1;
+            }
+            for i in 0..nmap {
+                let pi = (pages as usize) + i;
+                if pi < DMA_FRAMES.len() { DMA_FRAMES[pi] = slots[i]; }
+            }
+            pages += nmap as u64;
+        }
+        if pages == 0 { e::console_write(b"[virtio] dma untyped empty\n"); return 0; }
+        // Physical base of the first chunk (frames are contiguous within each
+        // untyped; the device-visible addresses are frame PAs).
+        let pa0 = match e::frame_get_address(DMA_FRAMES[0]) { Ok(v) => v, Err(_) => return 0 };
+        let plat_ep = if cap0 != 0 && e::debug_cap_identify(cap0) == 4 { cap0 } else { 0 };
+        if plat_ep != 0 {
+            if let Some(info) = platform_call(plat_ep, OP_DOMAIN_INFO, &[]) {
+                if info != 0 {
+                    if let Some(rid) = platform_call(plat_ep, OP_DEVICE_RID, &[did as u64]) {
+                        let domain = 1u64 + (did as u64 & 7);
+                        if platform_call(plat_ep, OP_DOMAIN_CREATE, &[rid, domain]).is_some() {
+                            let count = core::cmp::min(pages as usize, DMA_FRAMES.len());
+                            for i in 0..count {
+                                let iova = match e::frame_get_address(DMA_FRAMES[i]) { Ok(v) => v, Err(_) => break };
+                                let rights = e::CAP_READ | e::CAP_WRITE;
+                                if !platform_call_cap(plat_ep, OP_DOMAIN_MAP,
+                                    &[rid, iova, rights], DMA_FRAMES[i]) { break; }
+                            }
+                            DMA_RID.store(rid & 0xffff, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+        DMA_VA.store(DMA_VA_FIXED, Ordering::Relaxed);
+        DMA_PA.store(pa0, Ordering::Relaxed);
+        DMA_LEN.store(pages * 4096, Ordering::Relaxed);
+        DMA_OFF.store(0, Ordering::Relaxed);
+        DMA_FRAME.store(DMA_FRAMES[0], Ordering::Relaxed);
+    } else if cap1 != 0 {
+        // Legacy path (root task init / direct-driver glue): a 2 MiB DMA Frame
+        // cap (plus optional physically contiguous follow-on Frames).
         let va = DMA_VA_FIXED;
-        let _ = easy_svc::caps::frame_map(cap1, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
+        // NOTE: frame_map() creates missing leaf page tables itself (from the
+        // caller's BootInfo untyped); do NOT pre-create them from the DMA
+        // untyped here (that is only needed in the untyped-DMA branch above,
+        // where the BootInfo untyped IS the DMA untyped).
         let pa = e::frame_get_address(cap1).unwrap_or(0);
         let mut total = 2u64 << 20;
-        // seL4's largest RAM Frame is 2 MiB, so a larger DMA arena is built
-        // from consecutive 2 MiB Frames. Additional DMA Frame caps appear in
-        // the startup cap list after the standard server caps (slot 4..) and
-        // are mapped contiguously when physically contiguous; merge them into
-        // one DMA arena (e.g. virtio-gpu's 3 MiB scanout resource needs 4 MiB).
+        if easy_svc::caps::frame_map(cap1, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
+            // The root task's direct-disk path: the DMA frame may already be
+            // mapped/reset; map a derived copy at the same VA.
+            let cap2 = easy_svc::caps::alloc_slot();
+            let _ = e::cnode_copy(cap2, e::ROOT_DEPTH as u64, e::SELF_CNODE, cap1,
+                                  e::ROOT_DEPTH as u64, e::CAP_READ, e::SELF_CNODE);
+            let _ = easy_svc::caps::frame_map(cap2, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
+        }
         if pa != 0 {
             let mut last_pa = pa;
             for i in 4..8u64 {
@@ -189,6 +356,12 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
                 total += 2 << 20;
                 last_pa = next_pa;
             }
+        }
+        // One contiguous chunk for the legacy 2 MiB Frame arena (+ contiguous
+        // follow-on Frames merged above): device DMA addresses are linear.
+        if pa != 0 {
+            DMA_CHUNKS[0] = (0, pa, total / 4096);
+            DMA_NCHUNKS = 1;
         }
         DMA_VA.store(va, Ordering::Relaxed);
         DMA_PA.store(pa, Ordering::Relaxed);
@@ -219,8 +392,21 @@ pub unsafe fn dma_alloc(len: usize, align: usize) -> Option<DmaBuf> {
     let start = (cur + align - 1) & !(align - 1);
     let end = start.checked_add(len as u64)?;
     if end > cap { return None; }
+    // Device-visible address: must stay inside one physically-contiguous
+    // chunk of the arena (device DMA addresses are linear).
+    let mut dma = None;
+    for ci in 0..DMA_NCHUNKS {
+        let (va_off, cpa, cpages) = DMA_CHUNKS[ci];
+        let cend = va_off + cpages * 4096;
+        if start >= va_off && end <= cend {
+            dma = Some(cpa + (start - va_off));
+            break;
+        }
+    }
+    let dma = dma?;
+
     DMA_OFF.store(end, Ordering::Relaxed);
-    Some(DmaBuf { virt: (va + start) as *mut u8, dma: pa + start, len })
+    Some(DmaBuf { virt: (va + start) as *mut u8, dma, len })
 }
 
 pub unsafe fn dma_free(_b: DmaBuf) {}

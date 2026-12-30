@@ -5,7 +5,7 @@ use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
 pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_SERIAL, name: b"virtio-serial" }];
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::Interface(IF_PLATFORM_IF), // platform device inventory
-    CapDecl::AllocFrame(21),
+    CapDecl::DmaUntyped(21),
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,
 ];

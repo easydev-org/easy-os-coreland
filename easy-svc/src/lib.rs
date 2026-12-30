@@ -118,7 +118,7 @@ pub mod manifest {
     pub const MAGIC_V1: u64 = u64::from_le_bytes(*b"EASYSVM1");
     pub const FLAG_PERSIST: u32 = 1 << 0;
     // Re-export the declarative service-declaration cap flags (single source).
-    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_UNTYPED};
+    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_UNTYPED, CAP_DMA_UNTYPED, CAP_IO_SPACE};
     pub const HEADER_WORDS: usize = 2;
     /// Version-2 record: 104 bytes. Layout (little-endian):
     ///   u32 name_off, u32 name_len, u32 flags, u32 argc,

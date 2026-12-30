@@ -35,6 +35,16 @@ pub const CAP_UNTYPED: u64 = 1 << 55;
 /// The seL4 iRqControl capability (slot 4 of the root task), granted to a
 /// platform mechanism service so IRQ/MSI routing is invoked outside init.
 pub const CAP_IRQ_CONTROL: u64 = 1 << 54;
+/// The root task's seL4 master IOSpace capability (slot 8; only present when a
+/// DMAR IOMMU exists), granted to the DMA-domain broker so it can mint
+/// per-device IOSpace capabilities (`seL4_X86_IOSpace_CapData`).
+pub const CAP_IO_SPACE: u64 = 1 << 53;
+/// A RAM untyped of 1 << bits bytes for a DMA arena built from 4 KiB Frames
+/// (issue #18: the driver retypes 4 KiB Frames lazily/up front so each frame
+/// can be handed to the platform DMA-domain broker as a Frame capability).
+/// Encoded exactly like `CAP_UNTYPED` so init's child-BootInfo range logic
+/// (`child_ut_slot`/`child_ut_bits`) still points at a usable untyped.
+pub const CAP_DMA_UNTYPED: u64 = 1 << 52;
 /// A device untyped selected by physical address: payload = base address
 /// (low 52 bits). Matches the BootInfo device untyped whose range covers it.
 pub const CAP_DEV_BASE: u64 = 1 << 57;
@@ -74,8 +84,16 @@ pub enum CapDecl {
     /// A RAM untyped region of `1 << size_bits` bytes carved by init from its
     /// boot untyped; lets the service retype its own objects.
     Untyped(u8),
+    /// A RAM untyped region of `1 << size_bits` bytes used as a DMA arena of
+    /// 4 KiB Frames (issue #18: each Frame cap can be mapped by the platform
+    /// DMA-domain broker). Same object as `Untyped`; distinct declaration so
+    /// the manifest is self-documenting.
+    DmaUntyped(u8),
     /// The root task's seL4 `IRQControl` capability (IRQ/MSI routing).
     IrqControl,
+    /// The root task's seL4 master `IOSpace` capability (x86 VT-d master cap,
+    /// present only when an IOMMU is described by ACPI DMAR).
+    IoSpace,
 }
 
 impl CapDecl {
@@ -91,7 +109,9 @@ impl CapDecl {
                     | (base & CAP_DEV_VIRTIO_BASE_MASK),
             CapDecl::AllocFrame(bits) => CAP_ALLOC_FRAME | bits as u64,
             CapDecl::Untyped(bits) => CAP_UNTYPED | bits as u64,
+            CapDecl::DmaUntyped(bits) => CAP_DMA_UNTYPED | bits as u64,
             CapDecl::IrqControl => CAP_IRQ_CONTROL,
+            CapDecl::IoSpace => CAP_IO_SPACE,
         }
     }
     pub const fn decode(w: u64) -> CapDecl {
@@ -107,8 +127,10 @@ impl CapDecl {
             }
         }
         else if w & CAP_ALLOC_FRAME != 0 { CapDecl::AllocFrame((w & 0xff) as u8) }
+        else if w & CAP_DMA_UNTYPED != 0 { CapDecl::DmaUntyped((w & 0xff) as u8) }
         else if w & CAP_UNTYPED != 0 { CapDecl::Untyped((w & 0xff) as u8) }
         else if w == CAP_IRQ_CONTROL { CapDecl::IrqControl }
+        else if w == CAP_IO_SPACE { CapDecl::IoSpace }
         else { CapDecl::Interface((w & 0xffff) as u16) }
     }
 }

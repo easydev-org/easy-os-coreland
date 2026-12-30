@@ -65,6 +65,31 @@ pub const OP_POWER_OFF: u32 = 11;
 /// `RESET_REG`/`RESET_VALUE`, e.g. QEMU GED 0xfea00202 = 0x42). Returns ENOENT
 /// when ACPI declares no reset register.
 pub const OP_RESET: u32 = 12;
+/// DMA-domain brokering (issue #18), seL4 IOMMU / IO page-table ABI only:
+///   OP_DOMAIN_INFO (13) -> 0 when no IOMMU is present (DMAR absent):
+///     drivers fall back to direct physical DMA (existing behaviour);
+///     otherwise `(max_domains) | (protocol_version << 16)`.
+///   OP_DOMAIN_CREATE (14): word0 = pci_request_id (bus<<8 | dev<<3 | fun),
+///     word1 = domain id (1..=max). The broker mints an IOSpace capability
+///     with seL4_X86_IOSpace_CapData (domainID, bus/dev/fun) and keeps it
+///     (the device's DMA domain); returns the domain handle
+///     `(rid << 16) | domain`.
+///   OP_DOMAIN_MAP (15): word0 = pci_request_id, word1 = iova (page aligned),
+///     word2 = rights (CAP_READ|CAP_WRITE), extra cap = 4 KiB Frame. The
+///     broker builds the device's I/O page tables (X86IOPageTable_Map with
+///     seL4 object type OT_X86_IO_PAGE_TABLE) and installs the leaf with
+///     X86_Page_Map_IO (identity IOVA == frame physical address).
+///   OP_DOMAIN_UNMAP (16): word0 = pci_request_id, word1 = iova, extra cap =
+///     Frame (removes the leaf via X86_Page_Unmap on the broker's copy).
+///   OP_DOMAIN_FAULT (17): last DMA fault record for diagnostics (0 = none).
+/// seL4 has no user-space IOMMU fault notification (`vtd_handle_fault` prints
+/// and clears fault records in the kernel); this op returns the broker's
+/// per-domain fault counter only.
+pub const OP_DOMAIN_INFO: u32 = 13;
+pub const OP_DOMAIN_CREATE: u32 = 14;
+pub const OP_DOMAIN_MAP: u32 = 15;
+pub const OP_DOMAIN_UNMAP: u32 = 16;
+pub const OP_DOMAIN_FAULT: u32 = 17;
 pub const PROTOCOL_VERSION: u64 = 1;
 
 /// One discovered platform device.
@@ -194,6 +219,44 @@ impl PlatformClient {
         self.call(OP_RESET, &[]).map(|_| ())
     }
 
+    /// DMA-domain availability (issue #18). Returns `Ok(None)` when no IOMMU
+    /// is present (DMAR absent: drivers keep the direct physical DMA path),
+    /// or `Ok(Some(max_domains))` when DMA domains are brokered.
+    pub fn domain_info(&self) -> Result<Option<u32>, u32> {
+        let v = self.call(OP_DOMAIN_INFO, &[])?;
+        if v == 0 { Ok(None) } else { Ok(Some((v & 0xffff) as u32)) }
+    }
+
+    /// Create (bind) a DMA domain for the PCI device `rid` (bus<<8 | dev<<3 |
+    /// fun) with `domain_id`; returns the domain handle `(rid << 16) | domain`.
+    pub fn domain_create(&self, rid: u16, domain_id: u16) -> Result<u64, u32> {
+        self.call(OP_DOMAIN_CREATE, &[rid as u64, domain_id as u64])
+    }
+
+    /// Map a 4 KiB DMA Frame (`frame_slot`, a Frame capability) into the
+    /// `rid` device's DMA domain at `iova` with the requested rights
+    /// (`CAP_READ` / `CAP_WRITE`).
+    pub fn domain_map(&self, rid: u16, iova: u64, rights: u64, frame_slot: u64) -> Result<(), u32> {
+        let m = self.ep.call_with_caps(OP_DOMAIN_MAP as u64,
+            &[rid as u64, iova, rights], &[frame_slot]);
+        let r = Reply(m.word(0));
+        if r.is_err() { Err(r.errno()) } else { Ok(()) }
+    }
+
+    /// Remove the DMA mapping at `iova` for `rid`.
+    pub fn domain_unmap(&self, rid: u16, iova: u64, frame_slot: u64) -> Result<(), u32> {
+        let m = self.ep.call_with_caps(OP_DOMAIN_UNMAP as u64,
+            &[rid as u64, iova], &[frame_slot]);
+        let r = Reply(m.word(0));
+        if r.is_err() { Err(r.errno()) } else { Ok(()) }
+    }
+
+    /// Last DMA-domain fault counter (diagnostics only; seL4 reports IOMMU
+    /// faults from the kernel).
+    pub fn domain_faults(&self) -> Result<u64, u32> {
+        self.call(OP_DOMAIN_FAULT, &[])
+    }
+
     /// Get the owned MMIO Frame cap of the device with virtio `did`.
     pub fn device_by_id(&self, did: u8) -> Result<Frame, u32> {
         let m = self.ep.call(OP_DEVICE_BY_ID as u64, &[did as u64]);
@@ -225,5 +288,7 @@ mod tests {
                    (22, 1, 2, 3, 4, 5, 6, 7));
         assert_eq!((OP_ACPI_RSDP, OP_ACPI_FIND, OP_ACPI_READ, OP_POWER_OFF, OP_RESET),
                    (8, 9, 10, 11, 12));
+        assert_eq!((OP_DOMAIN_INFO, OP_DOMAIN_CREATE, OP_DOMAIN_MAP, OP_DOMAIN_UNMAP),
+                   (13, 14, 15, 16));
     }
 }

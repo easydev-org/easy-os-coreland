@@ -14,7 +14,7 @@ lib.mkService {
   },
   requires_of = fun opts => [
     { kind = "interface", kind_id = 22 }, # IF_PLATFORM: platform device inventory
-    { kind = "alloc_frame", bits = opts.dma_bits },
+    { kind = "dma_untyped", bits = opts.dma_bits },
     { kind = "own_ep" },
     { kind = "own_reply" },
   ],

@@ -18,8 +18,9 @@ mod acpi;
 use easyrt as e;
 use easy_svc::{session, startup, Request, Server};
 use platform::{Inventory, OP_ACPI_FIND, OP_ACPI_READ, OP_ACPI_RSDP, OP_DEVICE_BY_ID,
-               OP_DEVICE_COUNT, OP_INFO, OP_IRQ_ISSUE, OP_LIST, OP_PCI_ENUM, OP_PCI_READ,
-               OP_POWER_OFF, OP_RESET};
+               OP_DEVICE_COUNT, OP_DOMAIN_CREATE, OP_DOMAIN_FAULT, OP_DOMAIN_INFO,
+               OP_DOMAIN_MAP, OP_DOMAIN_UNMAP, OP_DEVICE_RID, OP_INFO, OP_IRQ_ISSUE, OP_LIST,
+               OP_PCI_ENUM, OP_PCI_READ, OP_POWER_OFF, OP_RESET};
 use acpi::AcpiState;
 
 /// Fixed VA where the platform service maps the PCI ECAM config-space Frame
@@ -30,6 +31,27 @@ use acpi::AcpiState;
 const ECAM_VA: u64 = 0x3E_8000_0000;
 #[cfg(not(target_arch = "riscv64"))]
 const ECAM_VA: u64 = 0x7100_0000_0000;
+
+/// One DMA domain (issue #18): a seL4 `IOMMU` DMA-domain brokered over the
+/// seL4 IOMMU / IO page-table ABI. The broker holds the minted per-device
+/// IOSpace capability (CapData domainID + PCI requester id) and the
+/// IOPageTable objects it created for the device's second-level tree; leaves
+/// map caller-provided 4 KiB Frames with `X86_Page_Map_IO` (identity IOVA ==
+/// frame physical address). The Frame caps are kept alive in `leaves` so the
+/// leaf survives until OP_DOMAIN_UNMAP.
+const MAX_TABLES: usize = 16;
+const MAX_LEAVES: usize = 64;
+#[derive(Clone, Copy)]
+struct Domain {
+    rid: u16,
+    domain: u16,
+    ios_cap: u64,
+    root_cap: u64,
+    tables: [(u64, u64, u8); MAX_TABLES], // (aligned base, IOPageTable cap, level)
+    n_tables: usize,
+    leaves: [(u64, u64); MAX_LEAVES],     // (iova, mapped Frame cap)
+    n_leaves: usize,
+}
 
 struct PlatformSrv {
     inv: Inventory,
@@ -44,6 +66,10 @@ struct PlatformSrv {
     ecam_len: u64,
     /// ACPI table / power-management state (issue #19).
     acpi: AcpiState,
+    /// Root task's master IOSpace cap (identity cloned by init; 0 = no IOMMU).
+    ios_space: u64,
+    /// DMA domains (issue #18).
+    domains: [Option<Domain>; 8],
 }
 
 impl Server for PlatformSrv {
@@ -134,6 +160,12 @@ impl Server for PlatformSrv {
                     }
                 }
             }
+            OP_DOMAIN_INFO => {
+                if self.ios_space == 0 { Ok(0) } else { Ok(platform::domain_info_word()) }
+            }
+            OP_DOMAIN_CREATE | OP_DOMAIN_MAP | OP_DOMAIN_UNMAP | OP_DOMAIN_FAULT | OP_DEVICE_RID => {
+                self.handle_domain(req)
+            }
             OP_ACPI_RSDP => Ok(self.acpi.rsdp_pa),
             OP_ACPI_FIND => unsafe {
                 let mut sig = [0u8; 4];
@@ -169,6 +201,174 @@ impl Server for PlatformSrv {
             _ => Err(easy_svc::errno::ENOSYS),
         };
         session::Action::Reply(session::reply_result(r))
+    }
+}
+
+
+impl PlatformSrv {
+    /// DMA-domain broker ops (issue #18). seL4 x86 VT-d only; other
+    /// architectures have no IOMMU capability ABI.
+    #[cfg(target_arch = "x86_64")]
+    fn handle_domain(&mut self, req: Request) -> Result<u64, u32> {
+        match req.op {
+            OP_DEVICE_RID => {
+                // Resolve the PCI requester id (bus<<8|dev<<3|fun) of the virtio
+                // device with DeviceID `word0` by scanning the ECAM config
+                // space for vendor 0x1af4 (virtio) and matching the PCI
+                // device id: transitional = 0x1000 + did, modern = 0x1040 + did.
+                if self.ecam_va == 0 { Err(easy_svc::errno::ENOSYS) } else {
+                    let want = req.word(0) as u32;
+                    let mut found = None;
+                    'scan: for dev in 0..32u8 {
+                        for func in 0..8u8 {
+                            let off = platform::ecam_offset(platform::PciAddr { bus: 0, dev, func }, 0);
+                            if off + 4 > self.ecam_len { break 'scan; }
+                            let d0 = unsafe { core::ptr::read_volatile((self.ecam_va + off) as *const u32) };
+                            if d0 == 0xffff_ffff { if func == 0 { break; } else { continue; } }
+                            let vendor = (d0 & 0xffff) as u16;
+                            let device = (d0 >> 16) as u16;
+                            if vendor == platform::VIRTIO_PCI_VENDOR
+                                && (device as u32 == 0x1000 + want || device as u32 == 0x1040 + want) {
+                                found = Some(((0u16) << 8) | ((dev as u16) << 3) | (func as u16));
+                                break 'scan;
+                            }
+                        }
+                    }
+                    match found { Some(rid) => Ok(rid as u64), None => Err(easy_svc::errno::ENOENT) }
+                }
+            }
+            OP_DOMAIN_CREATE => unsafe {
+                let rid = req.word(0) as u16;
+                let domain = req.word(1) as u16;
+                if self.ios_space == 0 { Err(easy_svc::errno::ENOSYS) }
+                else if rid == 0 || domain == 0 || (domain as usize) > platform::MAX_DOMAINS {
+                    Err(easy_svc::errno::EINVAL)
+                } else if self.domains.iter().any(|d| matches!(d, Some(x) if x.rid == rid || x.domain == domain)) {
+                    Err(easy_svc::errno::EEXIST)
+                } else {
+                    let mut ok = false;
+                    let mut ios_cap = 0u64;
+                    let mut root_cap = 0u64;
+                    let cd = platform::iospace_capdata(domain, rid);
+                    let dest = easy_svc::caps::alloc_slot();
+                    let mint = e::cnode_mint(dest, e::ROOT_DEPTH as u64, e::SELF_CNODE,
+                        self.ios_space, e::ROOT_DEPTH as u64,
+                        e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cd, e::SELF_CNODE);
+                    if mint.is_ok() {
+                        ios_cap = dest;
+                        // Fresh IOPageTable as the device's context root.
+                        if let Ok(root) = easy_svc::caps::create(e::OT_X86_IO_PAGE_TABLE, 12) {
+                            if e::iopt_map(root, ios_cap, 0).is_ok() { root_cap = root; ok = true; }
+                            else { let _ = e::cnode_delete(root, e::ROOT_DEPTH as u64); }
+                        }
+                        if !ok { let _ = e::cnode_delete(ios_cap, e::ROOT_DEPTH as u64); ios_cap = 0; }
+                    }
+                    if ok {
+                        let slot = self.domains.iter().position(|d| d.is_none()).unwrap_or(0);
+                        self.domains[slot] = Some(Domain {
+                            rid, domain, ios_cap, root_cap,
+                            tables: [(0, 0, 0); MAX_TABLES], n_tables: 0,
+                            leaves: [(0, 0); MAX_LEAVES], n_leaves: 0,
+                        });
+                        Ok(platform::domain_handle(rid, domain))
+                    } else { Err(easy_svc::errno::EIO) }
+                }
+            }
+            OP_DOMAIN_MAP => unsafe {
+                let rid = req.word(0) as u16;
+                let iova = req.word(1);
+                let rights = req.word(2);
+                let fcap = req.cap(0);
+                let di = match self.domains.iter().position(|d| matches!(d, Some(x) if x.rid == rid)) {
+                    Some(i) => i, None => return Err(easy_svc::errno::ENOENT),
+                };
+                if iova & 0xfff != 0 || fcap == 0 || e::debug_cap_identify(fcap) != 1 {
+                    return Err(easy_svc::errno::EINVAL);
+                }
+                // Ensure the three IOPageTable levels (bits 39/30/21) exist.
+                let levels: [u64; 3] = [iova & !((1u64 << 39) - 1), iova & !((1u64 << 30) - 1), iova & !((1u64 << 21) - 1)];
+                let mut table_err = false;
+                let dom = self.domains[di].as_mut().unwrap();
+                for (li, base) in levels.iter().enumerate() {
+                    let lvl = (li + 1) as u8;
+                    if dom.tables[..dom.n_tables].iter().any(|t| t.0 == *base && t.2 == lvl) { continue; }
+                    match easy_svc::caps::create(e::OT_X86_IO_PAGE_TABLE, 12) {
+                        Ok(cap) => {
+                            if e::iopt_map(cap, dom.ios_cap, *base).is_ok() {
+                                if dom.n_tables < MAX_TABLES {
+                                    dom.tables[dom.n_tables] = (*base, cap, lvl);
+                                    dom.n_tables += 1;
+                                } else { let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64); table_err = true; }
+                            } else {
+                                let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64);
+                                table_err = true;
+                            }
+                        }
+                        Err(_) => { table_err = true; }
+                    }
+                    if table_err { break; }
+                }
+                if table_err { return Err(easy_svc::errno::EIO); }
+                if dom.n_leaves >= MAX_LEAVES { return Err(easy_svc::errno::ENOSPC); }
+                // Identity map: IOVA == frame physical address.
+                let rw = rights & 0xf;
+                match e::frame_map_io(fcap, dom.ios_cap, if rw == 0 { e::CAP_READ_WRITE } else { rw }, iova) {
+                    Ok(()) => {
+                        // Keep the mapped Frame cap alive past this request
+                        // (serve releases RECV_SLOT after the handler): move
+                        // it to a fresh persistent slot in our CNode.
+                        let keep = easy_svc::caps::alloc_slot();
+                        if e::cnode_move(keep, e::ROOT_DEPTH as u64, e::SELF_CNODE, fcap,
+                                         e::ROOT_DEPTH as u64, e::SELF_CNODE).is_ok() {
+                            dom.leaves[dom.n_leaves] = (iova & !0xfff, keep);
+                            dom.n_leaves += 1;
+                            Ok(0)
+                        } else { Err(easy_svc::errno::EIO) }
+                    }
+                    Err(er) => {
+                        let code = match er {
+                            e::Error::FailedLookup => easy_svc::errno::ENOENT,
+                            e::Error::DeleteFirst => easy_svc::errno::EEXIST,
+                            e::Error::InvalidArgument => easy_svc::errno::EINVAL,
+                            _ => easy_svc::errno::EIO,
+                        };
+                        Err(code)
+                    }
+                }
+            }
+            OP_DOMAIN_UNMAP => unsafe {
+                let rid = req.word(0) as u16;
+                let iova = req.word(1) & !0xfff;
+                let mut done = false;
+                if let Some(di) = self.domains.iter().position(|d| matches!(d, Some(x) if x.rid == rid)) {
+                    let dom = self.domains[di].as_mut().unwrap();
+                    if let Some(k) = dom.leaves[..dom.n_leaves].iter().position(|l| l.0 == iova) {
+                        let cap = dom.leaves[k].1;
+                        let _ = e::frame_unmap(cap);
+                        let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64);
+                        dom.leaves[k] = dom.leaves[dom.n_leaves - 1];
+                        dom.n_leaves -= 1;
+                        done = true;
+                    }
+                }
+                if done { Ok(0) } else { Err(easy_svc::errno::ENOENT) }
+            }
+            OP_DOMAIN_FAULT => {
+                let mut n = 0u64;
+                for i in 0..platform::MAX_DOMAINS {
+                    if i < self.domains.len() && self.domains[i].is_some() { n += 1; }
+                }
+                // seL4 reports IOMMU faults from the kernel (vtd_handle_fault);
+                // expose the number of active domains as a diagnostic only.
+                Ok(n)
+            }
+            _ => Err(easy_svc::errno::ENOSYS),
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    fn handle_domain(&mut self, _req: Request) -> Result<u64, u32> {
+        let _ = self;
+        Err(easy_svc::errno::ENOSYS)
     }
 }
 
@@ -294,8 +494,21 @@ fn main() -> ! {
             }
         }
         if acpi.table_base != 0 { acpi.parse_fadt(); }
+        // issue #18: the master IOSpace capability (seL4 io_space_cap, tag 15)
+        // is granted by init only when a DMAR IOMMU exists; locate it by type
+        // in the startup cap list (it may be absent).
+        let mut ios_space = 0u64;
+        if let Some((_, _, ncaps)) = startup::header() {
+            for i in 0..ncaps.min(startup::MAX_CAPS) {
+                if let Some(c) = startup::cap_slot(i) {
+                    if c != 0 && e::debug_cap_identify(c) == 15 { ios_space = c; break; }
+                }
+            }
+        }
+        let mut domains: [Option<Domain>; 8] = [None; 8];
+        let _ = &mut domains;
         // Satisfy the inventory-order frame lookup.
-        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control, ecam_va, ecam_len, acpi })
+        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control, ecam_va, ecam_len, acpi, ios_space, domains })
     }
 }
 

@@ -26,7 +26,7 @@
 
 use easyrt as e;
 use easy_svc::{caps, initctl, loader, manifest, startup};
-use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK, CAP_UNTYPED, RESTART_ALWAYS, RESTART_ON_FAULT};
+use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK, CAP_UNTYPED, CAP_DMA_UNTYPED, CAP_IO_SPACE, RESTART_ALWAYS, RESTART_ON_FAULT};
 use easy_svc::proto::IF_INIT_CTL;
 use easy_svc::initctl::{SPAWN_FROM_MANIFEST, SPAWN_HAS_STARTUP};
 
@@ -901,7 +901,7 @@ fn arena_bits_for(svc: &Svc, img_frames: usize) -> Option<u32> {
             let bits = (cap & 0xff) as u32;
             if bits >= 40 { return None; }
             need = need.saturating_add(1u64 << bits);
-        } else if cap & CAP_UNTYPED != 0 {
+        } else if cap & (CAP_UNTYPED | CAP_DMA_UNTYPED) != 0 {
             let bits = (cap & 0xff) as u32;
             if bits > MAX_DECLARED_UT_BITS { return None; }
         }
@@ -1152,16 +1152,22 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         // Route every object this spawn creates to the service's arena.
         caps::set_active_untyped(arena_slot);
 
-        // Carve declared RAM untypeds from init's permanent boot untyped
-        // (outside the service arena): they are large pools (memmgr 512 MiB,
-        // linuxserver 512+256 MiB) that must not be capped by the arena size
-        // (issue #11).
+        // Declared RAM untypeds: `CAP_UNTYPED` pools are carved from init's
+        // permanent boot untyped (outside the service arena — issue #11) so
+        // they survive restarts and are not capped by the arena size. A
+        // `CAP_DMA_UNTYPED` DMA arena (issue #18) is carved from the service
+        // ARENA instead: its 4 KiB Frames are retyped by the driver from the
+        // same untyped that `ensure_leaf_tables` uses for its page tables, so
+        // the arena's size must cover both; CNode_Revoke on the arena then
+        // reclaims the DMA Frames with the service on restart.
         let mut declared_ut = [0u64; MAX_SVC];
         SVC_ST[idx].ut_n = 0;
         for (i, &cap) in svc.caps.iter().enumerate() {
             if i >= declared_ut.len() { break; }
-            if cap & CAP_UNTYPED == 0 { continue; }
+            let is_dma = cap & CAP_DMA_UNTYPED != 0;
+            if cap & (CAP_UNTYPED | CAP_DMA_UNTYPED) == 0 { continue; }
             let bits = cap & 0xff;
+            let _ = is_dma;
             match alloc_init_untyped(bits) {
                 Some(uslot) => {
                     declared_ut[i] = uslot;
@@ -1356,7 +1362,7 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
             } else if cap & startup::CAP_ALLOC_FRAME != 0 {
                 let bits = cap & 0xff;
                 match alloc_init_frame(bits) { Some(s) => s, None => continue }
-            } else if cap & CAP_UNTYPED != 0 {
+            } else if cap & CAP_UNTYPED != 0 || cap & CAP_DMA_UNTYPED != 0 {
                 let bits = cap & 0xff;
                 let uslot = if i < declared_ut.len() && declared_ut[i] != 0 {
                     declared_ut[i]
@@ -1365,8 +1371,23 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                     if !ram_retype(e::OT_UNTYPED, bits, u) { continue; }
                     u
                 };
-                if child_ut_slot == 15 { child_ut_slot = 16 + i as u64; child_ut_bits = bits; }
+                // A declared `CAP_UNTYPED` pool becomes the service's BootInfo
+                // untyped (object creation source). A `CAP_DMA_UNTYPED` DMA
+                // arena is deliberately NOT the BootInfo untyped: the driver
+                // consumes its pages as 4 KiB DMA Frames, while object
+                // creation (page tables, VSpace, endpoints...) must keep using
+                // the service's arena untyped (child slot 15).
+                if cap & CAP_UNTYPED != 0 && child_ut_slot == 15 {
+                    child_ut_slot = 16 + i as u64; child_ut_bits = bits;
+                }
                 uslot
+            } else if cap & CAP_IO_SPACE != 0 {
+                // seL4 master_iospace_cap (root CNode slot 8): only present
+                // when the kernel found a DMAR IOMMU (DMAR>0). Grant a copy
+                // to the DMA-domain broker; absent -> skip (no IOMMU path).
+                let master = e::CAP_IO_SPACE as u64;
+                if master == 0 || e::debug_cap_identify(master) != 15 { continue; }
+                master
             } else { cap };
             let _ = e::cnode_copy(16 + i as u64, CHILD_CNODE_DEPTH,
                                   e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
@@ -2248,6 +2269,7 @@ fn main() -> ! {
             Some(f) => f,
             None => { e::console_write(b"[init] no DMA frame\n"); e::exit(1); }
         };
+
         let base = easy_virtio::init_caps(dev_frame, dma, 2);
         if base == 0 {
             e::console_write(b"[init] virtio-blk window not found\n");

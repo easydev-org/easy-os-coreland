@@ -5,7 +5,7 @@ use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
 pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: IF_BALLOON, name: b"virtio-balloon" }];
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::Interface(IF_PLATFORM_IF), // platform device inventory
-    CapDecl::AllocFrame(21),
+    CapDecl::DmaUntyped(21),
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,
 ];

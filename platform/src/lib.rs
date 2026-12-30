@@ -45,8 +45,60 @@ pub const OP_ACPI_FIND: u32 = 9;
 pub const OP_ACPI_READ: u32 = 10;
 pub const OP_POWER_OFF: u32 = 11;
 pub const OP_RESET: u32 = 12;
+/// DMA-domain brokering (issue #18): seL4 IOSpace / IOPageTable / X86_Page_Map_IO
+/// ABI only, no easyos-private kernel extension.
+///   OP_DOMAIN_INFO (13) -> 0 when no IOMMU (ACPI DMAR absent): drivers fall
+///     back to direct physical DMA. Else `(MAX_DOMAINS & 0xffff) | (PROTOCOL_VERSION << 16)`.
+///   OP_DOMAIN_CREATE (14): word0 = pci_request_id (bus<<8|dev<<3|func),
+///     word1 = domain id (1..=MAX_DOMAINS). Mints an seL4
+///     `seL4_X86_IOSpace_CapData` IOSpace cap (domainID, pciBus/pciDev/pciFun)
+///     and maps a fresh IOPageTable as the device's context root. Returns the
+///     domain handle `(rid << 16) | domain`.
+///   OP_DOMAIN_MAP (15): word0 = rid, word1 = iova (page aligned), word2 =
+///     rights (CAP_READ|CAP_WRITE), extra cap = 4 KiB Frame. Builds the
+///     second-level IOPageTables as needed (OT_X86_IO_PAGE_TABLE retyped from
+///     the broker's untyped) and installs the leaf with `X86_Page_Map_IO`
+///     (identity: IOVA == frame physical address).
+///   OP_DOMAIN_UNMAP (16): word0 = rid, word1 = iova -> removes the leaf
+///     (`Page_Unmap` on the broker's mapped copy).
+///   OP_DOMAIN_FAULT (17) -> number of active domains (diagnostic; seL4
+///     reports IOMMU faults from the kernel, `vtd_handle_fault`).
+pub const OP_DOMAIN_INFO: u32 = 13;
+pub const OP_DOMAIN_CREATE: u32 = 14;
+pub const OP_DOMAIN_MAP: u32 = 15;
+pub const OP_DOMAIN_UNMAP: u32 = 16;
+pub const OP_DOMAIN_FAULT: u32 = 17;
+/// Resolve the PCI requester id (bus<<8 | dev<<3 | fun) of the virtio device
+/// with virtio DeviceID `word0` (needed for OP_DOMAIN_CREATE on q35/PCI).
+/// Returns the rid, or ENOENT when not found (no PCI ECAM / not a PCI device).
+pub const OP_DEVICE_RID: u32 = 18;
+/// virtio PCI vendor id (transitional 0x1000 + device id, modern 0x1040 + did).
+pub const VIRTIO_PCI_VENDOR: u16 = 0x1af4;
 pub const PROTOCOL_VERSION: u64 = 1;
 pub const MAX_DEVICES: usize = 32;
+/// Maximum simultaneous DMA domains (seL4 `MAX_IOMMU_DOMAINS`-scale).
+pub const MAX_DOMAINS: usize = 8;
+/// Maximum mapped 4 KiB DMA pages kept by the broker (per domain totals).
+pub const MAX_DOMAIN_FRAMES: usize = 1024;
+
+/// seL4 `seL4_X86_IOSpace_CapData` word:
+/// `[63:61] pciFun | [60:56] pciDev | [55:48] pciBus | [47:32] domainID`.
+pub const fn iospace_capdata(domain_id: u16, rid: u16) -> u64 {
+    let bus = ((rid >> 8) & 0xff) as u64;
+    let dev = ((rid >> 3) & 0x1f) as u64;
+    let fun = (rid & 0x7) as u64;
+    ((domain_id as u64) << 32) | (bus << 48) | (dev << 56) | (fun << 61)
+}
+
+/// `(rid << 16) | domain` domain handle returned by OP_DOMAIN_CREATE.
+pub const fn domain_handle(rid: u16, domain: u16) -> u64 {
+    ((rid as u64) << 16) | (domain as u64)
+}
+
+/// Info word for OP_DOMAIN_INFO when an IOMMU is present.
+pub const fn domain_info_word() -> u64 {
+    (MAX_DOMAINS as u64 & 0xffff) | (PROTOCOL_VERSION << 16)
+}
 
 /// One discovered virtio-mmio device (host-testable).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -176,6 +228,24 @@ mod tests {
         assert!(!pci_access_ok(0, 3));
         assert_eq!(decode_vendor_device(0x1af4_1000), Some(0x1af4_1000));
         assert_eq!(decode_vendor_device(0xffff_ffff), None);
+    }
+
+    #[test]
+    fn iospace_capdata_layout() {
+        // seL4_X86_IOSpace_CapData: domainID 16 @32, pciBus 8 @48, dev 5 @56,
+        // fun 3 @61; rid = bus<<8 | dev<<3 | fun.
+        let w = iospace_capdata(5, 0x18); // bus 0, dev 3, fun 0
+        assert_eq!((w >> 32) & 0xffff, 5);
+        assert_eq!((w >> 48) & 0xff, 0);
+        assert_eq!((w >> 56) & 0x1f, 3);
+        assert_eq!((w >> 61) & 0x7, 0);
+        let w2 = iospace_capdata(1, (2 << 8) | (7 << 3) | 3);
+        assert_eq!((w2 >> 48) & 0xff, 2);
+        assert_eq!((w2 >> 56) & 0x1f, 7);
+        assert_eq!((w2 >> 61) & 0x7, 3);
+        assert_eq!(domain_handle(0x18, 5), (0x18 << 16) | 5);
+        assert_eq!(domain_info_word() & 0xffff, MAX_DOMAINS as u64);
+        assert_eq!(domain_info_word() >> 16, PROTOCOL_VERSION);
     }
 
     #[test]
