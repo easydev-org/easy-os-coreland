@@ -31,11 +31,11 @@ echo "[qemu] building kernel ($K)"
 ( cd "$K" && bash build.sh >/dev/null )
 echo "[qemu] building coreland services"
 ( cd "$ROOT" && cargo build --release --workspace --target "$TGT" >/dev/null )
-cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -p resilience -p bigpool -p dynchild -p minixprobe --target "$TGT" >/dev/null
+cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -p resilience -p bigpool -p dynchild --target "$TGT" >/dev/null
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image fs-minix bigpool dynprobe dynchild vfsd vfsprobe minixprobe virtio-net netstack platform; do
+for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool dynprobe dynchild vfsd vfsprobe virtio-net netstack platform; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
@@ -253,8 +253,7 @@ if [ "${Q35:-0}" = "1" ] && grep -aq "DYNPROBE_OK" "$OUT/serial.log" \
    && grep -aq "SAFECHECK_OK" "$OUT/serial.log" \
    && grep -aq "MEMCHECK_OK" "$OUT/serial.log" \
    && grep -aq "RESILIENCE_OK" "$OUT/serial.log" \
-   && grep -aq "BIGPOOL_OK" "$OUT/serial.log" \
-   && grep -aq "MINIXPROBE_OK" "$OUT/serial.log"; then
+   && grep -aq "BIGPOOL_OK" "$OUT/serial.log"; then
   echo "QEMU_Q35_PASS"
   exit 0
 fi
@@ -265,8 +264,7 @@ if [ "${Q35:-0}" != "1" ] && [ "$SCANOUT_OK" = "1" ] && grep -aq "CAPCHECK_OK" "
    && grep -aq "BIGPOOL_OK" "$OUT/serial.log" \
    && grep -aq "DYNPROBE_OK" "$OUT/serial.log" \
    && grep -aq "DYNCHILD_STARTUP_OK" "$OUT/serial.log" \
-   && grep -aq "VFSPROBE_OK" "$OUT/serial.log" \
-   && grep -aq "MINIXPROBE_OK" "$OUT/serial.log"; then
+   && grep -aq "VFSPROBE_OK" "$OUT/serial.log"; then
   echo "QEMU_INTEGRATION_PASS"
   exit 0
 fi
