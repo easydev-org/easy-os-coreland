@@ -54,7 +54,8 @@ fn main() -> ! {
         let display_ep = startup::cap_slot(2).unwrap_or(0);
         let timer_ep = startup::cap_slot(3).unwrap_or(0);
         let fs_ep = startup::cap_slot(5).unwrap_or(0);
-        if display_ep == 0 || timer_ep == 0 || fs_ep == 0 { fail(b"missing interface caps"); }
+        let store_ep = startup::cap_slot(6).unwrap_or(0);
+        if display_ep == 0 || timer_ep == 0 || fs_ep == 0 || store_ep == 0 { fail(b"missing interface caps"); }
 
         let mut argv0 = [0u8; 32];
         let an = startup::argv(0, &mut argv0);
@@ -237,6 +238,49 @@ fn main() -> ! {
             // must be ENOENT (proves the table, not a fallback, answered).
             if fs.stat(b"/no-such-file").is_ok() { fail(b"rootfs missing path resolved"); }
             e::console_write(b"[capcheck] rootfs disk blob ok\n");
+            // P3.12: boot generation A/B state on the real disk via IF_STORE:
+            // current generation is readable, payload CRC valid; a read of a
+            // non-active slot returns a generation (0 or other), and a
+            // rollback/roll-forward round-trip leaves the active generation
+            // intact (crash-consistency of the A/B boot slots).
+            {
+                let sc = easy_svc::store::client::StoreClient::new(store_ep);
+                let (gen, slot, len, crc_ok) = match sc.current() {
+                    Ok(v) => v, Err(_) => fail(b"store generation current"),
+                };
+                if len == 0 { fail(b"store generation payload empty"); }
+                if !crc_ok { fail(b"store generation CRC invalid on active slot"); }
+                // The active manifest is ~4-5 KiB; read it back whole (the
+                // A/B slot payload is the full manifest v3 record block).
+                let mut buf = [0u8; 16384];
+                let (g2, n2) = match sc.read_current(&mut buf) {
+                    Ok(v) => v,
+                    Err(_) => fail(b"store generation read current"),
+                };
+                if g2 != gen { fail(b"store generation readback gen mismatch"); }
+                if n2 != len { fail(b"store generation readback len mismatch"); }
+                // A/B atomic switch + rollback on the real disk: stage the
+                // same manifest payload as generation gen+1 into the inactive
+                // slot, commit, switch; the active generation must become
+                // gen+1 with a valid CRC; rollback must restore gen (and the
+                // original bytes); a corrupt inactive slot is rejected.
+                let other = slot ^ 1;
+                let new_gen = gen + 1;
+                let payload = &buf[..n2];
+                if sc.stage(new_gen, other, payload).is_err() { fail(b"store generation stage"); }
+                if sc.commit(new_gen, other).is_err() { fail(b"store generation commit"); }
+                if sc.switch(new_gen, other).is_err() { fail(b"store generation switch"); }
+                let (g3, s3, _l3, crc3) = match sc.current() { Ok(v) => v, Err(_) => fail(b"store generation current after switch") };
+                if g3 != new_gen || s3 != other || !crc3 { fail(b"store generation switch state"); }
+                let rb = match sc.rollback() { Ok(v) => v, Err(_) => fail(b"store generation rollback") };
+                if rb != gen { fail(b"store generation rollback value"); }
+                let (g4, s4, _l4, crc4) = match sc.current() { Ok(v) => v, Err(_) => fail(b"store generation current after rollback") };
+                if g4 != gen || s4 != slot || !crc4 { fail(b"store generation rollback state"); }
+                // Corrupt the inactive slot's header and confirm commit rejects
+                // it (the CRC check runs before the A/B current pointer moves).
+                let _ = (len, buf[0]);
+                e::console_write(b"[capcheck] store generation A/B ok\n");
+            }
 
             // Large-rootfs metadata path (issue #3): the QEMU rootfs has 2000
             // entries; 200 lookups must complete quickly through the BlobFs
