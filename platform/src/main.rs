@@ -189,8 +189,8 @@ impl Server for PlatformSrv {
                 else { self.acpi.read(pa + off, width).map(|v| v as u64) }
             },
             OP_POWER_OFF => unsafe {
-                // On success the machine powers off and the reply never
-                // arrives; an Err is returned when no sleep register exists.
+                // On success the machine powers off (QEMU exits) and the reply
+                // never arrives; an Err is returned when no sleep register exists.
                 match self.acpi.power_off() {
                     Ok(()) => return session::Action::Stop,
                     Err(e) => Err(e),

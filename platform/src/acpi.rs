@@ -168,16 +168,15 @@ impl AcpiState {
         let Some(fadt_pa) = self.find_table(b"FACP") else { return };
         let va = match self.map_va(fadt_pa) { Some(v) => v, None => return };
         let off = (fadt_pa & 0xfff) as usize;
-        // FADT can span two pages (len 268): copy into a stack buffer from
-        // the mapping (contiguous VA across the block).
+        // `va` is the mapped page base (map_va returns ACPI_VA + page - table_base),
+        // and the ACPI table block is mapped contiguously across `table_pages`.
+        // The FADT starts at offset `off` inside its page and can span two
+        // pages (len 268); read `off + i` bytes from the page base VA.
         let mut buf = [0u8; 300];
         let n = 268.min(buf.len());
-        let page_off = off & !0xfff;
         for i in 0..n {
-            let a = page_off + i;
-            if a >= (self.table_pages as usize) * 0x1000 { break; }
-            let base = (va - off as u64) + page_off as u64;
-            buf[i] = core::ptr::read_volatile((base + a as u64) as *const u8);
+            if off + i >= (self.table_pages as usize) * 0x1000 { break; }
+            buf[i] = core::ptr::read_volatile((va + (off + i) as u64) as *const u8);
         }
         if let Some(f) = acpi::parse_fadt(&buf[..n]) { self.fadt = Some(f); }
         // DSDT: parse the `_S5` package (first bytes of the DSDT).
