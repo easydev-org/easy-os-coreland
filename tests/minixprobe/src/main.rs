@@ -71,6 +71,17 @@ fn main() -> ! {
             Err(_) => fail(b"read /persist.txt"),
         };
         if n != want.len() || &buf[..n] != want { fail(b"persist content"); }
+        // P3.13: chmod round-trip (permission bits in the inode).
+        if let Err(code) = c2.chmod(b"/persist.txt", 0o600) {
+            let mut b = [0u8; 32]; let mut l = 0usize;
+            for &x in b"chmod err " { b[l] = x; l += 1; }
+            let mut v = code as u64; let mut d = [0u8; 12]; let mut m = 0usize;
+            if v == 0 { d[0] = b'0'; m = 1; }
+            while v > 0 { d[m] = b'0' + (v % 10) as u8; m += 1; v /= 10; }
+            while m > 0 { m -= 1; b[l] = d[m]; l += 1; }
+            b[l] = b'\n'; l += 1; e::console_write(&b[..l]);
+            fail(b"chmod /persist.txt");
+        }
         // Directory create + stat.
         if c2.mkdir(b"/probe").is_err() { fail(b"mkdir /probe"); }
         match c2.stat(b"/probe") {

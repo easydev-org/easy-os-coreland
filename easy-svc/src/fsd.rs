@@ -278,6 +278,7 @@ impl FsSession {
             }
             fs::OP_TRUNCATE => b.truncate(canon, arg).map(|_| 0),
             fs::OP_MKDIR => b.mkdir(canon).map(|_| 0),
+            fs::OP_CHMOD => b.chmod(canon, arg as u16).map(|_| 0),
             fs::OP_UNLINK => b.unlink(canon).map(|_| 0),
             fs::OP_RENAME => {
                 // Destination path is stored in the data area as a C string.

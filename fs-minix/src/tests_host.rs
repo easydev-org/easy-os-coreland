@@ -106,6 +106,17 @@ fn format_and_write() {
 }
 
 #[test]
+fn chmod_sets_permission_bits() {
+    let mut m = open();
+    assert!(m.chmod(b"/hello.txt", 0o600).is_ok());
+    let ib = m.read_inode(2).unwrap();
+    assert_eq!(rd16(&ib, 0) & 0o170000, 0o100000);
+    assert_eq!(rd16(&ib, 0) & 0o7777, 0o600);
+    // chmod on a missing path is ENOENT.
+    assert_eq!(m.chmod(b"/nope", 0o644), Err(easy_svc::errno::ENOENT));
+}
+
+#[test]
 fn mount_and_read() {
     let mut m = open();
     assert_eq!(m.geometry(), (32, NB));

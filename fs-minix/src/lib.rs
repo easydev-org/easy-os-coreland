@@ -641,6 +641,16 @@ impl<D: BlockDev> Lower for MinixFs<D> {
         Ok(())
     }
 
+    fn chmod(&mut self, path: &[u8], mode: u16) -> Result<(), u32> {
+        let ino = self.lookup(path)?;
+        let mut ib = self.read_inode(ino).ok_or(errno::EIO)?;
+        let cur = self.ino_mode(&ib);
+        // preserve the file-type bits, replace the permission bits
+        wr16(&mut ib, 0, (cur & 0o170000) | (mode & 0o7777));
+        if !self.write_inode(ino, &ib) { return Err(errno::EIO); }
+        Ok(())
+    }
+
     fn mkdir(&mut self, path: &[u8]) -> Result<(), u32> {
         if path == b"/" || self.lookup(path).is_ok() { return Err(errno::EEXIST); }
         let (parent, noff, nlen) = self.lookup_parent(path)?;

@@ -55,6 +55,9 @@ pub const OP_DUMP_OVERLAY: u32 = 0x60;
 /// Create a symbolic link in the writable overlay: path in the SESS_HDR
 /// header, target in the data area (`arg` = target length). Issue #22.
 pub const OP_SYMLINK: u32 = 0x61;
+/// Change the permission bits of `path` (word0 = mode, low 9 bits + type
+/// preserved by the backend). (P3.13)
+pub const OP_CHMOD: u32 = 0x62;
 
 /// Bytes reserved at the start of a buffer for the path/filename header.
 pub const SESS_HDR: usize = 256;
@@ -172,6 +175,12 @@ pub trait Lower {
     }
     fn truncate(&mut self, path: &[u8], len: usize) -> Result<(), u32> {
         let _ = (path, len);
+        Err(crate::errno::EROFS)
+    }
+    /// Change the permission bits of `path` (P3.13). Backends that cannot
+    /// store modes return EROFS.
+    fn chmod(&mut self, path: &[u8], mode: u16) -> Result<(), u32> {
+        let _ = (path, mode);
         Err(crate::errno::EROFS)
     }
     /// Create a symlink `path -> target` in the writable overlay (issue #22).
@@ -415,6 +424,12 @@ impl FsClient {
     pub fn unlink(&mut self, path: &[u8]) -> Result<(), u32> {
         self.put_path(path)?;
         self.call(OP_UNLINK, 0, 0, 0).map(|_| ())
+    }
+
+    /// Change the permission bits of `path` to `mode` (P3.13).
+    pub fn chmod(&mut self, path: &[u8], mode: u16) -> Result<(), u32> {
+        self.put_path(path)?;
+        self.call(OP_CHMOD, mode as u64, 0, 0).map(|_| ())
     }
 
     /// Rename `from` to `to`; the destination path travels as a NUL-terminated
