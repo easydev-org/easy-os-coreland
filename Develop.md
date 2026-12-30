@@ -88,10 +88,8 @@ QEMU_TIMEOUT=60 bash tests/run_qemu_arch.sh riscv64   # -> QEMU_ARCH_PASS riscv6
 
 ### Open issues
 
-- coreland **#18** — IOMMU / DMA-domain brokering for ring-3 drivers (not started).
-- coreland **#19** — ACPI table discovery + power management mechanism (in
-  progress: ACPI discovery + FADT reset/sleep register mechanism landed;
-  `OP_POWER_OFF` / `OP_RESET` opcodes exist, QEMU GED power-off smoke pending).
+- (none) — #18 (IOMMU/DMA-domain brokering) and #19 (ACPI discovery/power)
+  are implemented and verified on q35+intel-iommu / microvm; details below.
 
 ### Closed issues (this work cycle)
 
