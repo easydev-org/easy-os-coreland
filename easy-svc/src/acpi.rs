@@ -132,6 +132,33 @@ impl Iterator for SdtEntries<'_> {
     }
 }
 
+/// One ACPI MCFG allocation entry (PCIe ECAM window): 16 bytes after the
+/// 36-byte SDT header + 8 reserved bytes.  Layout: base u64, segment u16,
+/// start_bus u8, end_bus u8, reserved u32.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct McfgEntry {
+    pub base: u64,
+    pub segment: u16,
+    pub start_bus: u8,
+    pub end_bus: u8,
+}
+
+/// Parse an ACPI MCFG table (header + allocation entries) into ECAM windows.
+/// `buf` is the raw MCFG table bytes starting at its header.
+pub fn parse_mcfg(buf: &[u8]) -> Option<(u16, McfgEntry)> {
+    let h = parse_header(buf)?;
+    if &h.signature != b"MCFG" { return None; }
+    let len = (h.length as usize).min(buf.len());
+    if len < 44 + 16 { return None; }
+    let off = 44usize;
+    let b = &buf[off..off + 16];
+    let base = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    let segment = u16::from_le_bytes([b[8], b[9]]);
+    let start_bus = b[10];
+    let end_bus = b[11];
+    Some((segment, McfgEntry { base, segment, start_bus, end_bus }))
+}
+
 /// ACPI Generic Address Structure (12 bytes, ACPI 6.x 20.2.3.1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Gas {
@@ -364,6 +391,27 @@ mod tests {
         // Wrong signature.
         f[0] = b'X';
         assert!(parse_fadt(&f).is_none());
+    }
+
+    #[test]
+    fn mcfg_ecam_window() {
+        // Header (36) + reserved (8) + one allocation entry.
+        let mut t = [0u8; 60];
+        t[0..4].copy_from_slice(b"MCFG");
+        let len = 60u32;
+        t[4..8].copy_from_slice(&len.to_le_bytes());
+        let base: u64 = 0xb000_0000;
+        t[44..52].copy_from_slice(&base.to_le_bytes());
+        t[52..54].copy_from_slice(&0u16.to_le_bytes());
+        t[54] = 0; t[55] = 0xff;
+        let (seg, e) = parse_mcfg(&t).unwrap();
+        assert_eq!(seg, 0);
+        assert_eq!(e.base, 0xb000_0000);
+        assert_eq!(e.start_bus, 0);
+        assert_eq!(e.end_bus, 0xff);
+        // Wrong signature is rejected.
+        t[0] = b'X';
+        assert!(parse_mcfg(&t).is_none());
     }
 
     #[test]

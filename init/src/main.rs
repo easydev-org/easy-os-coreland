@@ -367,6 +367,7 @@ static mut ECAM_BASE_PA: u64 = 0;
 #[derive(Clone, Copy)]
 struct PciVirtioDev {
     did: u8,
+    bus: u8,
     dev: u8,
     func: u8,
     /// 4 KiB Frame cap of this function's ECAM config page.
@@ -375,7 +376,7 @@ struct PciVirtioDev {
     bars: [[u64; 8]; 6],
     bar_pages: [u8; 6],
 }
-static mut PCI_DEVS: [PciVirtioDev; 16] = [PciVirtioDev { did: 0, dev: 0, func: 0, ecam: 0, bars: [[0; 8]; 6], bar_pages: [0; 6] }; 16];
+static mut PCI_DEVS: [PciVirtioDev; 16] = [PciVirtioDev { did: 0, bus: 0, dev: 0, func: 0, ecam: 0, bars: [[0; 8]; 6], bar_pages: [0; 6] }; 16];
 static mut PCI_N: usize = 0;
 /// ACPI RSDP physical address + XSDT/RSDT physical address (issue #19),
 /// discovered by `acpi_discover()` at platform spawn and passed to `platform`
@@ -669,13 +670,17 @@ unsafe fn dev_frame(pa: u64) -> u64 {
 unsafe fn scan_pci_virtio(ecam_base: u64) {
     PCI_N = 0;
     if ecam_base == 0 { return; }
+    // Boot scan covers the ECAM pages backed by the device untyped starting at
+    // `ecam_base` (1 MiB per bus: bus = off>>20, dev = (off>>15)&0x1f). The
+    // platform service parses ACPI MCFG from its mapped ACPI tables and can
+    // enumerate further buses via OP_PCI_ENUM/OP_PCI_READ (P2.8).
     let ut = match device_untyped_slot_at(ecam_base) { Some(s) => s, None => return };
     let mut scratch = [0u64; 1];
     let _ = scratch;
     let mut bar_want: [(u64, u16, u8, u8); 128] = [(0, 0, 0, 0); 128]; // (pa, devidx, bar, page)
     let mut nw = 0usize;
     // 32 devices x 8 functions = 256 function pages (bus 0).
-    let mut devs: [PciVirtioDev; 16] = [PciVirtioDev { did: 0, dev: 0, func: 0, ecam: 0, bars: [[0; 8]; 6], bar_pages: [0; 6] }; 16];
+    let mut devs: [PciVirtioDev; 16] = [PciVirtioDev { did: 0, bus: 0, dev: 0, func: 0, ecam: 0, bars: [[0; 8]; 6], bar_pages: [0; 6] }; 16];
     let mut dev_bar_idx: [[(u64, u8); 8]; 16] = [[(0, 0); 8]; 16]; // bar pa + page per (device, flat bar page idx)
     let mut nbarpage = [0u8; 16];
     // The untyped's pages are handed out in ascending physical order; derive
@@ -687,7 +692,11 @@ unsafe fn scan_pci_virtio(ecam_base: u64) {
         if fpa == 0 { let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64); break; }
         if fpa < ecam_base || fpa >= ecam_base + 0x10_0000 { let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64); break; }
         let off = fpa - ecam_base;
-        let dev = (off >> 15) as u8;
+        // PCIe ECAM layout: 1 MiB per bus, 32 KiB per device (32 KiB = 32 dev
+        // x 8 func x 4 KiB): bus = off >> 20, dev = (off >> 15) & 0x1f,
+        // func = (off >> 12) & 7 (works for bus 0 and bus > 0 — P2.8).
+        let bus = (off >> 20) as u8;
+        let dev = ((off >> 15) & 0x1f) as u8;
         let func = ((off >> 12) & 7) as u8;
 
         if DEV_FN < DEV_FRAMES.len() { DEV_FRAMES[DEV_FN] = (fpa, f); DEV_FN += 1; }
@@ -716,7 +725,7 @@ unsafe fn scan_pci_virtio(ecam_base: u64) {
                 // Enable memory space + bus master.
                 let cmd = ecam_r32(va, 0x04) & 0xffff;
                 ecam_w32(va, 0x04, cmd | 0x6);
-                let mut ent = PciVirtioDev { did: did as u8, dev, func, ecam: f, bars: [[0; 8]; 6], bar_pages: [0; 6] };
+                let mut ent = PciVirtioDev { did: did as u8, bus, dev, func, ecam: f, bars: [[0; 8]; 6], bar_pages: [0; 6] };
                 let mut i = 0usize;
                 while i < 6 {
                     let off = 0x10 + (i as u32) * 4;
@@ -1807,7 +1816,7 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                     if let Some(d) = pci_device(did) {
                         let d = &*d;
                         // bus 0: rid = dev<<3 | fn
-                        VIRTIO_PCI_RID = ((d.dev as u64) << 3) | (d.func as u64 & 7);
+                        VIRTIO_PCI_RID = ((d.bus as u64) << 8) | ((d.dev as u64) << 3) | (d.func as u64 & 7);
                     }
                     // Tell the driver its DeviceID for PCI discovery? The
                     // driver already knows its did (calls easy_virtio::init(did)).
@@ -1893,7 +1902,7 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                 for &c in b"PLATFORM_PCI_RIDS=" { rb[n] = c; n += 1; }
                 let mut first = true;
                 for i in 0..PCI_N {
-                    let rid = ((PCI_DEVS[i].dev as u64) << 3) | (PCI_DEVS[i].func as u64 & 7);
+                    let rid = ((PCI_DEVS[i].bus as u64) << 8) | ((PCI_DEVS[i].dev as u64) << 3) | (PCI_DEVS[i].func as u64 & 7);
                     if !first { rb[n] = b','; n += 1; }
                     first = false;
                     let mut d = [0u8; 4]; let mut nd = 0usize; let mut v = rid;
