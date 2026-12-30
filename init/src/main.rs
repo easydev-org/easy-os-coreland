@@ -519,7 +519,7 @@ unsafe fn scan_virtio_devices() {
             #[cfg(target_arch = "riscv64")]
             let mut offs: [u64; 1] = [0];
             #[cfg(not(target_arch = "riscv64"))]
-            let mut offs: [u64; 8] = [0, 0x200, 0x400, 0x600, 0x800, 0xa00, 0xc00, 0xe00];
+            let offs: [u64; 8] = [0, 0x200, 0x400, 0x600, 0x800, 0xa00, 0xc00, 0xe00];
             let mut oi = 0usize;
             while oi < offs.len() {
                 let mut off = offs[oi]; oi += 1;
@@ -675,7 +675,7 @@ unsafe fn scan_pci_virtio(ecam_base: u64) {
     // platform service parses ACPI MCFG from its mapped ACPI tables and can
     // enumerate further buses via OP_PCI_ENUM/OP_PCI_READ (P2.8).
     let ut = match device_untyped_slot_at(ecam_base) { Some(s) => s, None => return };
-    let mut scratch = [0u64; 1];
+    let scratch = [0u64; 1];
     let _ = scratch;
     let mut bar_want: [(u64, u16, u8, u8); 128] = [(0, 0, 0, 0); 128]; // (pa, devidx, bar, page)
     let mut nw = 0usize;

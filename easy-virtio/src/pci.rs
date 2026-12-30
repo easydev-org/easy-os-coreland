@@ -18,10 +18,9 @@
 //! device-specific `virtio_*_init_pci(hal, &bars)` instead of the mmio
 //! `virtio_*_init(hal, base)`.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::Ordering;
 use easyrt as e;
 use easy_svc::startup;
-use virtio_core::hal::HalTable;
 
 use crate::{BarMap, ECAM_VA, BAR_VA};
 

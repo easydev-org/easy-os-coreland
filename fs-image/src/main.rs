@@ -155,7 +155,7 @@ fn main() -> ! {
             }
             let len = if ROOTFS_LEN != 0 { ROOTFS_LEN } else { u64::MAX };
             let blob = StoreBlob { ep: store_ep, frame: img, win: BLOB_WIN_VA as *mut u8 };
-            let mut fs = if cache_ok {
+            let fs = if cache_ok {
                 let arena: &'static mut [u8] = core::slice::from_raw_parts_mut(
                     CACHE_VA as *mut u8, CACHE_FRAMES * CACHE_FRAME_BYTES as usize);
                 match fs_image::BlobFs::new_cached(blob, len, arena) {

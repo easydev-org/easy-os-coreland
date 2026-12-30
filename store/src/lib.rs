@@ -74,7 +74,7 @@ impl<'a> StoreServer<'a> {
         };
         let boot = Boot::new(&layout);
         let cs = ContentStore::new(&layout);
-        let mut srv = StoreServer {
+        let srv = StoreServer {
             disk, layout, boot, cs,
             put_hash: 0,
             put_len: 0,

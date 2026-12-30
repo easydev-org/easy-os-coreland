@@ -16,18 +16,18 @@ pub enum Op {
 impl Op { pub fn code(self) -> u32 { self as u32 } }
 
 pub fn args_now_ns() -> u32 {
-    let mut v: u32 = 0;
+    let v: u32 = 0;
     v
 }
-pub fn split_now_ns(v: u32) -> () {
+pub fn split_now_ns(_v: u32) -> () {
     ()
 }
 
 pub fn args_now_ms() -> u32 {
-    let mut v: u32 = 0;
+    let v: u32 = 0;
     v
 }
-pub fn split_now_ms(v: u32) -> () {
+pub fn split_now_ms(_v: u32) -> () {
     ()
 }
 
@@ -41,10 +41,10 @@ pub fn split_sleep_ms(v: u32) -> (u32,) {
 }
 
 pub fn args_hz() -> u32 {
-    let mut v: u32 = 0;
+    let v: u32 = 0;
     v
 }
-pub fn split_hz(v: u32) -> () {
+pub fn split_hz(_v: u32) -> () {
     ()
 }
 

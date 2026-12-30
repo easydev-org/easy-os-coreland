@@ -99,7 +99,7 @@ impl<D: BlockDev> MinixFs<D> {
         let max_zones = firstdata as usize + 8190;
         let nzones: u16 = total_blocks.min(u16::MAX as usize).min(max_zones) as u16;
         if (firstdata as usize) >= total_blocks { return None; }
-        let mut zero = EMPTY;
+        let zero = EMPTY;
         // Clear block 0 (boot) and the metadata blocks.
         for b in 0..(firstdata as usize) {
             if !dev.write_block(b as u32, &zero) { return None; }

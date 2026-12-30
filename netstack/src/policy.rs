@@ -9,7 +9,6 @@
 //! cap (policy managers mint badged copies). Default policy (no entry for a
 //! badge) allows everything, preserving the pre-policy protocol.
 
-use easy_svc::net;
 
 /// Maximum tracked clients (zone labels + default).
 pub const MAX_CLIENTS: usize = 32;

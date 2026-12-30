@@ -176,7 +176,7 @@ fn main() -> ! {
                 break;
             }
         }
-        let mut d = displayd::Display::with_heads(if w == 0 { 64 } else { w }, if h == 0 { 48 } else { h }, if bpp == 0 { 32 } else { bpp }, heads);
+        let d = displayd::Display::with_heads(if w == 0 { 64 } else { w }, if h == 0 { 48 } else { h }, if bpp == 0 { 32 } else { bpp }, heads);
         let nframes = (d.arena_frames() as usize).min(displayd::MAX_ARENA_FRAMES);
         // Startup cap convention declared in service.rs / service.ncl:
         //   cap[0] = OwnEndpoint, cap[1] = OwnReply,

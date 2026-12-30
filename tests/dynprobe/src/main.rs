@@ -26,7 +26,7 @@ fn put_num(mut v: u64) {
 /// Reduce a slot number to a 32-bit register value for nameserver tests.
 fn name32(slot: u64) -> u64 { (slot & 0xffff) | 1 }
 
-fn put_hex_small(mut v: u64) {
+fn put_hex_small(v: u64) {
     let mut started = false;
     let mut shift = 60i32;
     while shift >= 0 {
@@ -101,7 +101,7 @@ fn main() -> ! {
         // DisplayClient: geometry + acquire + get_frame (Frame cap transfer).
         {
             let disp_slot = startup::cap_slot(4).unwrap_or(0);
-            let mut disp = match easy_svc::display::DisplayClient::from_slot(disp_slot) {
+            let disp = match easy_svc::display::DisplayClient::from_slot(disp_slot) {
                 Ok(d) => d,
                 Err(_) => fail(b"DisplayClient::from_slot"),
             };

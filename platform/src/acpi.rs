@@ -12,7 +12,7 @@
 //! so `OP_POWER_OFF`/`OP_RESET` can write the reset/sleep registers.
 
 use easyrt as e;
-use easy_svc::acpi::{self, Fadt, Gas, GAS_SYSTEM_IO, GAS_SYSTEM_MEMORY};
+use easy_svc::acpi::{self, Fadt, Gas, GAS_SYSTEM_MEMORY};
 use easy_svc::caps;
 
 /// Fixed VAs for the ACPI table block (4 pages = 16 KiB) and the GED page.

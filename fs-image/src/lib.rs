@@ -547,7 +547,7 @@ impl<R: BlobReader> BlobFs<R> {
             let mut p = [0u8; PATH_MAX];
             let mut n = 0usize;
             let mut i = 0usize;
-            let mut restarted = false;
+            let restarted = false;
             while i < clen {
                 while i < clen && cur[i] == b'/' { i += 1; }
                 if i >= clen { break; }

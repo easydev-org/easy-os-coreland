@@ -341,7 +341,7 @@ fn main() -> ! {
         let _ = iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(10, 0, 2, 2));
 
         let mut handles = [SocketHandle::default(); MAX_SOCKETS];
-        let mut sockets = {
+        let sockets = {
             let storage: *mut [SocketStorage<'static>; MAX_SOCKETS] =
                 core::ptr::addr_of_mut!(SOCK_STORAGE);
             let storage: &'static mut [SocketStorage<'static>; MAX_SOCKETS] = &mut *storage;
