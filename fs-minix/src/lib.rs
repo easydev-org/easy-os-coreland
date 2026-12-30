@@ -82,6 +82,69 @@ impl Drop for ScratchGuard {
 }
 
 impl<D: BlockDev> MinixFs<D> {
+    /// Format a blank device as a fresh Minix v1 filesystem (64 inodes,
+    /// 30-char directory entries, 1 KiB blocks): superblock, bitmaps, inode
+    /// table and an empty root directory with "." and "..". Used for a
+    /// writable data disk that has never been formatted (P3.11); returns the
+    /// opened filesystem.
+    pub fn format(mut dev: D, total_blocks: usize) -> Option<MinixFs<D>> {
+        if total_blocks < 16 { return None; }
+        let ninodes: u16 = 64;
+        let inode_tbl_blocks = (ninodes as usize * INO_SIZE + BS - 1) / BS;
+        let imap_blocks: u16 = 1;
+        let zmap_blocks: u16 = 1;
+        let firstdata: u16 = (2 + imap_blocks as usize + zmap_blocks as usize + inode_tbl_blocks) as u16;
+        // The zone bitmap is one block (8192 bits), so at most 8192 data
+        // zones (!) can be addressed; cap nzones accordingly.
+        let max_zones = firstdata as usize + 8190;
+        let nzones: u16 = total_blocks.min(u16::MAX as usize).min(max_zones) as u16;
+        if (firstdata as usize) >= total_blocks { return None; }
+        let mut zero = EMPTY;
+        // Clear block 0 (boot) and the metadata blocks.
+        for b in 0..(firstdata as usize) {
+            if !dev.write_block(b as u32, &zero) { return None; }
+        }
+        // Superblock (block 1).
+        let mut sb = EMPTY;
+        wr16(&mut sb, 0, ninodes);
+        wr16(&mut sb, 2, nzones);
+        wr16(&mut sb, 4, imap_blocks);
+        wr16(&mut sb, 6, zmap_blocks);
+        wr16(&mut sb, 8, firstdata);
+        wr16(&mut sb, 10, 0);
+        wr32(&mut sb, 12, 0x1008_1D00);
+        wr16(&mut sb, 16, MAGIC_30);
+        if !dev.write_block(1, &sb) { return None; }
+        // Bitmaps: bit SET = allocated (matches util-linux mkfs.minix -1 and
+        // the host test images: inodes 1,2,3 used => imap[0]=0b1110; zones
+        // firstdata.. used => zmap bit (z - firstdata + 1)). Inode 1 (root)
+        // and its directory zone (firstdata) are allocated; everything else
+        // is free (bit clear).
+        let mut imap = EMPTY;
+        imap[1 / 8] |= 1 << (1 % 8);
+        if !dev.write_block(2, &imap) { return None; }
+        let mut zmap = EMPTY;
+        let rbit = firstdata as usize - (firstdata as usize - 1);
+        zmap[rbit / 8] |= 1 << (rbit % 8);
+        if !dev.write_block(3, &zmap) { return None; }
+        // Inode 1: directory, 2 entries (".", ".."), one data zone.
+        let ino_blk = 2 + imap_blocks as usize + zmap_blocks as usize;
+        let mut itbl = EMPTY;
+        wr16(&mut itbl, 0, 0o040755);
+        wr32(&mut itbl, 4, 2 * 32);
+        itbl[13] = 2;
+        wr16(&mut itbl, 14, firstdata);
+        if !dev.write_block(ino_blk as u32, &itbl) { return None; }
+        // Root directory block: "." -> 1, ".." -> 1.
+        let mut dir = EMPTY;
+        wr16(&mut dir, 0, 1);
+        dir[2] = b'.';
+        wr16(&mut dir, 32, 1);
+        dir[34] = b'.'; dir[35] = b'.';
+        if !dev.write_block(firstdata as u32, &dir) { return None; }
+        MinixFs::new(dev)
+    }
+
     pub fn new(mut dev: D) -> Option<MinixFs<D>> {
         let mut sb = EMPTY;
         if !dev.read_block(1, &mut sb) { return None; }

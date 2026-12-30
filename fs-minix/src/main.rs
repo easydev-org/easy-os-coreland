@@ -71,9 +71,18 @@ fn main() -> ! {
         }
         let _ = easy_svc::caps::frame_map(img, e::SELF_VSPACE, IMAGE_VA, e::CAP_READ_WRITE, 0);
         let dev = FrameDev { base: IMAGE_VA as *mut u8, nblocks: IMAGE_SIZE / fs_minix::BS };
+        // A blank (never formatted) image is formatted as a fresh Minix v1
+        // filesystem; a populated image is mounted as-is (P3.11: writable
+        // data disk that persists across service restarts on the same Frame).
         let fs = match fs_minix::MinixFs::new(dev) {
             Some(f) => f,
-            None => { e::console_write(b"[fs-minix] bad minix image\n"); e::exit(1); }
+            None => {
+                let dev2 = FrameDev { base: IMAGE_VA as *mut u8, nblocks: IMAGE_SIZE / fs_minix::BS };
+                match fs_minix::MinixFs::format(dev2, IMAGE_SIZE / fs_minix::BS) {
+                    Some(f) => f,
+                    None => { e::console_write(b"[fs-minix] bad minix image\n"); e::exit(1); }
+                }
+            }
         };
         session::serve(ep, reply, MinixSrv { fs, sess: fsd::FsSession::new() })
     }

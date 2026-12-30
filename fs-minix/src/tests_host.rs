@@ -90,6 +90,22 @@ fn frame(path: &str, data: usize) -> Vec<u8> {
 }
 
 #[test]
+fn format_and_write() {
+    // Format a blank 64-block device, write a file, read it back.
+    let dev = MemDev { blocks: vec![[0u8; BS]; 64] };
+    let mut fs = MinixFs::format(dev, 64).expect("format");
+    let data = b"hello minix\n";
+    assert_eq!(fs.write_at(b"/hello.txt", 0, data), Ok(data.len()));
+    let mut out = [0u8; 32];
+    assert_eq!(fs.read_at(b"/hello.txt", 0, &mut out), Ok(data.len()));
+    assert_eq!(&out[..data.len()], data);
+    assert!(fs.mkdir(b"/sub").is_ok());
+    assert_eq!(fs.stat(b"/sub").unwrap().0, KIND_DIR);
+    assert!(fs.unlink(b"/hello.txt").is_ok());
+    assert!(fs.stat(b"/hello.txt").is_err());
+}
+
+#[test]
 fn mount_and_read() {
     let mut m = open();
     assert_eq!(m.geometry(), (32, NB));

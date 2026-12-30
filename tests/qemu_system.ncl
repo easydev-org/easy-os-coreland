@@ -11,6 +11,8 @@ let displayd = import "../displayd/service.ncl" in
 let capcheck = import "../tests/capcheck/service.ncl" in
 let bigsvc = import "../tests/bigsvc/service.ncl" in
 let fs-image = import "../fs-image/service.ncl" in
+let fs-minix = import "../fs-minix/service.ncl" in
+let minixprobe = import "../tests/minixprobe/service.ncl" in
 let memmgr = import "../memmgr/service.ncl" in
 let memcheck = import "../tests/memcheck/service.ncl" in
 let safecheck = import "../tests/safecheck/service.ncl" in
@@ -44,6 +46,11 @@ let dynchild = import "../tests/dynchild/service.ncl" in
       sc_period = 1000,
       priority = 180,
     },
+    # P3.11: writable Minix v1 filesystem server listed BEFORE fs-image so
+    # the last IF_FS_OPEN provider before vfsd is still fs-image; minixprobe
+    # is listed right after fs-minix so it gets fs-minix as its provider.
+    fs-minix.apply {},
+    minixprobe.apply { deps = ["fs-minix"] },
     fs-image.apply { deps = ["store"] },
     # issue #12 probe: chained IF_FS_OPEN resolution fs-image -> vfsd -> probe.
     vfsd.apply { deps = ["fs-image"] },

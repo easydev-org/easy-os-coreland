@@ -203,6 +203,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "minixprobe"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

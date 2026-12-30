@@ -36,6 +36,7 @@ members = [
     "tests/dynprobe",
     "tests/dynchild",
     "tests/vfsprobe",
+    "tests/minixprobe",
     "tests/archprobe",
 ]
 
