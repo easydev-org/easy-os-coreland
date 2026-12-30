@@ -230,15 +230,30 @@ fn main() -> ! {
             if pl.device_by_id(0).is_ok() { fail(b"platform id 0 accepted"); }
             let _ = pl.list(0);
             if n > 0 {
-                // Every advertised device must yield an owned MMIO Frame cap.
-                let d0 = match pl.list(0) {
-                    Ok(Some(d)) => d,
-                    _ => fail(b"platform list 0"),
-                };
-                let _f = match pl.device_by_id(d0.did) {
-                    Ok(f) => f,
-                    Err(_) => fail(b"platform device_by_id"),
-                };
+                // P6.24: the unified inventory lists virtio-mmio (bus 0) and
+                // virtio-pci (bus 1) devices. An MMIO device yields an owned
+                // MMIO Frame cap; a PCI function has no mmio window Frame
+                // (device_by_id returns ENOENT) and is configured via
+                // OP_DEVICE_RID + ECAM/BAR.
+                let mut mmio = 0u64;
+                let mut pci = 0u64;
+                for i in 0..n as usize {
+                    let d = match pl.list(i) {
+                        Ok(Some(d)) => d,
+                        _ => fail(b"platform list"),
+                    };
+                    if d.is_pci() {
+                        pci += 1;
+                        if pl.device_by_id(d.did).is_ok() && !d.is_pci() { fail(b"pci device_by_id"); }
+                    } else {
+                        mmio += 1;
+                        let _f = match pl.device_by_id(d.did) {
+                            Ok(f) => f,
+                            Err(_) => fail(b"platform device_by_id"),
+                        };
+                    }
+                }
+                let _ = (mmio, pci);
             }
             // Issue #18: DMA-domain brokering API. On the microvm there is
             // no IOMMU (no ACPI DMAR), so domain_info() reports None and

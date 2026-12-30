@@ -53,6 +53,9 @@ fn main() -> ! {
                 Ok(Some(d)) => d,
                 _ => fail(b"platform list"),
             };
+            // P6.24: only virtio-mmio devices own an MMIO window Frame; a
+            // virtio-pci entry (bus 1) is configured through ECAM/BAR.
+            if d.is_pci() { continue; }
             let fr = match pl.device_by_id(d.did) {
                 Ok(f) => f,
                 Err(_) => fail(b"platform device_by_id"),
@@ -86,7 +89,7 @@ fn main() -> ! {
             }
             if !found {
                 e::console_write(b"[archprobe] bad window did="); put_num(d.did as u64);
-                e::console_write(b" off="); put_num(d.window_off as u64);
+                e::console_write(b" off="); put_num(d.window_off() as u64);
                 e::console_write(b"\n");
                 fail(b"mmio window content");
             }

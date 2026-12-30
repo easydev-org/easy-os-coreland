@@ -83,17 +83,19 @@ impl Server for PlatformSrv {
             OP_INFO => Ok(self.inv.info_word()),
             OP_LIST => {
                 let i = req.word(0) as usize;
-                Ok(self.inv.at(i).map(|d| d.did as u64 | ((d.window_off as u64) << 16)).unwrap_or(u64::MAX))
+                Ok(self.inv.at(i).map(platform::pack_list_word).unwrap_or(u64::MAX))
             }
             OP_DEVICE_BY_ID => {
+                // Only a virtio-mmio device owns an MMIO window Frame; PCI
+                // functions are configured through OP_DEVICE_RID + ECAM/BAR.
                 match self.inv.by_id(req.word(0) as u8) {
-                    Some(_) => {
+                    Some(dev) if dev.bus == platform::Bus::Mmio => {
                         // Find the frame slot registered for this did (frames
                         // are listed in the same order as the inventory).
                         let mut slot = 0u64;
                         for k in 0..self.inv.len() {
                             if let Some(d) = self.inv.at(k) {
-                                if d.did == req.word(0) as u8 && k < self.nframes {
+                                if d.did == req.word(0) as u8 && d.bus == platform::Bus::Mmio && k < self.nframes {
                                     slot = self.frames[k];
                                     break;
                                 }
@@ -102,7 +104,7 @@ impl Server for PlatformSrv {
                         if slot == 0 { Err(easy_svc::errno::ENOENT) }
                         else { return session::Action::ReplyCaps(session::Reply::ok(0), [slot, 0, 0], 1); }
                     }
-                    None => Err(easy_svc::errno::ENOENT),
+                    _ => Err(easy_svc::errno::ENOENT),
                 }
             }
             OP_IRQ_ISSUE => unsafe {
@@ -490,19 +492,29 @@ fn main() -> ! {
             if n == 0 { break; }
             if let Some(rest) = buf[..n].strip_prefix(b"PLATFORM_DEVS=") {
                 let mut k = 0usize;
-                let mut did: u32 = 0; let mut off: u32 = 0; let mut part = 0;
+                let mut did: u32 = 0; let mut off: u32 = 0; let mut part = 0; let mut pci_entry = false;
                 while k <= rest.len() {
                     let c = if k < rest.len() { rest[k] } else { b',' };
                     if c == b':' { part = 1; }
                     else if c == b',' {
                         if did != 0 {
-                            let cap = startup::cap_slot((cap_base + inv.len() as u64) as usize).unwrap_or(0);
-                            if cap != 0 && inv.add(did as u8, off) {
-                                frames[nframes] = cap; nframes += 1;
+                            // P6.24 unified device model: `did:off` is a
+                            // virtio-mmio window (bus 0, gets the next device
+                            // Frame cap); `did:p<rid>` is a virtio-pci
+                            // function (bus 1, no mmio Frame) sharing the same
+                            // Inventory.
+                            if pci_entry {
+                                let _ = inv.add_pci(did as u8, off as u16);
+                            } else {
+                                let cap = startup::cap_slot((cap_base + nframes as u64) as usize).unwrap_or(0);
+                                if cap != 0 && inv.add_mmio(did as u8, off) {
+                                    frames[nframes] = cap; nframes += 1;
+                                }
                             }
                         }
-                        did = 0; off = 0; part = 0;
-                    } else if c.is_ascii_digit() {
+                        did = 0; off = 0; part = 0; pci_entry = false;
+                    } else if c == b'p' { pci_entry = true; }
+                    else if c.is_ascii_digit() {
                         if part == 0 { did = did * 10 + (c - b'0') as u32; }
                         else { off = off * 10 + (c - b'0') as u32; }
                     }

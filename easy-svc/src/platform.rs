@@ -96,16 +96,28 @@ pub const PROTOCOL_VERSION: u64 = 1;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PlatformDevice {
     pub did: u8,
-    pub window_off: u32,
+    /// Bus attachment code (P6.24 unified device model): 0 = virtio-mmio
+    /// (addr = window offset), 1 = virtio-pci (addr = PCI requester id
+    /// bus<<8 | dev<<3 | func). Unknown codes are rejected by `decode`.
+    pub bus: u8,
+    /// Bus-local address (mirrors `platform::Device::addr`).
+    pub addr: u32,
 }
 
 impl PlatformDevice {
+    /// Virtio-mmio window offset (bus 0); 0 for other buses.
+    pub fn window_off(&self) -> u32 {
+        if self.bus == 0 { self.addr } else { 0 }
+    }
+    pub fn is_pci(&self) -> bool { self.bus == 1 }
     pub fn decode(w: u64) -> Option<PlatformDevice> {
         if w == u64::MAX { return None; }
-        Some(PlatformDevice { did: (w & 0xff) as u8, window_off: (w >> 16) as u32 })
+        let bus = ((w >> 8) & 0xff) as u8;
+        if bus > 1 { return None; }
+        Some(PlatformDevice { did: (w & 0xff) as u8, bus, addr: (w >> 16) as u32 })
     }
     pub fn encode(&self) -> u64 {
-        self.did as u64 | ((self.window_off as u64) << 16)
+        self.did as u64 | ((self.bus as u64) << 8) | ((self.addr as u64) << 16)
     }
 }
 
@@ -275,10 +287,20 @@ mod tests {
 
     #[test]
     fn device_encoding_roundtrip() {
-        let d = PlatformDevice { did: 16, window_off: 0x200 };
+        let d = PlatformDevice { did: 16, bus: 0, addr: 0x200 };
+        assert_eq!(d.window_off(), 0x200);
+        assert!(!d.is_pci());
         assert_eq!(PlatformDevice::decode(d.encode()), Some(d));
         assert_eq!(PlatformDevice::decode(u64::MAX), None);
-        assert_eq!(PlatformDevice::decode(0), Some(PlatformDevice { did: 0, window_off: 0 }));
+        assert_eq!(PlatformDevice::decode(0), Some(PlatformDevice { did: 0, bus: 0, addr: 0 }));
+        // P6.24: PCI function entry (bus 1, addr = requester id).
+        let p = PlatformDevice { did: 2, bus: 1, addr: 0x20 };
+        assert!(p.is_pci());
+        assert_eq!(p.window_off(), 0);
+        assert_eq!(PlatformDevice::decode(p.encode()), Some(p));
+        // Unknown bus codes are rejected.
+        let bad = 2u64 | (3u64 << 8);
+        assert_eq!(PlatformDevice::decode(bad), None);
     }
 
     #[test]

@@ -349,6 +349,21 @@ fn put_hex_env(buf: &mut [u8; 96], label: &[u8], v: u64) -> usize {
     if pos < buf.len() { buf[pos] = 0; pos += 1; }
     pos
 }
+/// Append a decimal number (no leading zeros except `0`) into the startup env
+/// buffer via `put`.
+fn put_dec8<F: FnMut(u8, &mut usize)>(put: &mut F, len: &mut usize, v: u64) {
+    let mut d = [0u8; 4]; let mut dn = 0usize; let mut v = v;
+    if v == 0 { d[0] = b'0'; dn = 1; }
+    while v > 0 { d[dn] = b'0' + (v % 10) as u8; dn += 1; v /= 10; }
+    while dn > 0 { dn -= 1; put(d[dn], len); }
+}
+/// Append a decimal number (up to 12 digits) into the startup env buffer.
+fn put_dec32<F: FnMut(u8, &mut usize)>(put: &mut F, len: &mut usize, v: u64) {
+    let mut d = [0u8; 12]; let mut dn = 0usize; let mut v = v;
+    if v == 0 { d[0] = b'0'; dn = 1; }
+    while v > 0 { d[dn] = b'0' + (v % 10) as u8; dn += 1; v /= 10; }
+    while dn > 0 { dn -= 1; put(d[dn], len); }
+}
 /// A scanned virtio-mmio device: the virtio DeviceID and the 4 KiB Frame cap
 /// retyped from the seL4 device untyped that covers its MMIO window. init
 /// keeps these Frames in its own CNode and copies one to each driver that
@@ -590,8 +605,11 @@ unsafe fn virtio_device_frame(did: u8) -> Option<u64> {
 
 // ---- virtio-pci discovery (q35 / i440fx; no virtio-mmio there) -----------
 
-/// Fixed VA where init maps a 4 KiB ECAM function page while scanning.
-#[cfg(target_arch = "x86_64")]
+/// Fixed VA where init maps a 4 KiB ECAM function page while scanning
+/// (P4.16: shared by all architectures; on riscv64 the VA space is 39-bit).
+#[cfg(target_arch = "riscv64")]
+const ECAM_SCAN_VA: u64 = 0x3E_4000_0000;
+#[cfg(not(target_arch = "riscv64"))]
 const ECAM_SCAN_VA: u64 = 0x7600_4000_0000;
 
 /// Find the machine's PCI ECAM base: probe the two standard x86 locations
@@ -599,13 +617,19 @@ const ECAM_SCAN_VA: u64 = 0x7600_4000_0000;
 /// address or 0. Device memory can only be mapped as 4 KiB Frames (device
 /// untyped frames are SmallPage-only in easyos), so the ECAM is scanned one
 /// function page at a time.
-#[cfg(target_arch = "x86_64")]
 static mut DEV_FRAMES: [(u64, u64); 2048] = [(0, 0); 2048];
-#[cfg(target_arch = "x86_64")]
 static mut DEV_FN: usize = 0;
-#[cfg(target_arch = "x86_64")]
 unsafe fn pci_find_ecam() -> u64 {
-    let bases: [u64; 2] = [0xb000_0000, 0xe000_0000];
+    // P4.16 generic ECAM discovery: probe the standard PCIe ECAM windows that
+    // QEMU firmware exposes on each machine type (they are laid out
+    // differently per machine and are NOT part of any ABI, so they are
+    // candidates probed through the boot memory map's device untypeds, not an
+    // assumption):
+    //   q35                        0xb000_0000
+    //   microvm                    0xe000_0000
+    //   arm64 virt (QEMU virt)     0x3f00_0000 (high ECAM at 0x4000_0000_0000)
+    //   riscv64 virt (QEMU virt)   0x3000_0000
+    let bases: [u64; 4] = [0xb000_0000, 0xe000_0000, 0x3f00_0000, 0x3000_0000];
     for &base in &bases {
         let ut = match device_untyped_slot_at(base) { Some(s) => s, None => continue };
         let f = match caps::create_frame_from(ut) { Ok(f) => f, Err(_) => continue };
@@ -644,7 +668,6 @@ unsafe fn ecam_w32(va: u64, off: u32, v: u32) {
 /// ascending physical address order, until `pa` is found. Cached in a table
 /// so later requests (BAR pages of different devices) reuse already-retyped
 /// frames. Returns the Frame cap or 0.
-#[cfg(target_arch = "x86_64")]
 unsafe fn dev_frame(pa: u64) -> u64 {
     let pa = pa & !0xfff;
     for i in 0..DEV_FN { if DEV_FRAMES[i].0 == pa { return DEV_FRAMES[i].1; } }
@@ -666,7 +689,6 @@ unsafe fn dev_frame(pa: u64) -> u64 {
 /// Scan the ECAM (one 4 KiB function page per (dev, func), offset in the
 /// ECAM untyped = (dev<<15 | func<<12)) for virtio-pci functions, record each
 /// device's ECAM function page Frame and BAR page Frames.
-#[cfg(target_arch = "x86_64")]
 unsafe fn scan_pci_virtio(ecam_base: u64) {
     PCI_N = 0;
     if ecam_base == 0 { return; }
@@ -806,7 +828,6 @@ unsafe fn pci_device(did: u8) -> Option<*const PciVirtioDev> {
 /// startup cap 4, BAR page Frames at cap 5..; returns the number of caps
 /// appended (0 when no PCI device of that did).
 unsafe fn grant_pci_caps(did: u8, cnode: u64, granted: &mut [u64], ngranted: &mut usize, base_slot: u64) -> bool {
-    #[cfg(target_arch = "x86_64")]
     {
         let dev = match pci_device(did) { Some(d) => d, None => return false };
         let dev = &*dev;
@@ -831,8 +852,6 @@ unsafe fn grant_pci_caps(did: u8, cnode: u64, granted: &mut [u64], ngranted: &mu
         }
         true
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    { let _ = (did, cnode, granted, ngranted, base_slot); false }
 }
 
 /// Allocate a Frame of `size_bits` from the RAM untyped into a free init CNode
@@ -1890,7 +1909,9 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         let mut cap_base_buf = [0u8; 48];
         let mut pci_rids_buf = [0u8; 128];
         if svc.name == b"platform" {
-            let mut first = true;
+            // P6.24 unified device model: always emit PLATFORM_DEVS, listing
+            // every virtio-mmio window (`did:off`) AND every virtio-pci
+            // function (`did:p<rid>`) in one inventory.
             let mut put = |b: u8, len: &mut usize| { if *len < plat_buf.len() { plat_buf[*len] = b; *len += 1; } };
             // PCI requester ids of the virtio functions this machine has
             // (inventory for the DMA-domain broker: platform only mints
@@ -1931,24 +1952,43 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                 cap_base_buf[n] = 0; n += 1;
                 if nenv < 32 { envs[nenv] = &cap_base_buf[..n]; nenv += 1; }
             }
-            for &b in b"PLATFORM_DEVS=" { put(b, &mut plat_len); }
-            for k in 0..VIRTIO_N {
-                let d = VIRTIO_DEVS[k];
-                if d.did == 0 { continue; }
-                if !first { put(b',', &mut plat_len); }
-                first = false;
-                let mut db = [0u8; 4]; let mut dn = 0usize; let mut v = d.did as u64;
-                if v == 0 { db[0] = b'0'; dn = 1; }
-                while v > 0 { db[dn] = b'0' + (v % 10) as u8; dn += 1; v /= 10; }
-                while dn > 0 { dn -= 1; put(db[dn], &mut plat_len); }
-                put(b':', &mut plat_len);
-                let mut ob = [0u8; 8]; let mut on = 0usize; let mut v = d.window_off;
-                if v == 0 { ob[0] = b'0'; on = 1; }
-                while v > 0 { ob[on] = b'0' + (v % 10) as u8; on += 1; v /= 10; }
-                while on > 0 { on -= 1; put(ob[on], &mut plat_len); }
+            {
+                let mut first = true;
+                for &b in b"PLATFORM_DEVS=" { put(b, &mut plat_len); }
+                for k in 0..VIRTIO_N {
+                    let d = VIRTIO_DEVS[k];
+                    if d.did == 0 { continue; }
+                    if !first { put(b',', &mut plat_len); }
+                    first = false;
+                    put_dec8(&mut put, &mut plat_len, d.did as u64);
+                    put(b':', &mut plat_len);
+                    put_dec32(&mut put, &mut plat_len, d.window_off);
+                }
+                // virtio-pci functions: `did:p<rid>` (P6.24). The PCI scan
+                // runs before spawn on every arch with ECAM (P4.16), so on
+                // x86 the list is identical to the mmio-only era plus PCI
+                // entries; on arm/riscv it surfaces PCI functions too.
+                // Skip a PCI function of a did already present on mmio (the
+                // inventory prefers the mmio window for that did).
+                for k in 0..PCI_N {
+                    let d = PCI_DEVS[k];
+                    if d.did == 0 { continue; }
+                    let mut dup = false;
+                    for m in 0..VIRTIO_N {
+                        if VIRTIO_DEVS[m].did == d.did { dup = true; break; }
+                    }
+                    if dup { continue; }
+                    if !first { put(b',', &mut plat_len); }
+                    first = false;
+                    put_dec8(&mut put, &mut plat_len, d.did as u64);
+                    put(b':', &mut plat_len);
+                    put(b'p', &mut plat_len);
+                    let rid = ((d.bus as u64) << 8) | ((d.dev as u64) << 3) | (d.func as u64 & 7);
+                    put_dec32(&mut put, &mut plat_len, rid);
+                }
+                put(0, &mut plat_len);
+                if nenv < 32 { envs[nenv] = &plat_buf[..plat_len]; nenv += 1; }
             }
-            put(0, &mut plat_len);
-            if nenv < 32 { envs[nenv] = &plat_buf[..plat_len]; nenv += 1; }
             // Tell platform the ECAM window base when one was granted: the
             // 4 KiB ECAM page is the page of dev0/fn0 (host bridge), so
             // platform reports the machine ECAM base only if that page was
@@ -2616,10 +2656,12 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
 fn main() -> ! {
     unsafe {
         e::console_write(b"[init] boot: disk-only (seL4 boot model, no boot payload)\n");
-        // Issue #17: grab the first ECAM config page before the virtio scan
-        // walks the same huge device untyped (Untyped_Retype allocates from
-        // free_index, so the first retype lands at 0xe000_0000).
-        #[cfg(target_arch = "x86_64")]
+        // Issue #17 / P4.16: grab the first ECAM config page before the
+        // virtio scan walks the same huge device untyped (Untyped_Retype
+        // allocates from free_index, so the first retype lands at the ECAM
+        // base). The generic probe below finds ECAM on every arch when the
+        // machine exposes it (q35 0xb000_0000, microvm 0xe000_0000, arm/riscv
+        // virt 0x3f00_0000 / 0x3000_0000).
         {
             // Find the machine's PCI ECAM (q35: 0xb000_0000, microvm:
             // 0xe000_0000) and keep the first page Frame for platform. The

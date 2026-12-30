@@ -100,11 +100,25 @@ pub const fn domain_info_word() -> u64 {
     (MAX_DOMAINS as u64 & 0xffff) | (PROTOCOL_VERSION << 16)
 }
 
-/// One discovered virtio-mmio device (host-testable).
+/// Bus attachment of a discovered virtio device (P6.24 unified device model).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bus {
+    /// virtio-mmio window in the seL4 device untyped (window_off = offset).
+    Mmio = 0,
+    /// virtio-pci function (addr = PCI requester id bus<<8|dev<<3|func).
+    Pci = 1,
+}
+impl Bus {
+    pub const fn code(self) -> u8 { self as u8 }
+}
+
+/// One discovered virtio device on any bus (host-testable).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Device {
     pub did: u8,
-    pub window_off: u32,
+    pub bus: Bus,
+    /// Bus-local address: virtio-mmio window offset or PCI requester id.
+    pub addr: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -119,23 +133,51 @@ impl Inventory {
     }
     pub fn len(&self) -> usize { self.n }
     pub fn is_empty(&self) -> bool { self.n == 0 }
-    pub fn add(&mut self, did: u8, window_off: u32) -> bool {
-        if self.n >= MAX_DEVICES || self.items.iter().any(|d| matches!(d, Some(x) if x.did == did)) {
+    /// Register a device on a bus. `did` is unique per bus (one mmio window
+    /// and one PCI function of a given virtio type are kept; duplicates on the
+    /// same bus are rejected, the same did on different buses is allowed).
+    pub fn add(&mut self, did: u8, bus: Bus, addr: u32) -> bool {
+        if self.n >= MAX_DEVICES
+            || self.items[..self.n].iter().flatten().any(|x| x.did == did && x.bus == bus)
+        {
             return false;
         }
-        self.items[self.n] = Some(Device { did, window_off });
+        self.items[self.n] = Some(Device { did, bus, addr });
         self.n += 1;
         true
     }
-    pub fn by_id(&self, did: u8) -> Option<Device> {
-        self.items[..self.n].iter().flatten().find(|d| d.did == did).copied()
+    /// Convenience: mmio device at window offset `window_off` (bus 0).
+    pub fn add_mmio(&mut self, did: u8, window_off: u32) -> bool {
+        self.add(did, Bus::Mmio, window_off)
     }
+    /// Convenience: PCI function with requester id `rid`.
+    pub fn add_pci(&mut self, did: u8, rid: u16) -> bool {
+        self.add(did, Bus::Pci, rid as u32)
+    }
+    /// First device with virtio DeviceID `did` (prefers the mmio bus, matching
+    /// the pre-unified lookup order; PCI is the fallback transport).
+    pub fn by_id(&self, did: u8) -> Option<Device> {
+        self.items[..self.n].iter().flatten()
+            .find(|d| d.did == did && d.bus == Bus::Mmio)
+            .or_else(|| self.items[..self.n].iter().flatten().find(|d| d.did == did))
+            .copied()
+    }
+    /// Device at inventory index `i`.
     pub fn at(&self, i: usize) -> Option<Device> {
         if i < self.n { self.items[i] } else { None }
+    }
+    /// Device on a specific bus with virtio `did`.
+    pub fn find(&self, did: u8, bus: Bus) -> Option<Device> {
+        self.items[..self.n].iter().flatten().find(|d| d.did == did && d.bus == bus).copied()
     }
     pub fn info_word(&self) -> u64 {
         (self.n as u64 & 0xffff) | (PROTOCOL_VERSION << 16)
     }
+}
+
+/// OP_LIST wire encoding: did | bus<<8 | addr<<16 (u64::MAX = no entry).
+pub const fn pack_list_word(d: Device) -> u64 {
+    d.did as u64 | ((d.bus.code() as u64) << 8) | ((d.addr as u64) << 16)
 }
 
 /// Encode an `OP_IRQ_ISSUE` request for x86 IOAPIC:
@@ -199,17 +241,43 @@ mod tests {
     fn inventory_adds_finds_and_lists() {
         let mut inv = Inventory::new();
         assert!(inv.is_empty());
-        assert!(inv.add(2, 0));
-        assert!(inv.add(16, 0x200));
-        assert!(inv.add(4, 0x400));
-        assert!(!inv.add(2, 0x600)); // duplicate id rejected
+        assert!(inv.add_mmio(2, 0));
+        assert!(inv.add_mmio(16, 0x200));
+        assert!(inv.add_mmio(4, 0x400));
+        assert!(!inv.add_mmio(2, 0x600)); // duplicate id on same bus rejected
         assert_eq!(inv.len(), 3);
-        assert_eq!(inv.by_id(16), Some(Device { did: 16, window_off: 0x200 }));
+        assert_eq!(inv.by_id(16), Some(Device { did: 16, bus: Bus::Mmio, addr: 0x200 }));
         assert_eq!(inv.by_id(99), None);
-        assert_eq!(inv.at(1), Some(Device { did: 16, window_off: 0x200 }));
+        assert_eq!(inv.at(1), Some(Device { did: 16, bus: Bus::Mmio, addr: 0x200 }));
         assert_eq!(inv.at(9), None);
         assert_eq!(inv.info_word() & 0xffff, 3);
         assert_eq!(inv.info_word() >> 16, PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn inventory_unifies_mmio_and_pci_buses() {
+        // P6.24: one inventory models both transports. The same virtio did may
+        // exist on mmio and PCI; the mmio device is preferred by by_id, and a
+        // specific bus lookup selects either.
+        let mut inv = Inventory::new();
+        assert!(inv.add_mmio(16, 0x100));
+        assert!(inv.add_pci(16, 0x018)); // bus 0 dev 3 func 0
+        assert!(inv.add_pci(2, 0x020));
+        assert!(!inv.add_pci(2, 0x028)); // duplicate did on the PCI bus
+        assert_eq!(inv.len(), 3);
+        assert_eq!(inv.by_id(16).unwrap().bus, Bus::Mmio);
+        assert_eq!(inv.find(16, Bus::Pci).unwrap().addr, 0x018);
+        assert_eq!(inv.find(2, Bus::Pci).unwrap().addr, 0x020);
+        assert_eq!(inv.find(2, Bus::Mmio), None);
+        // No mmio device of did 2 -> by_id returns the PCI function.
+        assert_eq!(inv.by_id(2).unwrap().bus, Bus::Pci);
+        // OP_LIST packing round-trips did, bus and addr.
+        let w = pack_list_word(inv.find(2, Bus::Pci).unwrap());
+        assert_eq!(w & 0xff, 2);
+        assert_eq!((w >> 8) & 0xff, Bus::Pci.code() as u64);
+        assert_eq!(w >> 16, 0x020);
+        let wm = pack_list_word(Device { did: 16, bus: Bus::Mmio, addr: 0x100 });
+        assert_eq!(wm, 16 | (0x100 << 16));
     }
 
     #[test]
