@@ -1879,9 +1879,32 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         let mut acpi_pages_buf = [0u8; 32];
         let mut acpi_ged_buf = [0u8; 96];
         let mut cap_base_buf = [0u8; 48];
+        let mut pci_rids_buf = [0u8; 128];
         if svc.name == b"platform" {
             let mut first = true;
             let mut put = |b: u8, len: &mut usize| { if *len < plat_buf.len() { plat_buf[*len] = b; *len += 1; } };
+            // PCI requester ids of the virtio functions this machine has
+            // (inventory for the DMA-domain broker: platform only mints
+            // IOSpace caps for these — P1.4 least privilege).
+            #[cfg(target_arch = "x86_64")]
+            if PCI_N > 0 && nenv < 32 {
+                let rb = &mut pci_rids_buf;
+                let mut n = 0usize;
+                for &c in b"PLATFORM_PCI_RIDS=" { rb[n] = c; n += 1; }
+                let mut first = true;
+                for i in 0..PCI_N {
+                    let rid = ((PCI_DEVS[i].dev as u64) << 3) | (PCI_DEVS[i].func as u64 & 7);
+                    if !first { rb[n] = b','; n += 1; }
+                    first = false;
+                    let mut d = [0u8; 4]; let mut nd = 0usize; let mut v = rid;
+                    if v == 0 { d[0] = b'0'; nd = 1; }
+                    while v > 0 { d[nd] = b'0' + (v % 10) as u8; nd += 1; v /= 10; }
+                    while nd > 0 { nd -= 1; rb[n] = d[nd]; n += 1; }
+                }
+                rb[n] = 0; n += 1;
+                envs[nenv] = &rb[..n];
+                nenv += 1;
+            }
             // Tell platform at which startup cap index the appended
             // (non-declared) caps begin: the declared cap count (io_space is
             // present only when a DMAR IOMMU exists, so this varies).

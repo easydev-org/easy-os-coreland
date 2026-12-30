@@ -68,6 +68,10 @@ struct PlatformSrv {
     acpi: AcpiState,
     /// Root task's master IOSpace cap (identity cloned by init; 0 = no IOMMU).
     ios_space: u64,
+    /// PCI requester ids known to this platform instance (inventory): the
+    /// broker only mints IOSpace caps for these (P1.4 least privilege).
+    pci_rids: [u16; 32],
+    pci_rid_n: usize,
     /// DMA domains (issue #18).
     domains: [Option<Domain>; 8],
 }
@@ -205,7 +209,25 @@ impl Server for PlatformSrv {
 }
 
 
+
+/// PCI device id -> virtio DeviceID (mirrors virtio-core::pci::virtio_device_type):
+/// modern 0x1040+d; transitional 0x1000=net, 0x1001=blk, 0x1002=balloon,
+/// 0x1003=console, 0x1005=rng.
+fn virtio_did_of(pci_device: u16) -> u32 {
+    let d = pci_device as u32;
+    if d >= 0x1040 && d < 0x1080 { d - 0x1040 }
+    else { match d { 0x1000 => 1, 0x1001 => 2, 0x1002 => 5, 0x1003 => 3, 0x1005 => 4, _ => 0 } }
+}
+
 impl PlatformSrv {
+    /// True when the platform's ECAM window covers function `rid` (bus 0).
+    fn ecam_va_covers(&self, rid: u16) -> bool {
+        if self.ecam_va == 0 { return false; }
+        let dev = (rid >> 3) as u8;
+        let func = (rid & 7) as u8;
+        platform::ecam_offset(platform::PciAddr { bus: 0, dev, func }, 0) + 4 <= self.ecam_len
+    }
+
     /// DMA-domain broker ops (issue #18). seL4 x86 VT-d only; other
     /// architectures have no IOMMU capability ABI.
     #[cfg(target_arch = "x86_64")]
@@ -216,8 +238,29 @@ impl PlatformSrv {
                 // device with DeviceID `word0` by scanning the ECAM config
                 // space for vendor 0x1af4 (virtio) and matching the PCI
                 // device id: transitional = 0x1000 + did, modern = 0x1040 + did.
+                // Prefer the RID list init handed over (PLATFORM_PCI_RIDS): the
+                // broker may only act for devices in its inventory. Otherwise
+                // fall back to the ECAM scan (only when the platform's ECAM
+                // window actually covers bus 0 functions).
+                let want = req.word(0) as u32;
+                if self.pci_rid_n != 0 {
+                    let mut found = None;
+                    for i in 0..self.pci_rid_n {
+                        let rid = self.pci_rids[i];
+                        if !self.ecam_va_covers(rid) { continue; }
+                        let (dev, func) = ((rid >> 3) as u8, (rid & 7) as u8);
+                        let off = platform::ecam_offset(platform::PciAddr { bus: 0, dev, func }, 0);
+                        if off + 4 > self.ecam_len { continue; }
+                        let d0 = unsafe { core::ptr::read_volatile((self.ecam_va + off) as *const u32) };
+                        let vendor = (d0 & 0xffff) as u16;
+                        let device = (d0 >> 16) as u16;
+                        if vendor == platform::VIRTIO_PCI_VENDOR && virtio_did_of(device) == want {
+                            found = Some(rid); break;
+                        }
+                    }
+                    return match found { Some(rid) => Ok(rid as u64), None => Err(easy_svc::errno::ENOENT) };
+                }
                 if self.ecam_va == 0 { Err(easy_svc::errno::ENOSYS) } else {
-                    let want = req.word(0) as u32;
                     let mut found = None;
                     'scan: for dev in 0..32u8 {
                         for func in 0..8u8 {
@@ -227,8 +270,7 @@ impl PlatformSrv {
                             if d0 == 0xffff_ffff { if func == 0 { break; } else { continue; } }
                             let vendor = (d0 & 0xffff) as u16;
                             let device = (d0 >> 16) as u16;
-                            if vendor == platform::VIRTIO_PCI_VENDOR
-                                && (device as u32 == 0x1000 + want || device as u32 == 0x1040 + want) {
+                            if vendor == platform::VIRTIO_PCI_VENDOR && virtio_did_of(device) == want {
                                 found = Some(((0u16) << 8) | ((dev as u16) << 3) | (func as u16));
                                 break 'scan;
                             }
@@ -243,6 +285,11 @@ impl PlatformSrv {
                 if self.ios_space == 0 { Err(easy_svc::errno::ENOSYS) }
                 else if rid == 0 || domain == 0 || (domain as usize) > platform::MAX_DOMAINS {
                     Err(easy_svc::errno::EINVAL)
+                } else if self.pci_rid_n != 0 && !self.pci_rids[..self.pci_rid_n].contains(&rid) {
+                    // P1.4 least privilege: the broker only mints IOSpace
+                    // capabilities for PCI functions in its inventory (the
+                    // DIDs granted by init), never for arbitrary requester ids.
+                    Err(easy_svc::errno::ENOENT)
                 } else {
                     // A domain is owned per PCI requester id. The same (rid,
                     // domain) pair is an idempotent re-bind (a driver that
@@ -562,7 +609,26 @@ fn main() -> ! {
         let mut domains: [Option<Domain>; 8] = [None; 8];
         let _ = &mut domains;
         // Satisfy the inventory-order frame lookup.
-        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control, ecam_va, ecam_len, acpi, ios_space, domains })
+        let mut pci_rids = [0u16; 32];
+        let mut pci_rid_n = 0usize;
+        for i in 0..32 {
+            let mut buf = [0u8; 160];
+            let n = startup::env(i, &mut buf);
+            if n == 0 { break; }
+            if let Some(rest) = buf[..n].strip_prefix(b"PLATFORM_PCI_RIDS=") {
+                let mut v: u32 = 0; let mut have = false;
+                for &c in rest {
+                    if c.is_ascii_digit() { v = v * 10 + (c - b'0') as u32; have = true; }
+                    else if c == b',' || c == 0 {
+                        if have && pci_rid_n < pci_rids.len() { pci_rids[pci_rid_n] = v as u16; pci_rid_n += 1; }
+                        v = 0; have = false;
+                    }
+                }
+                if have && pci_rid_n < pci_rids.len() { pci_rids[pci_rid_n] = v as u16; pci_rid_n += 1; }
+                break;
+            }
+        }
+        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control, ecam_va, ecam_len, acpi, ios_space, domains, pci_rids, pci_rid_n })
     }
 }
 
