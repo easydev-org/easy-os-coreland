@@ -93,7 +93,6 @@ dependencies = [
 [[package]]
 name = "easy-abi"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#fa9f09b2e382b7e2151698693046885fd38c46c6"
 
 [[package]]
 name = "easy-alloc"
@@ -121,7 +120,6 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#fa9f09b2e382b7e2151698693046885fd38c46c6"
 dependencies = [
  "easy-abi",
 ]

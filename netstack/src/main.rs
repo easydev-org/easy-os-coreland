@@ -32,7 +32,6 @@ const OP_RX: u32 = 0x12;
 const SCRATCH_VA: u64 = 0x3D_4000_0000;
 #[cfg(not(target_arch = "riscv64"))]
 const SCRATCH_VA: u64 = 0x7000_5000_0000;
-const CLOCK_VA: u64 = if cfg!(target_arch = "riscv64") { 0x23_0000_0000 } else { 0x80_2000_0000 };
 
 const SBUF: usize = 8192;
 const MAX_SOCKETS: usize = net::MAX_SOCKETS;
@@ -42,14 +41,10 @@ static mut SOCK_STORAGE: [SocketStorage<'static>; MAX_SOCKETS] =
 static mut RX_BUFS: [[u8; SBUF]; MAX_SOCKETS] = [[0; SBUF]; MAX_SOCKETS];
 static mut TX_BUFS: [[u8; SBUF]; MAX_SOCKETS] = [[0; SBUF]; MAX_SOCKETS];
 
+/// Milliseconds since boot: user space reads the hardware counter directly
+/// (D: no kernel clock page).
 fn now_ms() -> i64 {
-    #[cfg(target_os = "linux")]
-    { (easyrt::linux::mono_ns() / 1_000_000) as i64 }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let ns = unsafe { core::ptr::read_volatile((CLOCK_VA + 56) as *const u64) };
-        (ns / 1_000_000) as i64
-    }
+    (easyrt::clock::now_ns() / 1_000_000) as i64
 }
 
 fn now() -> Instant { Instant::from_millis(now_ms()) }

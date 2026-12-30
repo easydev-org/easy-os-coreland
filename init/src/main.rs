@@ -1055,6 +1055,34 @@ unsafe fn reclaim_service(idx: usize) {
 
 /// True when a service's object arena contains live descendants (cleared on
 /// reclaim). Used by tests via OP_SERVICE_INFO? Not needed.
+/// Hardware counter frequency (Hz) for the `CTR_HZ` startup env (D: user-space
+/// time from the hardware counter; no kernel clock page). x86_64: BootInfo
+/// extra chunk id 5 (X86_TSC_FREQ, u32 MHz); aarch64: CNTFRQ_EL0; riscv64: 10 MHz.
+/// Compact implementation: the QEMU microvm initrd sits just below the ACPI
+/// tables at the top of RAM, so init's binary size must stay small.
+unsafe fn ctr_hz() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let bi = e::bootinfo_ptr();
+        if bi == 0 { return 0; }
+        let p = (bi + e::BI_EXTRA_OFFSET as u64) as *const u8;
+        // seL4/x86 extra chunk order: mmap (1224), acpi rsdp (52) -> TSC freq
+        // header at 1276, u32 MHz at 1292.
+        if core::ptr::read_volatile(p.add(1276) as *const u64) == 5 {
+            return (core::ptr::read_volatile(p.add(1292) as *const u32) as u64) * 1_000_000;
+        }
+        0
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let v: u64;
+        core::arch::asm!("mrs {}, cntfrq_el0", out(reg) v, options(nostack));
+        v
+    }
+    #[cfg(target_arch = "riscv64")]
+    { 10_000_000 }
+}
+
 fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) -> Option<u64> {
     unsafe {
         let img_frames = SVC_ST[idx].img_n as usize;
@@ -1543,6 +1571,22 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
             while nd > 0 { nd -= 1; rlen_buf[rlen_len] = digits[nd]; rlen_len += 1; }
             rlen_buf[rlen_len] = 0; rlen_len += 1;
             if nenv < 32 { envs[nenv] = &rlen_buf[..rlen_len]; nenv += 1; }
+        }
+        // D: append CTR_HZ=<Hz> as the LAST env entry (service code that
+        // indexes env[0] keeps working; easyrt::clock reads it for user time).
+        let mut ctr_buf = [0u8; 48];
+        {
+            let hz = ctr_hz();
+            let mut n = 0usize;
+            for &b in b"CTR_HZ=" { ctr_buf[n] = b; n += 1; }
+            let mut digits = [0u8; 20];
+            let mut nd = 0usize;
+            let mut v = hz;
+            if v == 0 { digits[0] = b'0'; nd = 1; }
+            while v > 0 { digits[nd] = b'0' + (v % 10) as u8; nd += 1; v /= 10; }
+            while nd > 0 { nd -= 1; ctr_buf[n] = digits[nd]; n += 1; }
+            ctr_buf[n] = 0; n += 1;
+            if nenv < 32 { envs[nenv] = &ctr_buf[..n]; nenv += 1; }
         }
         startup::build(page, &args[..nargs], &envs[..nenv], &granted[..ngranted]);
         let _ = e::frame_unmap(sp_copy);

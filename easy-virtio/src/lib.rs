@@ -239,68 +239,11 @@ unsafe extern "C" fn h_dma_alloc(_: *mut core::ffi::c_void, len: usize, align: u
 unsafe extern "C" fn h_dma_free(_: *mut core::ffi::c_void, b: *const DmaBuf) { dma_free(*b); }
 unsafe extern "C" fn h_sync(_: *mut core::ffi::c_void, _b: *const DmaBuf) {}
 
-#[cfg(target_arch = "x86_64")]
-const CLOCK_VA: u64 = 0x80_2000_0000;
-#[cfg(target_arch = "aarch64")]
-const CLOCK_VA: u64 = 0x80_2000_0000;
-#[cfg(target_arch = "riscv64")]
-const CLOCK_VA: u64 = 0x23_0000_0000;
-
-/// Monotonic microseconds. Bare metal reads the kernel's read-only clock page
-/// at CLOCK_VA; base-linux uses the host monotonic clock.
+/// Monotonic microseconds. D (seL4-style): user space reads the hardware
+/// counter directly and converts with the platform frequency (`easyrt::clock`);
+/// there is no kernel clock page.
 extern "C" fn h_now_us(_: *mut core::ffi::c_void) -> u64 {
-    #[cfg(target_os = "linux")]
-    { easyrt::linux::mono_ns() / 1000 }
-    #[cfg(not(target_os = "linux"))]
-    {
-        // Use the arch counter directly: the clock page's `ns` field is only
-        // refreshed at each timer tick (10 ms), so polling it makes every
-        // `delay_us(50)` spin wait a full tick and slows virtio requests by
-        // ~1000x on KVM. `counter_hz` (offset 48) is calibrated at boot.
-        //
-        // riscv64/aarch64: EL0 access to the time/counter registers is trapped
-        // unless the kernel enables the user counter access (riscv mcounteren,
-        // aarch64 CNTKCTL_EL1.EL0VCTEN/EL0VTEN). QEMU `-bios none` / the
-        // current kernel leaves them disabled, so reading them from a service
-        // raises an illegal-instruction/undefined fault. Use the clock page's
-        // tick-refreshed `ns` field on those arches.
-        #[cfg(target_arch = "x86_64")]
-        {
-            let hz = unsafe { core::ptr::read_volatile((CLOCK_VA + 48) as *const u64) };
-            if hz != 0 {
-                let c = arch_counter();
-                return (c as u128 * 1_000_000u128 / hz as u128) as u64;
-            }
-        }
-        let ns = unsafe { core::ptr::read_volatile((CLOCK_VA + 56) as *const u64) };
-        ns / 1000
-    }
-}
-
-#[inline]
-fn arch_counter() -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    unsafe { core::arch::x86_64::_rdtsc() }
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        // EL0 cannot read CNTVCT_EL0 unless the kernel sets CNTKCTL_EL1.EL0VCTEN;
-        // h_now_us falls back to the clock page on aarch64, so never issue it.
-        0
-    }
-    #[cfg(target_arch = "riscv64")]
-    unsafe {
-        // U-mode cannot execute `rdtime` unless mcounteren.TM is set by the
-        // kernel; QEMU M-mode with -bios none leaves mcounteren=0, so an
-        // `rdtime` in a service raises an illegal-instruction trap. Read the
-        // clock page's last-tick `ns` instead (offset 56), or 0 when the clock
-        // page is not mapped.
-        let ns = core::ptr::read_volatile((CLOCK_VA + 56) as *const u64);
-        let _ = ns;
-        // Fall back to a software counter driven by the clock page ticks.
-        let ticks = core::ptr::read_volatile(CLOCK_VA as *const u64);
-        let _ = ticks;
-        0
-    }
+    easyrt::clock::now_us()
 }
 extern "C" fn h_delay_us(_: *mut core::ffi::c_void, us: u32) {
     let start = h_now_us(core::ptr::null_mut());

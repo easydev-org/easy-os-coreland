@@ -14,17 +14,12 @@ pub const OP_NOW_MS: u32 = 2;
 pub const OP_SLEEP_MS: u32 = 3;
 pub const OP_HZ: u32 = 4;
 
-#[cfg(target_arch = "riscv64")]
-const CLOCK_VA: u64 = 0x23_0000_0000;
-#[cfg(not(target_arch = "riscv64"))]
-const CLOCK_VA: u64 = 0x80_2000_0000;
-
+/// Monotonic nanoseconds. D (seL4-style): the kernel provides no clock page;
+/// user space reads the hardware counter directly and converts with the
+/// platform frequency (`easyrt::clock`). On base-linux the host clock is used.
 #[inline]
-fn clk(word: usize) -> u64 {
-    #[cfg(target_os = "linux")]
-    { let _ = word; easyrt::linux::mono_ns() }
-    #[cfg(not(target_os = "linux"))]
-    { unsafe { core::ptr::read_volatile((CLOCK_VA as usize + word * 8) as *const u64) } }
+fn clk(_word: usize) -> u64 {
+    e::clock::now_ns()
 }
 
 pub struct TimerSrv;
