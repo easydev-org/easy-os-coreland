@@ -134,6 +134,45 @@ fn main() -> ! {
             e::console_write(b"[vfsprobe] overlay symlink ok\n");
         }
         e::console_write(b"[vfsprobe] overlay dump ok\n");
+        // P1-5 / file-backed mmap end-to-end: a FileMap page (a real 4 KiB
+        // Frame mapped into this task's VSpace) loaded from a file through the
+        // FsSession OP_PAGE_GET path, written in place, marked dirty and
+        // flushed back through OP_PAGE_PUT; a fresh read sees the change.
+        // A 4 KiB FsClient session Frame carries 4096-256 = 3840 data bytes,
+        // so the payload is 3840 bytes (one page-capacity transfer).
+        {
+            const PAY: usize = 4096 - 256;
+            let mut fsm = match fs::FsClient::open(fs_ep) {
+                Some(f) => f,
+                None => fail(b"FsClient::open(vfsd) #6"),
+            };
+            let mut big = [0u8; PAY];
+            for i in 0..PAY { big[i] = (i as u8).wrapping_mul(7); }
+            if fsm.write_at(b"/ov/mmap.bin", 0, &big).is_err() { fail(b"vfsd mmap write"); }
+            let mut fsr = match fs::FsClient::open(fs_ep) {
+                Some(f) => f,
+                None => fail(b"FsClient::open(vfsd) #7"),
+            };
+            let mut fm = match easy_svc::filemap::FileMap::new(0x30_0000_0000u64) {
+                Some(f) => f,
+                None => fail(b"filemap FileMap::new"),
+            };
+            if fm.load(&mut fsr, b"/ov/mmap.bin", 0).unwrap_or(0) != PAY { fail(b"filemap load"); }
+            if fm.bytes()[0] != 0 || fm.bytes()[1] != 7 || fm.bytes()[PAY - 1] != ((PAY - 1) as u8).wrapping_mul(7) {
+                fail(b"filemap page content");
+            }
+            fm.bytes_mut()[0] = 0x5A;
+            fm.bytes_mut()[PAY - 1] = 0xA5;
+            fm.mark_dirty();
+            if fm.flush(&mut fsr, b"/ov/mmap.bin", 0).unwrap_or(0) != PAY { fail(b"filemap flush"); }
+            let mut back = [0u8; PAY];
+            let n = fsr.read_at(b"/ov/mmap.bin", 0, &mut back).unwrap_or(0);
+            if n != PAY || back[0] != 0x5A || back[PAY - 1] != 0xA5 || back[100] != (100u8.wrapping_mul(7)) {
+                fail(b"filemap flush readback");
+            }
+            if fm.is_dirty() { fail(b"filemap still dirty after flush"); }
+            e::console_write(b"[vfsprobe] file-backed mmap (OP_PAGE_GET/PUT) ok\n");
+        }
         e::console_write(b"[vfsprobe] fs-image -> vfsd -> client ok\n");
         e::console_write(b"VFSPROBE_OK\n");
     }

@@ -79,7 +79,10 @@ impl FileMap {
         let page_off = file_off & !((PAGE_SIZE as u64) - 1);
         let buf = self.bytes_mut();
         for b in buf.iter_mut() { *b = 0; }
-        let n = client.read_at(path, page_off, buf)?;
+        // File-backed mmap page-in goes through the FsSession `OP_PAGE_GET`
+        // op (the server fills one page of the shared Frame), not a plain
+        // read — the same frame the mapping is backed by.
+        let n = client.page_get(path, page_off, buf)?;
         self.valid = n;
         self.dirty = false;
         Ok(n)
@@ -114,7 +117,8 @@ impl FileMap {
         if !self.dirty { return Ok(0); }
         let page_off = file_off & !((PAGE_SIZE as u64) - 1);
         let n = self.valid;
-        client.write_at(path, page_off, &self.bytes()[..n])?;
+        // Write-back uses the FsSession `OP_PAGE_PUT` op (page-aligned).
+        client.page_put(path, page_off, &self.bytes()[..n])?;
         self.dirty = false;
         Ok(n)
     }
