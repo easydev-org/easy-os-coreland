@@ -276,3 +276,26 @@ jobs:
             /tmp/coreland-minix/serial.log
             /tmp/coreland-poweroff/serial.log
           if-no-files-found: ignore
+
+  coreland-persist:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout coreland
+        uses: actions/checkout@v4
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+        with:
+          repository: easydev-org/easy-os-kernel
+          path: easy-os-kernel
+      - name: Install rust + qemu
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-unknown-none
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86
+      - name: overlay persistence smoke (vfsd -> minixfsd sync/restore)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bash tests/persist_smoke.sh 2>&1 | tee "${{ github.workspace }}/coreland-persist.log"
+          grep -q "PERSIST_SMOKE_PASS" "${{ github.workspace }}/coreland-persist.log"
