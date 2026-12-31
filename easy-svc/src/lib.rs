@@ -106,6 +106,11 @@ pub mod proto {
     pub const IF_MEMMGR: u16 = 21;
     /// Platform mechanism service (device inventory / discovery).
     pub const IF_PLATFORM_IF: u16 = 22;
+
+    /// seL4_FaultType tag values (MCS): Null=0, CapFault=1, UnknownSyscall=2,
+    /// UserException=3, Timeout=5, VMFault=6. A `TCB_SetTimeoutEndpoint`
+    /// fault arrives as an IPC whose label is `FAULT_TIMEOUT`.
+    pub const FAULT_TIMEOUT: u64 = 5;
 }
 
 /// Service manifest (archive of ELF images + launch descriptors) consumed by

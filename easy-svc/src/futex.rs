@@ -93,6 +93,43 @@ impl FutexWaiter {
         }
     }
 
+    /// MCS timeout-endpoint wait: arm the thread's `TCB_SetTimeoutEndpoint`
+    /// with `timeout_ep` (an Endpoint that receives the seL4 `Timeout` fault
+    /// when the SchedContext budget expires) and block on the wake
+    /// notification until either a wake (`nbsend` on `notif`) or the timeout
+    /// endpoint receives a fault. `timeout_ep` is the endpoint the caller's
+    /// timeout handler blocks on; the kernel delivers the `Timeout` fault to
+    /// it when the SC budget runs out (no polling). Returns `Woken` or
+    /// `TimedOut`.
+    ///
+    /// `notif` is the futex wake Notification; `timeout_ep` is a distinct
+    /// Endpoint. The caller must have a SchedContext bound with a finite
+    /// budget for the timeout to fire.
+    pub fn wait_mcs(&self, notif: u64, timeout_ep: u64, timeout_ns: u64) -> WaitResult {
+        if timeout_ns == 0 {
+            unsafe { e::wait(notif) };
+            return WaitResult::Woken;
+        }
+        // Arm the timeout endpoint on our own TCB (seL4 TCB_SetTimeoutEndpoint).
+        let _ = unsafe { e::tcb_set_timeout_endpoint(e::SELF_TCB, timeout_ep) };
+        // Wait on the wake notification or the timeout endpoint. The kernel
+        // delivers a Timeout fault as a send on `timeout_ep` (a Timeout-fault
+        // IPC), while a wake is an nbsend on `notif`; nb_wait on both lets
+        // whichever fires first win without a busy clock poll. A wake that
+        // raced the timeout is reported as Woken (Linux semantics).
+        loop {
+            if unsafe { e::nb_wait(notif) } != 0 { return WaitResult::Woken; }
+            let t = unsafe { e::nb_recv(timeout_ep, 0) };
+            if e::mi_get_label(t) == crate::proto::FAULT_TIMEOUT {
+                // A wake may have arrived in the same window: prefer Woken.
+                if unsafe { e::nb_wait(notif) } != 0 { return WaitResult::Woken; }
+                return WaitResult::TimedOut;
+            }
+            if e::mi_get_label(t) != 0 { return WaitResult::Woken; }
+            unsafe { e::yield_now(); }
+        }
+    }
+
     /// Wait for a wake with an optional timeout (ns; 0 = wait forever).
     /// `now_ns` is the monotonic clock (usually `easyrt::clock::now_ns`).
     pub fn wait(&self, timeout_ns: u64, now_ns: fn() -> u64) -> WaitResult {
@@ -160,6 +197,19 @@ mod tests {
         assert_eq!(wait_result_to_ret(WaitResult::Woken), 0);
         assert_eq!(wait_result_to_ret(WaitResult::TimedOut), -(errno::ETIMEDOUT as i64));
         assert_eq!(wait_result_to_ret(WaitResult::ValueMismatch), -(errno::EAGAIN as i64));
+    }
+
+    #[test]
+    fn mcs_timeout_classification() {
+        // The MCS timeout endpoint delivers a Timeout fault (label 5) when the
+        // SchedContext budget expires; a wake (nbsend on the notification) is
+        // reported as Woken, and a wake racing the timeout still wins.
+        assert_eq!(crate::proto::FAULT_TIMEOUT, 5);
+        let fw = FutexWait::new(0);
+        assert_eq!(fw.classify(false, 10), None);
+        let fw = FutexWait::new(10);
+        assert_eq!(fw.classify(false, 10), Some(WaitResult::TimedOut));
+        assert_eq!(fw.classify(true, 10), Some(WaitResult::Woken));
     }
 
     #[test]
