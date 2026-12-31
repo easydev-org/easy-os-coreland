@@ -1,21 +1,21 @@
 # Second generation of the example system — staged into the inactive A/B slot
 # of the disk image (`easy-manifests --disk out.img --nickel examples/system.ncl
 # --next-nickel examples/system-gen2.ncl ...`).
-let store = import "../store/service.ncl" in
-let console = import "../console/service.ncl" in
-let timer = import "../timer/service.ncl" in
-let virtio-gpu = import "../virtio-gpu/service.ncl" in
+let stored = import "../stored/service.ncl" in
+let consoled = import "../consoled/service.ncl" in
+let timerd = import "../timerd/service.ncl" in
+let virtio-gpud = import "../virtio-gpud/service.ncl" in
 let displayd = import "../displayd/service.ncl" in
 {
   generation = 2,
   services = [
-    store.apply {},
-    console.apply {},
-    timer.apply {},
-    virtio-gpu.apply {},
+    stored.apply {},
+    consoled.apply {},
+    timerd.apply {},
+    virtio-gpud.apply {},
     displayd.apply {
       options = { width = 160, height = 120, bpp = 32 },
-      deps = ["virtio-gpu"],
+      deps = ["virtio-gpud"],
       sc_budget = 300,
       sc_period = 1000,
       priority = 180,

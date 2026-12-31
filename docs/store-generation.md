@@ -1,6 +1,6 @@
-# Persistent store and atomic generation switching
+# Persistent stored and atomic generation switching
 
-`store` is a core mechanism server (`IF_STORE`, kind 15) that owns a persistent
+`stored` is a core mechanism server (`IF_STORE`, kind 15) that owns a persistent
 block-device Frame and partitions it into three regions
 (`easy_svc::store`):
 
@@ -47,7 +47,7 @@ The client side is `easy_svc::store::client::StoreClient`.
    Frame cap), reads the active manifest from the boot region, and spawns each
    service by loading its ELF segments straight from the content store (keyed
    by `image_hash`) into the child's own image frames (no whole-image staging
-   buffer and no fixed image size cap). `store` is spawned last and takes
+   buffer and no fixed image size cap). `stored` is spawned last and takes
    ownership of the same virtio-blk device at runtime.
 3. With `PFLAG_SWITCH` in the manifest header, `init` activates the staged
    slot (the single CRC-protected `current` sector rewrite is the commit point:
@@ -66,7 +66,7 @@ The client side is `easy_svc::store::client::StoreClient`.
 
 ## Tests
 
-* `cargo test -p store --lib` — chunked put/get, list/gc, A/B switch/rollback
+* `cargo test -p stored --lib` — chunked put/get, list/gc, A/B switch/rollback
   over a 2 MiB memory-backed disk.
 * `cargo test -p easy-svc --lib` — layout superblock, content store, A/B
   switch/rollback, CRC vectors.

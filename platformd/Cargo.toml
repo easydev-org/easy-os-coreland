@@ -1,0 +1,16 @@
+[package]
+name = "platformd"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "platformd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "platformd"
+path = "src/main.rs"
+
+[dependencies]
+easyrt = { workspace = true }
+easy-svc = { path = "../easy-svc" }

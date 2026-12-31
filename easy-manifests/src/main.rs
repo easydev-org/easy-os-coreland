@@ -315,7 +315,7 @@ fn main() {
     let mut want_switch = false;
     let mut disk_blocks: u32 = 3072;
     let mut rootfs_path: Option<String> = None;
-    let mut rootfs_service: String = "fs-image".to_string();
+    let mut rootfs_service: String = "imagefsd".to_string();
     let mut extra_ncl: Vec<String> = Vec::new();
     let mut check_only = false;
     let mut rest: Vec<String> = Vec::new();

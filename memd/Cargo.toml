@@ -1,0 +1,16 @@
+[package]
+name = "memd"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "memd"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+easyrt = { workspace = true }
+easy-svc = { path = "../easy-svc" }

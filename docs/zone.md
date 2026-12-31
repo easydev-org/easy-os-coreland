@@ -31,9 +31,9 @@ ownership checks. A zone is the combination of:
 - A cross-zone edge is explicit: `wants=zone::name` resolves to the provider of
   `name` in `zone`. `init` wires the edge only because the manifest declared it.
 
-## Zone manager (`zonemgr`, coreland crate)
+## Zone manager (`zoned`, coreland crate)
 
-`zonemgr` is the coreland implementation of the zone manager mechanism:
+`zoned` is the coreland implementation of the zone manager mechanism:
 `easy-svc/src/zone.rs` holds the host-testable zone state (`ZoneMgr`: per-zone
 dynamic-instance quota, pid ownership, fragment generation) and the wire op
 codes; `zonemgr/` is the ring-3 service that delegates actual task creation to
@@ -109,7 +109,7 @@ control plane:
   from the shared root) so the subzone manager can badge copies with
   `name_hash("/z/sub")` for its own services;
 - `net-open-send` (GRANT) + `net-policy-send` so it can open per-zone TCP
-  sessions and register its own port ACL with netstack;
+  sessions and register its own port ACL with netd;
 - **not** the parent's `zone-ctl` / `zone-ns` / `zone-admin-ctl` caps, so it
   cannot reach or control the parent zone's services or the root zone.
 
@@ -179,14 +179,14 @@ Consequences:
 Tests assert marker `0x63BD` (`fs_ok`): inside read succeeds, traversal into
 `/z/b` or `/top.txt` fails, and re-rooting to another zone's path is refused.
 
-## Per-zone network isolation (netstack multi-session + per-zone ACL)
+## Per-zone network isolation (netd multi-session + per-zone ACL)
 
 Zone services never receive the raw `net-device` (virtio-net MMIO) cap: holding
 it would let a zone emit/read arbitrary frames and bypass all policy. Instead:
 
 1. `init` mints two endpoints: `net-open-recv` (TCP session OPEN) and
    `net-policy-recv` (ACL registration).
-2. The root-zone `netstack` service (manifest `preset=net`) receives RECV on
+2. The root-zone `netd` service (manifest `preset=net`) receives RECV on
    both. It runs one smoltcp TCP socket per client session (up to
    `MAX_SESSIONS`) and serves each over its own session endpoint from
    `easyrt::SessionTable`.
@@ -198,7 +198,7 @@ it would let a zone emit/read arbitrary frames and bypass all policy. Instead:
      the fs root);
    - forwards a copy of `net-open-send`, tagged `net-open-send` and **badged
      with `zone_label`** (`cap_copy_named_badged`).
-4. On session OPEN, netstack captures the caller's open-endpoint badge as the
+4. On session OPEN, netd captures the caller's open-endpoint badge as the
    session label (`Request.label`). `SOP_CONNECT` and `SOP_LISTEN` are allowed
    only when `(label, port)` is in the ACL; other ports answer 0 and log
    `0x7502` (CONNECT_DENIED). The per-session ops are
@@ -216,8 +216,8 @@ listen on port 1 are refused, and the service must not hold `net-device`.
 
 The manager also caps how many concurrent outbound TCP CONNECT sessions a zone
 may hold (`OP_SET_NET_QUOTA=1030`, admin only; `OP_NET_QUOTA=1031`). Setting a
-non-zero quota pushes `[0x7502, zone_label, quota]` to netstack's policy
-endpoint; netstack refuses further CONNECTs for that label with `0x7505`
+non-zero quota pushes `[0x7502, zone_label, quota]` to netd's policy
+endpoint; netd refuses further CONNECTs for that label with `0x7505`
 (`CONN_QUOTA_EXCEEDED`) until a session closes or the quota is lifted. Listen
 sessions are not counted (they are governed by the port ACL). `zonever` asserts
 marker `0x63D6`: quota=1 allows one connect, refuses a second concurrent

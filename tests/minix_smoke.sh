@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# minix_smoke.sh — fs-minix writable filesystem + OP_CHMOD QEMU smoke
-# (P3.11/P3.13). Boots only fs-minix + minixprobe (fs-minix is the single
+# minix_smoke.sh — minixfsd writable filesystem + OP_CHMOD QEMU smoke
+# (P3.11/P3.13). Boots only minixfsd + minixprobe (minixfsd is the single
 # IF_FS_OPEN provider); minixprobe writes /persist.txt, re-opens a session,
 # reads it back, chmods it, mkdir/stat/unlink. Success: MINIXPROBE_OK.
 set -euo pipefail
@@ -12,9 +12,9 @@ TGT=x86_64-unknown-none
 OUT="${CORE_QEMU_OUT:-/tmp/coreland-minix}"
 rm -rf "$OUT"; mkdir -p "$OUT/elfs"
 ( cd "$K" && bash build.sh >/dev/null )
-( cd "$ROOT" && cargo build --release -p init -p console -p fs-minix -p minixprobe --target "$TGT" >/dev/null )
+( cd "$ROOT" && cargo build --release -p init -p consoled -p minixfsd -p minixprobe --target "$TGT" >/dev/null )
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" --target x86_64-unknown-linux-gnu >/dev/null
-for b in init console fs-minix minixprobe; do cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"; done
+for b in init consoled minixfsd minixprobe; do cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"; done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_minix.ncl" --check "$OUT/elfs" >/dev/null
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_minix.ncl" \
@@ -35,5 +35,5 @@ bash "$OUT/run.sh" || true
 if grep -aq "MINIXPROBE_OK" "$OUT/serial.log" && ! grep -aq "MINIXPROBE_FAIL" "$OUT/serial.log"; then
   echo "MINIX_SMOKE_PASS"; exit 0
 fi
-grep -a "\[minixprobe\]\|\[fs-minix\]\|\[init\]\|chmod err\|MINIX" "$OUT/serial.log" | tail -20 || true
+grep -a "\[minixprobe\]\|\[minixfsd\]\|\[init\]\|chmod err\|MINIX" "$OUT/serial.log" | tail -20 || true
 echo "MINIX_SMOKE_FAIL"; exit 1

@@ -60,7 +60,7 @@ fn main() -> ! {
 
         // Spawn an on-demand timer instance from the manifest image with its
         // own endpoint + reply caps (cap words: CAP_OWN_EP, CAP_OWN_REPLY).
-        let nh = initctl::name_hash(b"timer") as u64;
+        let nh = initctl::name_hash(b"timerd") as u64;
         let caps = [easy_svc::service::CAP_OWN_EP, easy_svc::service::CAP_OWN_REPLY];
         let w = initctl::spawn_words(initctl::SPAWN_FROM_MANIFEST, 0, nh, 100, 100, 100, &caps);
         let sm = ipc::call(ctl_ep, initctl::OP_SPAWN as u64, &w, &[]);

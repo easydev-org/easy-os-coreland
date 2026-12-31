@@ -1,0 +1,12 @@
+[package]
+name = "zoned"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "zoned"
+path = "src/main.rs"
+
+[dependencies]
+easyrt = { workspace = true }
+easy-svc = { path = "../easy-svc" }

@@ -13,8 +13,8 @@ ctest --test-dir build/ctest --output-on-failure
 
 | test | what it runs | pass marker | covers |
 |---|---|---|---|
-| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `store`, `fs-image`, `displayd`, `fs-minix`, `fs-sqfs`, `vfsd`, `console`, `timer`, `nameserver`, `memmgr`, `easy-alloc`, `netstack`, `platform`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
-| `coreland_qemu` | `tests/run_qemu.sh` | `QEMU_INTEGRATION_PASS` | real kernel + `init` + coreland services in QEMU/KVM: `CAPCHECK_OK` (startup page, timer Call/Reply, displayd multi-frame arena for 1024x768x32, disk rootfs read through `fs-image` -> `IF_STORE`), `BIGSVC_OK` (>2 MiB ELF loaded straight from the disk store), `MEMCHECK_OK` (issue #4: >8 startup caps, all granted untypeds usable, `memmgr` alloc/retype/free/stats/quota), `SAFECHECK_OK` (`#![deny(unsafe_code)]` service over `easyrt::safe` stage 2: typed + IDL-generated timer clients, frame map/unmap, MMIO/DMA, ProcessBuilder, `easy-alloc` growing `Vec`/`BTreeMap` through `memmgr`) |
+| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `stored`, `imagefsd`, `displayd`, `minixfsd`, `sqfsd`, `vfsd`, `consoled`, `timerd`, `named`, `memd`, `easy-alloc`, `netd`, `platformd`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
+| `coreland_qemu` | `tests/run_qemu.sh` | `QEMU_INTEGRATION_PASS` | real kernel + `init` + coreland services in QEMU/KVM: `CAPCHECK_OK` (startup page, timerd Call/Reply, displayd multi-frame arena for 1024x768x32, disk rootfs read through `imagefsd` -> `IF_STORE`), `BIGSVC_OK` (>2 MiB ELF loaded straight from the disk store), `MEMCHECK_OK` (issue #4: >8 startup caps, all granted untypeds usable, `memd` alloc/retype/free/stats/quota), `SAFECHECK_OK` (`#![deny(unsafe_code)]` service over `easyrt::safe` stage 2: typed + IDL-generated timerd clients, frame map/unmap, MMIO/DMA, ProcessBuilder, `easy-alloc` growing `Vec`/`BTreeMap` through `memd`) |
 
 `coreland_qemu` is enabled automatically when `/dev/kvm` exists or
 `KVM_HOST=kubectl:<ns>:<pod>` is set, and can be forced with
@@ -27,13 +27,13 @@ These are the concrete failures from issue #2 and the seL4 Page_Table
 migration, now guarded:
 
 * **missing `easy_entry!`** — `scripts/test.sh` checks every built ELF's entry
-  point is not `0x0` (the original `fs-image` linked at `0x0`).
+  point is not `0x0` (the original `imagefsd` linked at `0x0`).
 * **`service.ncl` vs `.easy_svc_meta` cap mismatch** — `easy-manifests --check`
   compares the `requires` words derived from `service.ncl` against the ELF's
   embedded declaration and exits non-zero on any difference (e.g. a missing
   `interface kind_id = 15` for `IF_STORE`).
-* **interface ordering (`store` spawned last)** — `init` pre-creates every
-  provider's endpoint before spawning, so `fs-image` resolves `IF_STORE` and
+* **interface ordering (`stored` spawned last)** — `init` pre-creates every
+  provider's endpoint before spawning, so `imagefsd` resolves `IF_STORE` and
   the `capcheck` probe reads `/hello.txt` from the disk rootfs blob via the
   store server at runtime.
 * **displayd arena size** — the manifest geometry is 1024x768x32 (3 buffers =
@@ -42,9 +42,9 @@ migration, now guarded:
   `Page_Map`.
 * **explicit PageTable objects** — every service maps Frames through
   `easy_svc::caps::frame_map`, which retypes PageTable objects on
-  `FailedLookup`; the QEMU probe exercises this for displayd, fs-image, store
+  `FailedLookup`; the QEMU probe exercises this for displayd, imagefsd, stored
   and capcheck's own untyped-allocated Frame.
-* **manifest v3 disk rootfs** — the host check asserts the `fs-image` record
+* **manifest v3 disk rootfs** — the host check asserts the `imagefsd` record
   has non-zero `rootfs_hash`/`rootfs_len` and that the rootfs bytes live in the
   disk content store (not in the ELF); the QEMU probe reads them back over IPC.
 
@@ -53,12 +53,12 @@ migration, now guarded:
 * `easy-svc` host test `content_store_caches_index_across_reads` asserts the
   parsed 256-entry content-store index is loaded once (16-block bulk read) and
   reused for subsequent `OP_GET`s, with cache invalidation on mutation.
-* `fs-image` host tests `blobfs_cached_index_lookup_is_constant_ipc` and
+* `imagefsd` host tests `blobfs_cached_index_lookup_is_constant_ipc` and
   `blobfs_cached_matches_uncached_and_respects_arena_size` assert the cached
   BlobFs entry/path/hash index answers lookups in constant metadata reads and
   matches the on-demand backend (a tiny arena degrades safely).
 * `coreland_qemu` now builds a 2000-entry CUBEIMG1 rootfs; `capcheck` performs
-  200 `stat`s through `fs-image` -> `store` and fails if they take more than
+  200 `stat`s through `imagefsd` -> `stored` and fails if they take more than
   10 seconds (currently ~20 ms, vs. minutes with the old linear scans).
 
 ## Dynamic memory manager regression (issue #4)
@@ -66,7 +66,7 @@ migration, now guarded:
 * `easy-svc` startup page now advertises every granted cap (`MAX_CAPS = 64`,
   `build()` rejects overflow instead of truncating); `startup_page_many_caps`
   asserts a 12-cap list round-trips and an overflow is rejected.
-* `memmgr` is a coreland memory broker on `IF_MEMMGR (21)`: it owns a RAM
+* `memd` is a coreland memory broker on `IF_MEMMGR (21)`: it owns a RAM
   untyped pool from the manifest (`{ kind = "untyped", bits = 24 }`), splits it
   into arena untypeds, carves power-of-two child untypeds on `OP_ALLOC`,
   transfers the child cap through the seL4 receive slot, recycles it on
@@ -75,7 +75,7 @@ migration, now guarded:
   `free_bits`, `stats`, `set_quota_pages`).
 * `tests/memcheck` declares 10 requirements (6 RAM untypeds + 2 interfaces +
   own ep/reply), asserts `startup::cap_slot(8/9)` are untypeds, retypes from
-  every granted untyped, allocates a 32 KiB child untyped from `memmgr`,
+  every granted untyped, allocates a 32 KiB child untyped from `memd`,
   retypes Frames from it, frees it, checks accounting, enforces a 64-page
   quota, and re-allocates 16 pages within quota.
 * Kernel fix (easy-os-kernel `31f8cf1c`): a child untyped carved at offset 0
@@ -105,14 +105,14 @@ DTB virtio scan coverage lives in `easy-os-kernel`'s ktest workflow
 
 ## Mechanism additions (issue #1)
 
-* **netstack policy boundary** — `easy_svc::net::NetPolicyClient` over a
+* **netd policy boundary** — `easy_svc::net::NetPolicyClient` over a
   badged admin endpoint cap configures per-client-badge ACL (connect/listen
-  rules) and a concurrent-socket quota; `netstack` enforces them (`EACCES` for
+  rules) and a concurrent-socket quota; `netd` enforces them (`EACCES` for
   ACL denials, `ENOSPC` for quota) and exposes `OP_POLICY_GET` stats.
   Default policy (no entry) is allow-all. Host tests live in
   `netstack/src/policy.rs`; QEMU `dynprobe` exercises ACL + quota + clear.
-* **platform IRQ handling** — `dynprobe` binds the IRQHandler returned by
-  `platform OP_IRQ_ISSUE` to a fresh Notification, calls `IRQHandler_Ack` and
+* **platformd IRQ handling** — `dynprobe` binds the IRQHandler returned by
+  `platformd OP_IRQ_ISSUE` to a fresh Notification, calls `IRQHandler_Ack` and
   `IRQHandler_Clear` (seL4 IRQHandler API via `easyrt::safe::IrqHandler`), and
   verifies the notification signals, proving the transferred cap is a usable
   seL4 IRQHandler rather than a slot number.
@@ -139,18 +139,18 @@ DTB virtio scan coverage lives in `easy-os-kernel`'s ktest workflow
   prefix, whiteouts a lower source dir). Host tests cover symlink
   create/readlink/stat/dump and dir rename; QEMU `vfsprobe` exercises
   `OP_SYMLINK` + `readlink` + `dump_overlay` end to end.
-* **platform PCI/ECAM (issue #17)** — `init` retypes the first 4 KiB ECAM
+* **platformd PCI/ECAM (issue #17)** — `init` retypes the first 4 KiB ECAM
   config-space Frame (0xe000_0000, QEMU microvm `pcie=on`) from the ECAM
-  device untyped before the virtio scan and grants it to `platform`;
-  `platform` maps it at `ECAM_VA` and serves `OP_PCI_READ (6)` (config read
+  device untyped before the virtio scan and grants it to `platformd`;
+  `platformd` maps it at `ECAM_VA` and serves `OP_PCI_READ (6)` (config read
   1/2/4 bytes, alignment/range checked) and `OP_PCI_ENUM (7)` (vendor|device,
   ENOENT when absent); `PlatformClient::pci_read/pci_enum` + host tests in
   `platform/src/lib.rs`. QEMU `dynprobe` enumerates 00:00.0 (1b36:0008 host
   bridge), checks class 0x06 and rejects an unaligned read.
-* **platform service** — `platform` exposes the virtio-mmio device inventory
+* **platformd service** — `platformd` exposes the virtio-mmio device inventory
   (`IF_PLATFORM = 22`, `OP_DEVICE_BY_ID` returns the MMIO Frame cap, `OP_IRQ_ISSUE`
   issues an IRQHandler via the root task's `IF_INIT_CTL OP_IRQ_ISSUE`); every
-  virtio driver and `store` obtain their MMIO frame from `platform` at startup
+  virtio driver and `stored` obtain their MMIO frame from `platformd` at startup
   instead of `init` wiring `VirtioDevice` caps. Host tests live in
   `platform/src/lib.rs`, `easy-svc/src/platform.rs` and `easy-svc/src/initctl.rs`.
   DTB scan verification: kernel `ktest` on aarch64 reports `[mk-arm] virtio

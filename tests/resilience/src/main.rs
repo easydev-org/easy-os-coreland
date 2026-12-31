@@ -127,15 +127,15 @@ fn main() -> ! {
                 b[..8].copy_from_slice(&w0.to_le_bytes());
                 b[8..].copy_from_slice(&w1.to_le_bytes());
                 let nb = &b[..(n.min(16)) as usize];
-                if nb == b"store" { idx_store = i; }
+                if nb == b"stored" { idx_store = i; }
                 i += 1;
             }
-            if idx_store == 0xffff { fail(b"service store not found"); }
+            if idx_store == 0xffff { fail(b"service stored not found"); }
             let st_before = session::Reply(call_ctl(ctl_ep, initctl::OP_STAT, 0));
             if st_before.is_err() { fail(b"OP_STAT before restart"); }
             let r_before = initctl::unpack_stat_restarts(st_before.value());
             let r1 = call_ctl(ctl_ep, initctl::OP_RESTART, idx_store);
-            if session::Reply(r1).is_err() { fail(b"OP_RESTART store"); }
+            if session::Reply(r1).is_err() { fail(b"OP_RESTART stored"); }
             let mut waited = 0u64;
             let mut r_after = r_before;
             while waited < 2000 {

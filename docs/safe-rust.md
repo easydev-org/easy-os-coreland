@@ -51,7 +51,7 @@ easyrt::easy_entry!(main);
 * `ProcessBuilder::build` (CNode+TCB+SchedContext+IPC buffer+stack from an
   untyped, guarded CSpace view, `ipc_va`/`stack_top`, suspend)
   (`safe process builder ok`);
-* `Vec`/`BTreeMap` growing through `memmgr` past the static heap
+* `Vec`/`BTreeMap` growing through `memd` past the static heap
   (`easy_alloc::grow_chunks() > 0`), contents preserved.
 
 On base-linux, `easyrt/tests/safe_stage2.rs` (also `#![deny(unsafe_code)]`)

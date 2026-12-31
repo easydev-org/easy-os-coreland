@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Host test suite for the core servers.
 #
-# - pure-Rust unit tests (easy-svc, console, timer, nameserver, fs-image,
-#   vfsd, fs-minix) run with `cargo test --lib`;
-# - fs-sqfs and the optional cross-check in fs-minix use real images built by
+# - pure-Rust unit tests (easy-svc, consoled, timerd, named, imagefsd,
+#   vfsd, minixfsd) run with `cargo test --lib`;
+# - sqfsd and the optional cross-check in minixfsd use real images built by
 #   `mkfs.minix` / `mksquashfs` when those tools are installed (skipped
 #   otherwise) in /tmp/mtest;
 # - every workspace crate is also checked for the three bare-metal targets.
@@ -28,8 +28,8 @@ if command -v mksquashfs >/dev/null 2>&1; then
     mksquashfs "$FIX/root" "$FIX/test.sqfs" -comp gzip -b 4096 -no-xattrs -noappend >/dev/null 2>&1
   fi
 fi
-cargo test -p easy-svc -p console -p timer -p nameserver -p fs-image \
-  -p fs-minix -p fs-sqfs -p vfsd -p displayd -p store -p memmgr -p easy-alloc --lib --target x86_64-unknown-linux-gnu
+cargo test -p easy-svc -p consoled -p timerd -p named -p imagefsd \
+  -p minixfsd -p sqfsd -p vfsd -p displayd -p stored -p memd -p easy-alloc --lib --target x86_64-unknown-linux-gnu
 for t in x86_64-unknown-none aarch64-unknown-none riscv64gc-unknown-none-elf; do
   cargo build --workspace --target "$t" >/dev/null
   echo "build ok: $t"
@@ -38,7 +38,7 @@ done
 cargo build --manifest-path easy-manifests/Cargo.toml --target x86_64-unknown-linux-gnu >/dev/null 2>&1
 # Auto-discovery: pass ELF binaries built for the current target (if any).
 ELFDIR="$FIX/elfs"; rm -rf "$ELFDIR"; mkdir -p "$ELFDIR"
-for b in init store console timer nameserver displayd virtio-gpu virtio-net netstack fs-image capcheck bigsvc memcheck memmgr safecheck resilience dynprobe dynchild vfsd vfsprobe platform; do
+for b in init stored consoled timerd named displayd virtio-gpud virtio-netd netd imagefsd capcheck bigsvc memcheck memd safecheck resilience dynprobe dynchild vfsd vfsprobe platformd; do
   if cargo build --release -p "$b" --target x86_64-unknown-none >/dev/null 2>&1; then
     cp "target/x86_64-unknown-none/release/$b" "$ELFDIR/$b"
   fi
@@ -54,7 +54,7 @@ strings "$FIX/nickel-sys.bin" > "$FIX/nickel-sys.strings"
 grep -q 'DISPLAY_GEO=128:96:32' "$FIX/nickel-sys.strings"
 # Every ELF that will be spawned must have a non-zero entry point (a service
 # without easy_entry! links at 0x0 and faults on its first instruction).
-for b in init store console timer nameserver displayd virtio-gpu virtio-net netstack fs-image capcheck bigsvc memcheck memmgr safecheck resilience dynprobe dynchild vfsd vfsprobe platform; do
+for b in init stored consoled timerd named displayd virtio-gpud virtio-netd netd imagefsd capcheck bigsvc memcheck memd safecheck resilience dynprobe dynchild vfsd vfsprobe platformd; do
   [ -f "$ELFDIR/$b" ] || continue
   ent=$(readelf -h "$ELFDIR/$b" | awk '/Entry point address:/ { print $4 }')
   test "$ent" != "0x0" || { echo "ELF $b has entry point 0x0 (missing easy_entry!)" >&2; exit 1; }
@@ -63,9 +63,9 @@ done
 # repository `service.ncl` declaration (--check exits non-zero on mismatch).
 ./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests "$FIX/nickel-sys.bin" \
   --nickel examples/system.ncl --check "$ELFDIR" --service displayd/service.ncl \
-  --service store/service.ncl --service console/service.ncl --service timer/service.ncl \
-  --service virtio-gpu/service.ncl --service fs-image/service.ncl 2>&1 | sed 's/^/[easy-manifests] /'
-# Manifest v3 with a disk rootfs blob: fs-image's record carries rootfs_hash /
+  --service stored/service.ncl --service consoled/service.ncl --service timerd/service.ncl \
+  --service virtio-gpud/service.ncl --service imagefsd/service.ncl 2>&1 | sed 's/^/[easy-manifests] /'
+# Manifest v3 with a disk rootfs blob: imagefsd's record carries rootfs_hash /
 # rootfs_len and the blob is stored in the disk content store (not embedded in
 # the service ELF). Check the record fields and that the image is not huge.
 python3 - "$FIX/rootfs.img" <<'PYEOF'
@@ -94,10 +94,10 @@ img += b"\0" * (path_off - len(img)); img += paths_blob
 img += b"\0" * (data_off - len(img)); img += blob
 open(sys.argv[1], "wb").write(img)
 PYEOF
-if [ -f "$ELFDIR/fs-image" ]; then
+if [ -f "$ELFDIR/imagefsd" ]; then
   ./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests "$FIX/v3.bin" \
     --nickel tests/qemu_system.ncl --disk "$FIX/v3-disk.img" --disk-blocks 32768 \
-    --rootfs "$FIX/rootfs.img" --rootfs-service fs-image "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
+    --rootfs "$FIX/rootfs.img" --rootfs-service imagefsd "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
   python3 - "$FIX/v3.bin" "$FIX/v3-disk.img" <<'PYEOF'
 import struct, sys
 m = open(sys.argv[1], "rb").read()
@@ -109,11 +109,11 @@ for i in range(n):
     nl = struct.unpack_from("<I", m, b + 4)[0]
     no = struct.unpack_from("<I", m, b)[0]
     name = m[no:no + nl]
-    if name == b"fs-image":
+    if name == b"imagefsd":
         rh, rl = struct.unpack_from("<QQ", m, b + 112)
-        assert rh != 0 and rl > 0, "fs-image rootfs blob fields missing"
+        assert rh != 0 and rl > 0, "imagefsd rootfs blob fields missing"
         found = True
-assert found, "fs-image record missing"
+assert found, "imagefsd record missing"
 # The rootfs blob is a disk object: the disk image must contain its bytes.
 disk = open(sys.argv[2], "rb").read()
 assert b"hello rootfs from the disk store" in disk, "rootfs bytes not in disk store"
@@ -122,16 +122,16 @@ fi
 # Persistent store disk: three-region disk image with generation 1 active and
 # generation 2 staged in the inactive A/B slot. The disk is the only boot
 # medium for the manifest and service ELF images (no boot payload).
-if [ -x "$ELFDIR/store" ]; then
+if [ -x "$ELFDIR/stored" ]; then
   ./easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests \
     "$FIX/gen1.bin" --nickel examples/system.ncl \
     --disk "$FIX/disk.img" --switch \
     --next-nickel examples/system-gen2.ncl "$ELFDIR" 2>&1 | sed 's/^/[easy-manifests] /'
   test -s "$FIX/disk.img"
 fi
-# Safe IDL generator: regenerate the checked-in timer client and run the
+# Safe IDL generator: regenerate the checked-in timerd client and run the
 # host codec/client round-trip test for the calc interface.
-python3 easy-svc/idlgen_safe.py easy-svc/idl/timer.idl tests/safecheck/src/timer_idl.rs >/dev/null
+python3 easy-svc/idlgen_safe.py easy-svc/idl/timerd.idl tests/safecheck/src/timer_idl.rs >/dev/null
 python3 easy-svc/idlgen_safe.py easy-svc/idl/calc.idl tests/idl_safe/calc_idl.rs >/dev/null
 mkdir -p /tmp/idl_safe
 rustc --edition 2021 --crate-type rlib --crate-name easyrt -o /tmp/idl_safe/libeasyrt.rlib tests/idl_safe/shim_easyrt.rs

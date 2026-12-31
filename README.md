@@ -6,7 +6,7 @@ Ring-4 **coreland** for easyos, rebuilt on the seL4 ABI
 Coreland is the mechanism layer between the kernel and userland: `init`
 (the single root task and capability broker), hardware drivers, storage and
 filesystem servers, the TCP/IP stack, display buffer management and base
-mechanisms (`timer`, `console`, `nameserver`). Everything here is policy-free
+mechanisms (`timerd`, `consoled`, `named`). Everything here is policy-free
 mechanism; ABI compatibility servers, desktop/window policy, zone managers,
 orchestration and applications live in userland (`easy-os-userland`,
 `unixulator`, `darwulator`, `andrulator`, `easy-os-cube`) and reach coreland
@@ -21,28 +21,28 @@ This repository replaces the retired `easy-os-servers` repository on branch
 |---|---|---|
 | `easy-svc` | lib | shared service framework: capability slots/object creation, IPC helpers, `Session`/`Server` loop + reply envelope, startup page, `FsSession` protocol, manifest format |
 | `easy-virtio` | lib | easyos `HalTable` glue for the external **`virtio-core`** crate (`easy-vm-virtio`) — no virtio logic is duplicated here |
-| `store` | server | persistent content-addressed store + boot generation server (`IF_STORE`): three-region disk layout, chunked put/get/list/gc, atomic A/B generation switch/rollback |
+| `stored` | server | persistent content-addressed store + boot generation server (`IF_STORE`): three-region disk layout, chunked put/get/list/gc, atomic A/B generation switch/rollback |
 | `init` | root task | parses the service manifest, creates child VSpaces/CNodes/TCBs/SCs, maps images + startup pages, grants caps, supervises faults and restarts services, exposes the `IF_INIT_CTL` control endpoint |
 | `vfsd` | server | shared VFS daemon: FsSession dispatcher (shared `FsSession` protocol) + writable copy-on-write overlay (whiteouts, merge readdir, rename) over a lower fs server |
-| `fs-image` | server | read-only fs server for CUBEIMG1 image files (symlink resolution, session roots, EROFS writes) |
-| `fs-minix` | server | read/write Minix v1 fs server (direct/single/double-indirect zones, mkdir/unlink/rename/truncate, fsck-clean) |
-| `fs-sqfs` | server | read-only SquashFS v4 server (gzip/uncompressed metadata + data blocks, fragments, symlinks, extended inodes) |
-| `virtio-blk` | driver | block device server on `virtio-core::blk_dev` |
-| `virtio-net` | driver | network device server on `virtio-core::net_dev` |
-| `virtio-gpu` | driver | GPU/2D framebuffer server on `virtio-core::gpu_dev` |
-| `virtio-input` | driver | input device server on `virtio-core::input_dev` |
-| `virtio-rng` | driver | RNG server on `virtio-core::rng_dev` |
-| `netstack` | server | TCP/IP stack over `virtio-net` (smoltcp): connect/listen/read/write/state/close over Frame-cap bulk buffers; ACL/publish/quota policy belongs to userland zone managers |
-| `console` | server | serialised console output (`DebugPutChar`) |
-| `timer` | server | monotonic time / sleep service (read-only clock page) |
-| `nameserver` | server | name → endpoint capability registry |
-| `displayd` | server | framebuffer buffer manager (mechanism only): arena of scanout buffers (N x 2 MiB Frames for the configured geometry), acquire/release/present with ownership, damage rectangles, flush hook to `virtio-gpu`, `OP_FRAME_COUNT`/`OP_GET_FRAME` (arg = frame index) hand arena Frame caps to clients; no compositing/window policy |
+| `imagefsd` | server | read-only fs server for CUBEIMG1 image files (symlink resolution, session roots, EROFS writes) |
+| `minixfsd` | server | read/write Minix v1 fs server (direct/single/double-indirect zones, mkdir/unlink/rename/truncate, fsck-clean) |
+| `sqfsd` | server | read-only SquashFS v4 server (gzip/uncompressed metadata + data blocks, fragments, symlinks, extended inodes) |
+| `virtio-blkd` | driver | block device server on `virtio-core::blk_dev` |
+| `virtio-netd` | driver | network device server on `virtio-core::net_dev` |
+| `virtio-gpud` | driver | GPU/2D framebuffer server on `virtio-core::gpu_dev` |
+| `virtio-inputd` | driver | input device server on `virtio-core::input_dev` |
+| `virtio-rngd` | driver | RNG server on `virtio-core::rng_dev` |
+| `netd` | server | TCP/IP stack over `virtio-netd` (smoltcp): connect/listen/read/write/state/close over Frame-cap bulk buffers; ACL/publish/quota policy belongs to userland zone managers |
+| `consoled` | server | serialised console output (`DebugPutChar`) |
+| `timerd` | server | monotonic time / sleep service (read-only clock page) |
+| `named` | server | name → endpoint capability registry |
+| `displayd` | server | framebuffer buffer manager (mechanism only): arena of scanout buffers (N x 2 MiB Frames for the configured geometry), acquire/release/present with ownership, damage rectangles, flush hook to `virtio-gpud`, `OP_FRAME_COUNT`/`OP_GET_FRAME` (arg = frame index) hand arena Frame caps to clients; no compositing/window policy |
 
 ## Layering (coreland vs userland)
 
 ```
 kernel   ring 0: seL4 mechanisms only (caps, VSpace, TCB, IPC, Untyped, Page_Map)
-coreland ring 4: init + drivers + store/fs + netstack + displayd + timer/console/nameserver
+coreland ring 4: init + drivers + stored/imagefsd + netd + displayd + timerd/consoled/named
 userland ring 5: ABI servers (linuxserver/darwinserver/andrulator), compositors/WM,
                  zone managers, cube/orchestration, registry/updater
 application   : browsers, native apps, guest apps (least-privilege capability profile)
@@ -75,11 +75,11 @@ See [`docs/ctest.md`](docs/ctest.md) for what `coreland_host` and
 `coreland_qemu` assert (issue #2 regressions: ELF entry point, ncl/meta cap
 mismatch, IF_STORE ordering, displayd multi-frame arena, disk rootfs).
 
-Runs the host unit tests (28 cases) for `easy-svc`, `console`, `timer`,
-`nameserver`, `fs-image`, `fs-minix`, `fs-sqfs` and `vfsd`, then builds the
+Runs the host unit tests (28 cases) for `easy-svc`, `consoled`, `timerd`,
+`named`, `imagefsd`, `minixfsd`, `sqfsd` and `vfsd`, then builds the
 whole workspace for `x86_64-unknown-none`, `aarch64-unknown-none` and
-`riscv64gc-unknown-none-elf`. The `fs-minix` real-image cross-check (validated
-with `fsck.minix`) and the `fs-sqfs` fixture (built with `mksquashfs`) are
+`riscv64gc-unknown-none-elf`. The `minixfsd` real-image cross-check (validated
+with `fsck.minix`) and the `sqfsd` fixture (built with `mksquashfs`) are
 generated under `/tmp/mtest` when those tools are present and skipped
 otherwise.
 

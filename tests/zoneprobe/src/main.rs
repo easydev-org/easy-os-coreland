@@ -64,7 +64,7 @@ fn main() -> ! {
         if call(ctl, zone::OP_QUOTA, 0, &[]).value() != 2 { fail(b"ctl quota"); }
 
         // Spawn two timers in zone 0.
-        let nh = initctl::name_hash(b"timer") as u64;
+        let nh = initctl::name_hash(b"timerd") as u64;
         let p1 = match ok(call(admin, zone::OP_SPAWN, 0, &[nh])) { Ok(v) => v, Err(_) => fail(b"spawn #1") };
         let p2 = match ok(call(admin, zone::OP_SPAWN, 0, &[nh])) { Ok(v) => v, Err(_) => fail(b"spawn #2") };
         if p1 == p2 { fail(b"duplicate pid"); }

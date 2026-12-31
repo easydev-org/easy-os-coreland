@@ -2,10 +2,10 @@
 # run_qemu_arch.sh <aarch64|riscv64> — coreland QEMU TCG regression for
 # aarch64/riscv64 (issue #20).
 #
-# Boots the real full microkernel + init + platform + console + timer +
-# archprobe from a disk manifest (virtio-blk) under qemu-system-aarch64 /
+# Boots the real full microkernel + init + platformd + consoled + timerd +
+# archprobe from a disk manifest (virtio-blkd) under qemu-system-aarch64 /
 # qemu-system-riscv64 and asserts ARCHPROBE_OK:
-#   * platform inventory over IF_PLATFORM (OP_INFO/OP_DEVICE_COUNT/OP_LIST);
+#   * platformd inventory over IF_PLATFORM (OP_INFO/OP_DEVICE_COUNT/OP_LIST);
 #   * OP_DEVICE_BY_ID returns a real MMIO Frame cap whose virtio-mmio magic,
 #     version and DeviceID read back through the mapping;
 #   * OP_IRQ_ISSUE returns a usable seL4 IRQHandler (bind Notification,
@@ -28,13 +28,13 @@ rm -rf "$OUT"; mkdir -p "$OUT/elfs"
 echo "[qemu-$ARCH] building kernel ($K)"
 ( cd "$K" && bash scripts/build-full-arch.sh "$ARCH" >/dev/null )
 echo "[qemu-$ARCH] building coreland services"
-( cd "$ROOT" && cargo build --release -p init -p platform -p console -p timer -p archprobe --target "$TGT" >/dev/null )
+( cd "$ROOT" && cargo build --release -p init -p platformd -p consoled -p timerd -p archprobe --target "$TGT" >/dev/null )
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" --target x86_64-unknown-linux-gnu >/dev/null
-for b in init platform console timer archprobe; do cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"; done
+for b in init platformd consoled timerd archprobe; do cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"; done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system_arch.ncl" --check "$OUT/elfs" 2>&1 | sed "s/^/[qemu-$ARCH] /"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system_arch.ncl" \
-  --disk "$OUT/disk.img" --disk-blocks 16384 --rootfs-service fs-image "$OUT/elfs" 2>&1 | sed "s/^/[qemu-$ARCH] /"
+  --disk "$OUT/disk.img" --disk-blocks 16384 --rootfs-service imagefsd "$OUT/elfs" 2>&1 | sed "s/^/[qemu-$ARCH] /"
 cp "$K/$KELF" "$OUT/kernel.elf"
 SZ=$(stat -c%s "$OUT/elfs/init")
 if [ "$ARCH" = aarch64 ]; then
@@ -87,7 +87,7 @@ chmod +x "$OUT/run.sh"
 echo "[qemu-$ARCH] booting (timeout ${QEMU_TIMEOUT:-90}s)"
 bash "$OUT/run.sh"
 if grep -aq "ARCHPROBE_OK" "$OUT/serial.log"; then
-  grep -a "archprobe\|PlatformClient\|platform irq" "$OUT/serial.log" | tail -6
+  grep -a "archprobe\|PlatformClient\|platformd irq" "$OUT/serial.log" | tail -6
   echo "QEMU_ARCH_PASS $ARCH"
   exit 0
 fi

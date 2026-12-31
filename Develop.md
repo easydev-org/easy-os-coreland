@@ -39,18 +39,18 @@ Design constraints:
 |---|---|
 | `easy-svc/` | Shared service framework: `session` (Server trait, Request/Reply), `ipc` (seL4 IPC, `RECV_SLOT = 128`), `caps` (slot allocator, `Untyped_Retype`, `frame_map` with explicit page tables), `startup` (startup page `EASYSVC1` at `STARTUP_VA`), `service` (manifest capability declarations), typed clients (`fs`, `net`, `display`, `name`, `platform`, `timer`, `memmgr`, `rng`, `initctl`), `fsd` (`FsSession` protocol), `store` (on-disk store + A/B boot), `loader`, `manifest`. |
 | `init/` | Root task / service manager. Reads the manifest from the disk store, spawns services, supervises faults/restarts, implements `IF_INIT_CTL` (`OP_PING/STAT/SERVICE_INFO/NAME/RESTART/SPAWN/WAIT/KILL/EXIT/IRQ_ISSUE`), grants capabilities from `service.ncl` declarations. |
-| `platform/` | Platform mechanism service (`IF_PLATFORM = 22`): virtio-mmio device inventory (`OP_DEVICE_COUNT/INFO/LIST/DEVICE_BY_ID`), IRQ issue (`OP_IRQ_ISSUE`), PCI/ECAM config read/enum (`OP_PCI_READ/OP_PCI_ENUM`). |
-| `store/`, `virtio-blk`, `virtio-gpu`, `virtio-net`, `virtio-*` | Device drivers; all virtio drivers now get their MMIO Frame from `platform` (`IF_PLATFORM`) at startup via `easy-virtio::init`. |
+| `platformd/` | Platform mechanism service (`IF_PLATFORM = 22`): virtio-mmio device inventory (`OP_DEVICE_COUNT/INFO/LIST/DEVICE_BY_ID`), IRQ issue (`OP_IRQ_ISSUE`), PCI/ECAM config read/enum (`OP_PCI_READ/OP_PCI_ENUM`). |
+| `stored/`, `virtio-blkd`, `virtio-gpud`, `virtio-netd`, `virtio-*` | Device drivers; all virtio drivers now get their MMIO Frame from `platformd` (`IF_PLATFORM`) at startup via `easy-virtio::init`. |
 | `displayd/` | Display server: 3-buffer pools per head (multi-head up to `MAX_HEADS = 4`), damage tracking, `OP_ACQUIRE/RELEASE/PRESENT/PRESENTED/GET_FRAME`, head variants `OP_HEAD_COUNT/ACQUIRE_HEAD/...`; `DISPLAY_HEADS` env. |
-| `netstack/` | smoltcp-based TCP/ICMP stack over `virtio-net`; per-badge ACL/quota policy (`netstack/src/policy.rs`, `OP_POLICY_SET/GET`), `NetClient`/`NetPolicyClient`. |
+| `netd/` | smoltcp-based TCP/ICMP stack over `virtio-netd`; per-badge ACL/quota policy (`netd/src/policy.rs`, `OP_POLICY_SET/GET`), `NetClient`/`NetPolicyClient`. |
 | `vfsd/` | Writable copy-on-write overlay over a lower fs server. `MAX_ENTRIES = 1024`, 2 MiB path storage, 4 x 2 MiB arena, path/data free-lists, `dump_upper` (`CUBELAYER1`), `OP_DUMP_OVERLAY`, `OP_SYMLINK`, directory rename, 2 MiB shared lower-forwarding frame (`SHM_LEN`). |
-| `fs-image/`, `fs-minix/`, `fs-sqfs/` | Read-only/disk filesystem servers implementing `Lower`. |
-| `memmgr/`, `easy-alloc/` | Memory manager service (`IF_MEMMGR`, arena carving, quota, `MAX_LEASES = 1024`) and `no_std` allocator (grows in >=256 KiB chunks via memmgr). |
-| `easy-virtio/` | Virtio HAL + device init; `init(did)` queries `platform OP_DEVICE_BY_ID`, maps the MMIO Frame; `init_caps` is the root-task path. |
+| `imagefsd/`, `minixfsd/`, `sqfsd/` | Read-only/disk filesystem servers implementing `Lower`. |
+| `memd/`, `easy-alloc/` | Memory manager service (`IF_MEMMGR`, arena carving, quota, `MAX_LEASES = 1024`) and `no_std` allocator (grows in >=256 KiB chunks via memd). |
+| `easy-virtio/` | Virtio HAL + device init; `init(did)` queries `platformd OP_DEVICE_BY_ID`, maps the MMIO Frame; `init_caps` is the root-task path. |
 | `tests/` | QEMU integration probes: `capcheck`, `bigsvc`, `memcheck`, `safecheck`, `resilience`, `bigpool`, `dynprobe`, `dynchild`, `vfsprobe`, `archprobe`, `idl_safe`. |
 | `tests/run_qemu.sh` | x86_64 microvm QEMU/KVM integration (manifest + services + probes + QMP screendump check). Runs locally or inside a KVM pod via `KVM_HOST=kubectl:<ns>:<pod>`. |
-| `tests/run_qemu_arch.sh <aarch64|riscv64>` | TCG QEMU regression for arm/riscv: boots kernel + `init` + `platform` + `console` + `timer` + `archprobe` from a disk manifest. |
-| `tests/qemu_system.ncl` | Full x86 test system manifest (platform first so drivers get MMIO frames from it). |
+| `tests/run_qemu_arch.sh <aarch64|riscv64>` | TCG QEMU regression for arm/riscv: boots kernel + `init` + `platformd` + `consoled` + `timerd` + `archprobe` from a disk manifest. |
+| `tests/qemu_system.ncl` | Full x86 test system manifest (platformd first so drivers get MMIO frames from it). |
 | `tests/qemu_system_arch.ncl` | Minimal arm/riscv manifest. |
 | `scripts/test.sh` | Host tests (unit tests, 3-arch bare-metal builds, manifest/ELF checks, IDL safe codecs). |
 | `docs/ctest.md` | Regression description and record of all mechanism additions. |
@@ -95,24 +95,24 @@ QEMU_TIMEOUT=60 bash tests/run_qemu_arch.sh riscv64   # -> QEMU_ARCH_PASS riscv6
 
 | Repo | # | Summary |
 |---|---|---|
-| coreland | #1 | platform mechanism services, netstack policy boundary, displayd multi-head, CI (closed; residuals tracked as #17–#20) |
-| coreland | #7 | memmgr `MAX_LEASES = 1024`, easy-alloc grows in >=256 KiB chunks |
+| coreland | #1 | platformd mechanism services, netd policy boundary, displayd multi-head, CI (closed; residuals tracked as #17–#20) |
+| coreland | #7 | memd `MAX_LEASES = 1024`, easy-alloc grows in >=256 KiB chunks |
 | coreland | #8 | `FsClient` 2 MiB bulk frame for large reads |
 | coreland | #9 | typed clients (`DisplayClient`, `NetClient`, `TcpSession`, `RngClient`, `NameClient`) |
 | coreland | #10 | `IF_INIT_CTL OP_SPAWN/OP_WAIT/OP_KILL/OP_EXIT` + 8 dynamic slots |
 | coreland | #11 | init arena sizing for declared untyped caps |
-| coreland | #12 | interface resolution excludes own endpoint (fs-image -> vfsd -> probe) |
+| coreland | #12 | interface resolution excludes own endpoint (imagefsd -> vfsd -> probe) |
 | coreland | #13 | `FsSession` monotonic 2 MiB private mapping window (`FRAME_WIN_BASE`), never reused |
-| coreland | #14 | virtio-gpu scanout resource creation, displayd arena -> scanout via `OP_PRESENT` |
+| coreland | #14 | virtio-gpud scanout resource creation, displayd arena -> scanout via `OP_PRESENT` |
 | coreland | #15 | `OP_SPAWN` single-cap `SPAWN_BLOB` + manifest+`SPAWN_HAS_STARTUP` fallback + dynchild regression |
 | coreland | #16 | vfsd overlay limits (1024 entries, 2 MiB paths, 4 x 2 MiB arena, reclaim) + `OP_DUMP_OVERLAY` (`CUBELAYER1`) |
-| coreland | #17 | platform PCI/ECAM config read/enum (`OP_PCI_READ/ENUM`), init ECAM frame grant |
+| coreland | #17 | platformd PCI/ECAM config read/enum (`OP_PCI_READ/ENUM`), init ECAM frame grant |
 | coreland | #20 | aarch64/riscv64 QEMU regression (`tests/run_qemu_arch.sh`, `tests/archprobe`) + arch-portable init/services |
 | coreland | #21 | vfsd 2 MiB shared session frame for large-I/O lower forwarding |
 | coreland | #22 | `FsSession OP_SYMLINK` + `Overlay::symlink` + directory rename |
 | kernel | #38 | `easyrt::safe` fault delegation, full register ctx, CNode copy/mint, `ProcessBuilder` grants/startup page, `Process` wait/kill, `Endpoint::recv_fault`, `FaultMessage`, `DeferredReply` |
 | kernel | #39 | VSpace teardown O(pages log entries): ownership snapshots, batched PMM frees, sorted boot-untyped ranges |
-| coreland | #19 | ACPI table discovery + power management mechanism: `easy-svc::acpi` host-testable parser (RSDP/XSDT/RSDT/FADT/`_S5`), kernel exposes non-RAM PVH intervals + GED page as device untypeds, `platform` maps the ACPI table block and GED page and serves `OP_ACPI_RSDP`/`OP_ACPI_FIND`/`OP_ACPI_READ`/`OP_POWER_OFF`/`OP_RESET`, `dynprobe` asserts RSDP/FACP/DSDT + reset register; verified x86 QEMU (`rsdp=0xf5560 facp=0x3ffffe31 reset=0xfea00202`) |
+| coreland | #19 | ACPI table discovery + power management mechanism: `easy-svc::acpi` host-testable parser (RSDP/XSDT/RSDT/FADT/`_S5`), kernel exposes non-RAM PVH intervals + GED page as device untypeds, `platformd` maps the ACPI table block and GED page and serves `OP_ACPI_RSDP`/`OP_ACPI_FIND`/`OP_ACPI_READ`/`OP_POWER_OFF`/`OP_RESET`, `dynprobe` asserts RSDP/FACP/DSDT + reset register; verified x86 QEMU (`rsdp=0xf5560 facp=0x3ffffe31 reset=0xfea00202`) |
 | kernel | perf | mcbench cross-VSpace sel4bench-caliber pair (client in its own VSpace): same-vspace 646/645 vs cross-vspace 1164/1165 cycles/op; run_bench.sh parses `MCBENCH sel4bench-cross` (commit `8c4d1b5`) |
 | kernel | #40 | TCB embedded slots are first-class MDB CTEs (`tcb_cte_register`/`tcb_install_cap`, seL4 `TCB_PTR_CTE_PTR`/`installTCBCap`), boot path `cteInsert` under InitThread* slots, `tcb_embedded_refs` compensation removed (commit `6a34bde`) |
 | kernel | #40 | Frame cap finalisation O(1) for final Frame/PageTable caps: `finaliseCap(cap, final, ...)` with `isFinalCapability` from MDB neighbours, leaf fast path `object::destroy_leaf_final` (no `any_cap_to` / `revoke_object_everywhere` sweep), `tcb_embedded_refs` for non-MDB TCB slots; ktest `tests/finalise.rs` (1024 duplicate Frame deletes in 0 ticks) |
@@ -143,7 +143,7 @@ Frame/PageTable caps (issue #40)`, on top of `1da01e34` VSpace teardown #39).
 ## 4. Architecture notes worth knowing
 
 - **Fixed VAs are architecture-portable now**: riscv64 Sv39 has a 39-bit user
-  window (< `0x40_0000_0000`). `init`, `displayd`, `netstack`, `fs-image`,
+  window (< `0x40_0000_0000`). `init`, `displayd`, `netd`, `imagefsd`,
   `vfsd`, `easy-virtio` and `easy-svc::store` use `#[cfg(target_arch =
   "riscv64")]` constants for their fixed VAs (e.g. `init` `DISK_MANIFEST_VA`,
   `CLEAN_VA`, `WORK_TMP_VA`, `IMG_LOAD_VA`, `VIRTIO_SCAN_VA`, `STORE_BUF_VA`,
@@ -166,11 +166,11 @@ Frame/PageTable caps (issue #40)`, on top of `1da01e34` VSpace teardown #39).
   transferred capabilities (spawn frames, IRQHandler, ECAM frame) are not
   installed.
 - **Platform device frames**: `init` copies the scanned virtio device Frames
-  into `platform`'s startup caps at child slots 64.. (after the declared caps)
+  into `platformd`'s startup caps at child slots 64.. (after the declared caps)
   and sets `PLATFORM_DEVS=<did>:<off>,...` env. On x86 it also retypes the
   first ECAM config page (0xe000_0000) **before** the virtio scan (the scan
   walks the same huge device untyped and would consume `free_index`), grants
-  it to `platform` and sets `ECAM_BASE=0xe0000000`.
+  it to `platformd` and sets `ECAM_BASE=0xe0000000`.
 - **x86 QEMU** now uses `-machine microvm,pcie=on,...` in `tests/run_qemu.sh`
   so ECAM exists; the host bridge is 00:00.0 (`1b36:0008`).
 - **vfsd overlay**: entries `MAX_ENTRIES = 1024`, path storage 2 MiB Frame
@@ -193,8 +193,8 @@ Kernel already has: ACPI DMAR discovery (`acpi::parse_dmar`, `dmar_count`),
 `easyrt::iopt_map/iopt_unmap`), `X86_Page_MapIO` (`frame_map_io`), master
 IOSpace cap at `CAP_IO_SPACE` (slot 8, only created when `dmar_count() > 0`),
 and `IOSpace` CapData via `CNode_Mint/Mutate` (`update_cap_data`: domainID
-bits 32..47, bus/dev/fun bits 48..63). Not yet exposed through `platform` or
-`easy-svc`. Suggested work: add a `platform` opcode set for DMA domains
+bits 32..47, bus/dev/fun bits 48..63). Not yet exposed through `platformd` or
+`easy-svc`. Suggested work: add a `platformd` opcode set for DMA domains
 (create domain -> IOSpace cap, map Frame into domain -> `frame_map_io`,
 bind device rid) and a client; test with `intel-iommu` QEMU device (needs a
 q35 machine / `-device intel-iommu`; microvm has no DMAR).
@@ -209,9 +209,9 @@ q35 machine / `-device intel-iommu`; microvm has no DMAR).
   block, BIOS/RSDP area) as device untypeds (seL4 `create_untypeds`
   semantics) and splits the PCI/MMIO hole around the hw-reduced ACPI GED
   page `0xfea00000`; `acpi_mapped` also accepts the BIOS area.
-- `platform`: init discovers the RSDP by scanning the BIOS device untyped,
+- `platformd`: init discovers the RSDP by scanning the BIOS device untyped,
   grants the ACPI table pages + GED page Frames and passes `ACPI_RSDP_PA` /
-  `ACPI_ROOT_PA` / `ACPI_TABLE_BASE` / `ACPI_GED_BASE`; platform maps the
+  `ACPI_ROOT_PA` / `ACPI_TABLE_BASE` / `ACPI_GED_BASE`; platformd maps the
   table block read-only at `ACPI_VA` and GED read/write at `GED_VA`, parses
   the FADT, and serves `OP_ACPI_RSDP` (8), `OP_ACPI_FIND` (9),
   `OP_ACPI_READ` (10), `OP_POWER_OFF` (11), `OP_RESET` (12).
@@ -223,15 +223,15 @@ q35 machine / `-device intel-iommu`; microvm has no DMAR).
 - Remaining: a real `OP_POWER_OFF` smoke (writing SLP_TYP|SLP_EN to the GED
   sleep-control register should make QEMU exit; not wired into the shared
   QEMU regression because it terminates the machine) and legacy PM1a I/O
-  port path (needs an IOPort cap in platform; hw-reduced platforms only).
+  port path (needs an IOPort cap in platformd; hw-reduced platforms only).
 
 ### Optional follow-ups (not issues yet)
 - `OP_CHMOD` for overlay modes (issue #22 left it optional; `dump_upper`
   currently emits fixed modes 040755 / 120777 / 100644).
 - Multi-bus ECAM mapping (only the first 4 KiB ECAM page is granted today,
-  covering bus 0 device 0 function 0) and BAR/MMIO programming in `platform`.
-- aarch64/riscv64 ring-3 driver tests beyond `archprobe` (e.g. virtio-gpu /
-  netstack on those arches).
+  covering bus 0 device 0 function 0) and BAR/MMIO programming in `platformd`.
+- aarch64/riscv64 ring-3 driver tests beyond `archprobe` (e.g. virtio-gpud /
+  netd on those arches).
 - Re-run `gh workflow run regress.yml --ref main` for the commits after
   `dea86c6` and confirm the GitHub Actions job is green.
 

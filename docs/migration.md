@@ -13,11 +13,11 @@ ABI. The plan for every other repository:
    `SYS_LOG/EXIT/SLEEP/SELF/INVOKE`) are gone.
 2. **Service framework** — depend on `easy-svc` instead of reimplementing
    IPC/session/reply/startup/fs wire protocol.
-3. **Drivers** — use the shared `virtio-blk`/`virtio-net`/`virtio-gpu`/
-   `virtio-input`/`virtio-rng` servers (built on external `virtio-core`)
+3. **Drivers** — use the shared `virtio-blkd`/`virtio-netd`/`virtio-gpud`/
+   `virtio-inputd`/`virtio-rngd` servers (built on external `virtio-core`)
    instead of hand-written virtio-mmio loops.
 4. **Filesystem** — clients talk to `vfsd` (shared FsSession protocol); lower
-   layers are `fs-image`/`fs-minix`/`fs-sqfs`. Local `imagefs_rs` and
+   layers are `imagefsd`/`minixfsd`/`sqfsd`. Local `imagefs_rs` and
    `linuxserver` VFS lower should become `vfsd` clients.
 5. **Capability transfer (seL4 extra caps)** — a client sends a capability by
    putting its own CPtr in the IPC buffer `caps[i]` and setting `extraCaps`.
@@ -43,7 +43,7 @@ ABI. The plan for every other repository:
    for virtio-mmio: init scans for the virtio DeviceID; or `base = ..` for a
    physical-MMIO window). Do not rely on BootInfo slot order / a `device_index`:
    seL4 `create_untypeds_for_region` does not order device untypeds by slot.
-8. **Display** — `virtio-gpu` owns the device/scanout; `displayd` (coreland server)
+8. **Display** — `virtio-gpud` owns the device/scanout; `displayd` (coreland server)
    owns the shared framebuffer arena, buffer acquire/release/present ownership
    and damage tracking. Linux `/dev/fb0`, Android `SurfaceFlinger`-like
    compositors and Wayland/X11 compositors stay in userland and talk to
@@ -63,20 +63,20 @@ ABI. The plan for every other repository:
   userland as a library; the compositor (`wayland_compositor_rs`) is a
   *display policy* server and should live in `easy-os-userland/wayland` (or a
   separate repo), not in core `easy-os-coreland` — only the low-level
-  `virtio-gpu` device server belongs to core servers.
+  `virtio-gpud` device server belongs to core servers.
 
 ### unixulator (linuxserver)
 * Depend on `easy-os-kernel/easyrt` + `easy-svc`; port VFS lower to
   `vfsd` FsSession (`easy-svc::fs`); remove its own `virtio`-touching code
-  (use `virtio-blk`/`virtio-gpu`/`virtio-input`/`virtio-net` servers).
+  (use `virtio-blkd`/`virtio-gpud`/`virtio-inputd`/`virtio-netd` servers).
 * Startup argv/env from `easy-svc::startup`; `/dev/fb0` maps the arena Frame
   from `displayd` (same offsets) and forwards damage/present to `displayd`
   instead of launcher-named `fb0-buf` SharedPages.
 
 ### easy-os-darwulator
 * Add an easyos backend using `easyrt` (`easy_entry!`) + `easy-svc`:
-  startup page, `virtio-blk` for persistence, `virtio-gpu` for display,
-  `console`/`timer` services; no private startup protocol.
+  startup page, `virtio-blkd` for persistence, `virtio-gpud` for display,
+  `consoled`/`timerd` services; no private startup protocol.
 * Share `font`/raster/framebuffer primitives with andrulator (propose a
   `easy-gfx` crate in `easy-os-userland`).
 
@@ -86,21 +86,21 @@ ABI. The plan for every other repository:
   root-task/spawn_suspended pattern is replaced by `init` + startup page, the
   same as unixulator and compositors.
 * Replace the local virtio-blk driver in `crates/server/src/store.rs` with
-  the shared `virtio-blk` server (or `easy-virtio` HAL).
+  the shared `virtio-blkd` server (or `easy-virtio` HAL).
 * Display: use `displayd` (acquire framebuffer buffers, damage rectangles,
-  present) backed by `virtio-gpu`; share the same buffer/damage protocol as
+  present) backed by `virtio-gpud`; share the same buffer/damage protocol as
   unixulator's `/dev/fb0` path.
 * Replace `easyrt::region_create_scatter`/`cap_slot_named`/`build_startup_page`
   with `easy-svc` equivalents (startup page, Frame + `Page_Map` shared
   regions, capability slots from the manifest).
-* Use `console`/`timer` servers instead of direct `clock_millis`/`sleep`.
+* Use `consoled`/`timerd` servers instead of direct `clock_millis`/`sleep`.
 * Share font/raster with darwulator.
 
 ### easy-os-cube
-* `imagefs_rs` → retire in favour of `fs-image` (same CUBEIMG1 format,
-  shared FsSession protocol) or contribute CUBEIMG1 support to `fs-image`.
+* `imagefs_rs` → retire in favour of `imagefsd` (same CUBEIMG1 format,
+  shared FsSession protocol) or contribute CUBEIMG1 support to `imagefsd`.
 * `cube_rs` runtime/orchestration should spawn via `init`/`easy-svc::manifest`
   instead of its own `build_startup_page`/`spawn_suspended` sequence.
-* `desktop_rs/gpud` → use `virtio-gpu` server + `virtual display` client
-  library; `rngd` → use `virtio-rng` server.
+* `desktop_rs/gpud` → use `virtio-gpud` server + `virtual display` client
+  library; `rngd` → use `virtio-rngd` server.
 * Point `easyrt` at `easy-os-kernel` `main`.

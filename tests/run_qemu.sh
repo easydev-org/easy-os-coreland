@@ -2,11 +2,11 @@
 # run_qemu.sh — coreland QEMU integration test (x86_64 microvm, KVM).
 #
 # Boots the real seL4-aligned kernel with coreland's `init`, the base services
-# (store, console, timer, virtio-gpu, displayd) and the `capcheck` probe.
+# (stored, consoled, timerd, virtio-gpud, displayd) and the `capcheck` probe.
 # Exercises end to end:
 #   * manifest parse + service spawning by `init` (EASYSVM2);
 #   * startup page argv/env/cap slots;
-#   * Call/Reply to the timer service;
+#   * Call/Reply to the timerd service;
 #   * displayd OP_INFO/OP_ACQUIRE/OP_GET_FRAME: the arena Frame is returned as
 #     an seL4 extra capability, installed in the caller's receive slot,
 #     Page_Map'd into the caller's VSpace and written through (zero-copy).
@@ -31,18 +31,18 @@ echo "[qemu] building kernel ($K)"
 ( cd "$K" && bash build.sh >/dev/null )
 echo "[qemu] building coreland services"
 ( cd "$ROOT" && cargo build --release --workspace --target "$TGT" >/dev/null )
-cargo build --release -p capcheck -p bigsvc -p memcheck -p memmgr -p safecheck -p resilience -p bigpool -p dynchild -p zonemgr -p zoneprobe --target "$TGT" >/dev/null
+cargo build --release -p capcheck -p bigsvc -p memcheck -p memd -p safecheck -p resilience -p bigpool -p dynchild -p zoned -p zoneprobe --target "$TGT" >/dev/null
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init store console timer nameserver displayd virtio-gpu capcheck bigsvc memcheck memmgr safecheck resilience fs-image bigpool dynprobe dynchild vfsd vfsprobe virtio-net netstack platform zonemgr zoneprobe; do
+for b in init stored consoled timerd named displayd virtio-gpud capcheck bigsvc memcheck memd safecheck resilience imagefsd bigpool dynprobe dynchild vfsd vfsprobe virtio-netd netd platformd zoned zoneprobe; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" --check "$OUT/elfs" \
   2>&1 | sed 's/^/[qemu] /'
 # Build a small CUBEIMG1 rootfs blob (a disk content-store object, not
-# embedded in any ELF) and register it with the fs-image service.
+# embedded in any ELF) and register it with the imagefsd service.
 python3 - "$OUT/rootfs.img" <<'PYEOF'
 import struct, sys
 files = {b"/hello.txt": b"hello rootfs from the disk store\n", b"/dir/a.bin": bytes(range(256)) * 4,
@@ -80,11 +80,11 @@ img += b"\0" * (data_off - len(img)); img += blob
 open(sys.argv[1], "wb").write(img)
 PYEOF
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" \
-  --disk "$OUT/disk.img" --disk-blocks 65536 --rootfs "$OUT/rootfs.img" --rootfs-service fs-image "$OUT/elfs" \
+  --disk "$OUT/disk.img" --disk-blocks 65536 --rootfs "$OUT/rootfs.img" --rootfs-service imagefsd "$OUT/elfs" \
   2>&1 | sed 's/^/[qemu] /'
 
 # Run script executed either locally or in a KVM pod (paths relative to OUT).
-# QMP is used after boot to take a screendump of the virtio-gpu scanout and
+# QMP is used after boot to take a screendump of the virtio-gpud scanout and
 # verify displayd's presented buffer reached the host (issue #14).
 if [ "${Q35:-0}" = "1" ]; then
 cat > "$OUT/run.sh" <<RUN
@@ -271,6 +271,6 @@ if [ "${Q35:-0}" != "1" ] && [ "$SCANOUT_OK" = "1" ] && grep -aq "CAPCHECK_OK" "
   exit 0
 fi
 echo "--- serial tail ---"
-grep -a "\[init\]\|\[capcheck\]\|\[memcheck\]\|\[memmgr\]\|\[safecheck\]\|\[resilience\]\|\[bigpool\]\|CAPCHECK\|MEMCHECK\|SAFECHECK\|RESILIENCE\|BIGPOOL\|panic\|fail@" "$OUT/serial.log" | tail -30 || true
+grep -a "\[init\]\|\[capcheck\]\|\[memcheck\]\|\[memd\]\|\[safecheck\]\|\[resilience\]\|\[bigpool\]\|CAPCHECK\|MEMCHECK\|SAFECHECK\|RESILIENCE\|BIGPOOL\|panic\|fail@" "$OUT/serial.log" | tail -30 || true
 echo "QEMU_INTEGRATION_FAIL"
 exit 1

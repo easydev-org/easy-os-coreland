@@ -591,14 +591,14 @@ unsafe fn scan_virtio_devices() {
 
 /// virtio DeviceID for a service by its manifest name (virtio-* drivers).
 fn svc_virtio_did(name: &[u8]) -> u8 {
-    if name == b"virtio-net" { 1 }
-    else if name == b"virtio-blk" || name == b"store" { 2 }
-    else if name == b"virtio-serial" || name == b"virtio-console" { 3 }
-    else if name == b"virtio-rng" { 4 }
-    else if name == b"virtio-balloon" { 5 }
-    else if name == b"virtio-gpu" { 16 }
-    else if name == b"virtio-input" { 18 }
-    else if name == b"virtio-snd" { 25 }
+    if name == b"virtio-netd" { 1 }
+    else if name == b"virtio-blkd" || name == b"stored" { 2 }
+    else if name == b"virtio-seriald" || name == b"virtio-console" { 3 }
+    else if name == b"virtio-rngd" { 4 }
+    else if name == b"virtio-balloond" { 5 }
+    else if name == b"virtio-gpud" { 16 }
+    else if name == b"virtio-inputd" { 18 }
+    else if name == b"audiod" { 25 }
     else { 0 }
 }
 
@@ -1717,7 +1717,7 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         // Frame from it via IF_PLATFORM OP_DEVICE_BY_ID instead of init
         // wiring frames directly. They are appended to the startup cap list
         // after the service's declared caps.
-        if svc.name == b"platform" {
+        if svc.name == b"platformd" {
             let mut k = 0usize;
             for v in 0..VIRTIO_N {
                 if k >= 32 || ngranted >= granted.len() { break; }
@@ -1919,7 +1919,7 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         let mut acpi_ged_buf = [0u8; 96];
         let mut cap_base_buf = [0u8; 48];
         let mut pci_rids_buf = [0u8; 128];
-        if svc.name == b"platform" {
+        if svc.name == b"platformd" {
             // P6.24 unified device model: always emit PLATFORM_DEVS, listing
             // every virtio-mmio window (`did:off`) AND every virtio-pci
             // function (`did:p<rid>`) in one inventory.
@@ -2869,7 +2869,7 @@ fn main() -> ! {
         let mut store_idx: Option<usize> = None;
         for i in 0..n.min(MAX_SVC) {
             let (svc, _provides) = service(va, i, v2);
-            if svc.name == b"store" { store_idx = Some(i); continue; }
+            if svc.name == b"stored" { store_idx = Some(i); continue; }
             if !svc_ok[i] { continue; }
             if spawn_svc(&svc, &ifaces, nifaces, i).is_none() {
                 e::console_write(b"[init] spawn failed\n");
