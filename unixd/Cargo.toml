@@ -1,0 +1,13 @@
+[package]
+name = "unixd"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "unixd"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+easyrt = { workspace = true }
+easy-svc = { path = "../easy-svc" }

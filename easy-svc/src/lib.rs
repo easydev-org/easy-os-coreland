@@ -37,6 +37,7 @@ pub mod name;
 pub mod store;
 pub mod memmgr;
 pub mod timer;
+pub mod unixsock;
 pub mod initctl;
 
 pub use easyrt as rt;
@@ -63,6 +64,8 @@ pub mod errno {
     pub const EFBIG: u32 = 27;
     pub const EAGAIN: u32 = 11;
     pub const ETIMEDOUT: u32 = 110;
+    pub const EPIPE: u32 = 32;
+    pub const ECONNRESET: u32 = 104;
 }
 
 /// Well-known constants and reply envelope shared by all servers and clients.
@@ -106,6 +109,8 @@ pub mod proto {
     pub const IF_MEMMGR: u16 = 21;
     /// Platform mechanism service (device inventory / discovery).
     pub const IF_PLATFORM_IF: u16 = 22;
+    /// AF_UNIX socketpair + SCM_RIGHTS daemon (`unixd`, POSIX gap 10.5).
+    pub const IF_AF_UNIX: u16 = 25;
 
     /// seL4_FaultType tag values (MCS): Null=0, CapFault=1, UnknownSyscall=2,
     /// UserException=3, Timeout=5, VMFault=6. A `TCB_SetTimeoutEndpoint`
