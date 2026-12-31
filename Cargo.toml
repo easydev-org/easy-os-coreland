@@ -41,6 +41,7 @@ members = [
     "tests/vfsprobe",
     "tests/minixprobe",
     "tests/zoneprobe",
+    "tests/zonepolicyprobe",
     "tests/poweroff",
     "tests/archprobe",
     "tests/persistprobe",

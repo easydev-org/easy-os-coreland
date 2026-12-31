@@ -214,6 +214,13 @@ impl Server for ZoneSrv {
                 let pid = req.word(1);
                 reply(self.mgr.kill(z, pid, &mut self.ops).map(|_| 0))
             }
+            zone::OP_ZONE_PID_ALIVE => {
+                // zone-policy driver liveness: word0 = zone, word1 = pid.
+                if !admin { return reply(Err(errno::EACCES)); }
+                let z = req.word(0) as usize;
+                let pid = req.word(1);
+                reply(Ok(self.mgr.pid_alive(z, pid, &mut self.ops) as u64))
+            }
             zone::OP_STATUS => match self.mgr.status(req.word(0) as usize) {
                 Ok((live, quota, gen)) => reply(Ok((live as u64) | ((quota as u64) << 16) | ((gen as u64) << 48))),
                 Err(er) => reply(Err(er)),

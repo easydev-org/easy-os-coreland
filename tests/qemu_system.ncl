@@ -21,6 +21,7 @@ let zoned = import "../zoned/service.ncl" in
 let vmmd = import "../vmmd/service.ncl" in
 let vmmprobe = import "../tests/vmmprobe/service.ncl" in
 let zoneprobe = import "../tests/zoneprobe/service.ncl" in
+let zonepolicyprobe = import "../tests/zonepolicyprobe/service.ncl" in
 let vfsd = import "../vfsd/service.ncl" in
 let vfsprobe = import "../tests/vfsprobe/service.ncl" in
 let dynchild = import "../tests/dynchild/service.ncl" in
@@ -78,6 +79,10 @@ let dynchild = import "../tests/dynchild/service.ncl" in
     # zone manager probe (last: it spawns/kills dynamic instances): zone-ctl /
     # zone-admin-ctl spawn/kill/quota/gen.
     zoneprobe.apply { deps = ["zoned"] },
+    # easy-os-zone policy driver probe (P0-2): reconcile/self-heal over zoned
+    # OP_SPAWN/KILL/PID_ALIVE (2 replicas -> kill -> restart -> max_restarts ->
+    # unhealthy).
+    zonepolicyprobe.apply { deps = ["zoned"] },
     # vmmd protocol probe: ping / vm_create / vcpu_run (cpuid+hlt) / exitinfo / destroy.
     vmmprobe.apply { deps = ["vmmd"] },
   ],

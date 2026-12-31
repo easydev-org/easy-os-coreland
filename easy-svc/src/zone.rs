@@ -55,6 +55,10 @@ pub const OP_BIND_DOMAIN: u32 = 1022;
 /// Destroy a zone: kill its pids and tear down every DMA domain bound to it
 /// (P1.2 IOMMU domain x zone). Admin only.
 pub const OP_DESTROY_ZONE: u32 = 1023;
+/// Zone policy liveness query (easy-os-zone `zone-policy` driver):
+/// word0 = zone, word1 = pid -> reply 1 when the pid is still running (the
+/// `init` OP_WAIT result delegated through zoned), 0 otherwise. Admin only.
+pub const OP_ZONE_PID_ALIVE: u32 = 1028;
 /// Check a cross-zone edge (P1.7 SCM_RIGHTS / cross-zone name resolution):
 /// word0 = from_zone, word1 = to_zone -> reply 1 when the edge is declared
 /// (or same zone), else ENOSYS/0. Read-only (no admin right needed): a zone
@@ -208,6 +212,17 @@ impl ZoneMgr {
         Ok(killed)
     }
 
+    /// True while `pid` (owned by `zone`) is still running (delegated to the
+    /// `SpawnOps::alive` check). Unknown zone or pid -> false.
+    pub fn pid_alive(&self, zone: usize, pid: u64, ops: &mut dyn SpawnOps) -> bool {
+        if zone >= MAX_ZONES || !self.zones[zone].used { return false; }
+        let z = &self.zones[zone];
+        let mut owned = false;
+        for i in 0..z.npids as usize { if z.pids[i] == pid { owned = true; break; } }
+        if !owned { return false; }
+        ops.alive(pid)
+    }
+
     /// True when a cross-zone edge `from -> to` is declared (or same zone).
     pub fn edge_allowed(&self, from: u8, to: u8) -> bool {
         if from == to { return true; }
@@ -299,7 +314,7 @@ pub fn is_admin_op(op: u32) -> bool {
     matches!(op, OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG
         | OP_ROLLBACK_FRAG | OP_GEN | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_DECLARE
         | OP_BIND_DOMAIN | OP_DESTROY_ZONE | OP_ZONE_VM_CREATE | OP_ZONE_VM_RUN
-        | OP_ZONE_VM_DESTROY)
+        | OP_ZONE_VM_DESTROY | OP_ZONE_PID_ALIVE)
 }
 
 #[cfg(test)]

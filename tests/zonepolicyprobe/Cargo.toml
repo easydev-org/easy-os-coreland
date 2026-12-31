@@ -1,0 +1,15 @@
+[package]
+name = "zonepolicyprobe"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "zonepolicyprobe"
+path = "src/main.rs"
+
+[dependencies]
+easyrt = { workspace = true }
+easy-alloc = { path = "../../easy-alloc" }
+easy-svc = { path = "../../easy-svc" }
+easy-zone = { path = "../../../easy-os-zone/zone", default-features = false, features = ["alloc"] }
+zone-policy = { path = "../../../easy-os-zone/policy" }

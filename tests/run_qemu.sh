@@ -31,11 +31,11 @@ echo "[qemu] building kernel ($K)"
 ( cd "$K" && bash build.sh >/dev/null )
 echo "[qemu] building coreland services"
 ( cd "$ROOT" && cargo build --release --workspace --target "$TGT" >/dev/null )
-cargo build --release -p capcheck -p bigsvc -p memcheck -p memd -p safecheck -p resilience -p bigpool -p dynchild -p zoned -p zoneprobe -p vmmd -p vmmprobe --target "$TGT" >/dev/null
+cargo build --release -p capcheck -p bigsvc -p memcheck -p memd -p safecheck -p resilience -p bigpool -p dynchild -p zoned -p zoneprobe -p zonepolicyprobe -p vmmd -p vmmprobe --target "$TGT" >/dev/null
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init stored consoled timerd named displayd virtio-gpud capcheck bigsvc memcheck memd safecheck resilience imagefsd bigpool dynprobe dynchild vfsd vfsprobe virtio-netd netd platformd zoned zoneprobe vmmd vmmprobe; do
+for b in init stored consoled timerd named displayd virtio-gpud capcheck bigsvc memcheck memd safecheck resilience imagefsd bigpool dynprobe dynchild vfsd vfsprobe virtio-netd netd platformd zoned zoneprobe zonepolicyprobe vmmd vmmprobe; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
@@ -113,7 +113,8 @@ while kill -0 \$QPID 2>/dev/null; do
      && grep -aq "DYNCHILD_STARTUP_OK" serial.log 2>/dev/null \
      && grep -aq "VFSPROBE_OK" serial.log 2>/dev/null \
      && grep -aq "EASYOS_VMM_OK" serial.log 2>/dev/null \
-     && grep -aq "VMMPROBE_OK" serial.log 2>/dev/null; then
+     && grep -aq "VMMPROBE_OK" serial.log 2>/dev/null \
+     && grep -aq "ZONEPOLICYPROBE_OK" serial.log 2>/dev/null; then
     sleep 1
     break
   fi
@@ -151,7 +152,8 @@ while kill -0 \$QPID 2>/dev/null; do
      && grep -aq "BIGPOOL_OK" serial.log 2>/dev/null \
      && grep -aq "DYNPROBE_OK" serial.log 2>/dev/null \
      && grep -aq "VFSPROBE_OK" serial.log 2>/dev/null \
-     && grep -aq "DYNCHILD_STARTUP_OK" serial.log 2>/dev/null; then
+     && grep -aq "DYNCHILD_STARTUP_OK" serial.log 2>/dev/null \
+     && grep -aq "ZONEPOLICYPROBE_OK" serial.log 2>/dev/null; then
     # Let the host scanout flush settle before taking the screendump.
     sleep 0.5
     python3 - <<'PYQMP'
