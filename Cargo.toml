@@ -42,6 +42,7 @@ members = [
     "tests/zoneprobe",
     "tests/poweroff",
     "tests/archprobe",
+    "tests/vmmprobe",
 ]
 
 [profile.release]

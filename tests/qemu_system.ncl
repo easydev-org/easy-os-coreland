@@ -19,6 +19,7 @@ let bigpool = import "../tests/bigpool/service.ncl" in
 let dynprobe = import "../tests/dynprobe/service.ncl" in
 let zoned = import "../zoned/service.ncl" in
 let vmmd = import "../vmmd/service.ncl" in
+let vmmprobe = import "../tests/vmmprobe/service.ncl" in
 let zoneprobe = import "../tests/zoneprobe/service.ncl" in
 let vfsd = import "../vfsd/service.ncl" in
 let vfsprobe = import "../tests/vfsprobe/service.ncl" in
@@ -73,5 +74,7 @@ let dynchild = import "../tests/dynchild/service.ncl" in
     zoneprobe.apply { deps = ["zoned"] },
     # ring-3 VMM over the seL4 VCPU ABI (minimal guest: CPUID + HLT exits).
     vmmd.apply {},
+    # vmmd protocol probe: ping / vm_create / vcpu_run (cpuid+hlt) / exitinfo / destroy.
+    vmmprobe.apply { deps = ["vmmd"] },
   ],
 }

@@ -415,6 +415,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vmmprobe"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
 name = "zoned"
 version = "0.1.0"
 dependencies = [

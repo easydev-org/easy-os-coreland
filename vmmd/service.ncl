@@ -7,7 +7,7 @@ lib.mkService {
   name = "vmmd",
   version = "0.1.0",
   kind = "server",
-  provides = [],
+  provides = [ { kind = 24, name = "vmmd" } ],
   requires = [
     { kind = "own_ep" },
     { kind = "own_reply" },

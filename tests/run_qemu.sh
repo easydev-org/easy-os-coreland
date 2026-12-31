@@ -31,11 +31,11 @@ echo "[qemu] building kernel ($K)"
 ( cd "$K" && bash build.sh >/dev/null )
 echo "[qemu] building coreland services"
 ( cd "$ROOT" && cargo build --release --workspace --target "$TGT" >/dev/null )
-cargo build --release -p capcheck -p bigsvc -p memcheck -p memd -p safecheck -p resilience -p bigpool -p dynchild -p zoned -p zoneprobe -p vmmd --target "$TGT" >/dev/null
+cargo build --release -p capcheck -p bigsvc -p memcheck -p memd -p safecheck -p resilience -p bigpool -p dynchild -p zoned -p zoneprobe -p vmmd -p vmmprobe --target "$TGT" >/dev/null
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
   --target x86_64-unknown-linux-gnu >/dev/null
 
-for b in init stored consoled timerd named displayd virtio-gpud capcheck bigsvc memcheck memd safecheck resilience imagefsd bigpool dynprobe dynchild vfsd vfsprobe virtio-netd netd platformd zoned zoneprobe vmmd; do
+for b in init stored consoled timerd named displayd virtio-gpud capcheck bigsvc memcheck memd safecheck resilience imagefsd bigpool dynprobe dynchild vfsd vfsprobe virtio-netd netd platformd zoned zoneprobe vmmd vmmprobe; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
@@ -112,7 +112,8 @@ while kill -0 \$QPID 2>/dev/null; do
      && grep -aq "DYNPROBE_OK" serial.log 2>/dev/null \
      && grep -aq "DYNCHILD_STARTUP_OK" serial.log 2>/dev/null \
      && grep -aq "VFSPROBE_OK" serial.log 2>/dev/null \
-     && grep -aq "EASYOS_VMM_OK" serial.log 2>/dev/null; then
+     && grep -aq "EASYOS_VMM_OK" serial.log 2>/dev/null \
+     && grep -aq "VMMPROBE_OK" serial.log 2>/dev/null; then
     sleep 1
     break
   fi
@@ -256,7 +257,8 @@ if [ "${Q35:-0}" = "1" ] && grep -aq "DYNPROBE_OK" "$OUT/serial.log" \
    && grep -aq "RESILIENCE_OK" "$OUT/serial.log" \
    && grep -aq "BIGPOOL_OK" "$OUT/serial.log" \
    && grep -aq "ZONEPROBE_OK" "$OUT/serial.log" \
-   && grep -aq "EASYOS_VMM_OK" "$OUT/serial.log"; then
+   && grep -aq "EASYOS_VMM_OK" "$OUT/serial.log" \
+   && grep -aq "VMMPROBE_OK" "$OUT/serial.log"; then
   echo "QEMU_Q35_PASS"
   exit 0
 fi
@@ -269,7 +271,8 @@ if [ "${Q35:-0}" != "1" ] && [ "$SCANOUT_OK" = "1" ] && grep -aq "CAPCHECK_OK" "
    && grep -aq "DYNCHILD_STARTUP_OK" "$OUT/serial.log" \
    && grep -aq "VFSPROBE_OK" "$OUT/serial.log" \
    && grep -aq "ZONEPROBE_OK" "$OUT/serial.log" \
-   && grep -aq "EASYOS_VMM_OK" "$OUT/serial.log"; then
+   && grep -aq "EASYOS_VMM_OK" "$OUT/serial.log" \
+   && grep -aq "VMMPROBE_OK" "$OUT/serial.log"; then
   echo "QEMU_INTEGRATION_PASS"
   exit 0
 fi

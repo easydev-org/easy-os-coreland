@@ -1,5 +1,5 @@
 use easy_svc::service::{CapDecl, InterfaceDecl, ServiceDecl};
-pub const PROVIDES: &[InterfaceDecl] = &[];
+pub const PROVIDES: &[InterfaceDecl] = &[InterfaceDecl { kind: 24, name: b"vmmd" }];
 pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,
