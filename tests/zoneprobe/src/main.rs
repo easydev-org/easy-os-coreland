@@ -149,6 +149,16 @@ fn main() -> ! {
             let _ = vm;
             e::console_write(b"[zoneprobe] zone vm backend ok\n");
         }
+        // P0: the ZONE_PLAN startup env was applied by zoned at boot: zone 7
+        // has quota 3 and a VM (vmmd guest: cpuid at RIP 0 -> exit 10).
+        if call(admin, zone::OP_QUOTA, 7, &[]).value() != 3 { fail(b"zone plan quota"); }
+        let r = call(admin, zone::OP_ZONE_VM_RUN, 7, &[0]);
+        if r.is_err() {
+            if r.errno() != easy_svc::errno::ENOSYS { fail(b"zone plan vm run"); }
+        } else if r.value() != 10 {
+            fail(b"zone plan vm cpuid");
+        }
+        e::console_write(b"[zoneprobe] zone plan applied (quota 3, vm ok)\n");
         e::console_write(b"[zoneprobe] zone spawn/kill/quota/gen ok\n");
         e::console_write(b"ZONEPROBE_OK\n");
     }

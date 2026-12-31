@@ -84,7 +84,110 @@ impl VmmOps {
     fn destroy(&self, vm: u64) -> Result<u64, u32> { self.call(5, &[vm]) }
 }
 
+/// A zone record from the `ZONE_PLAN=` startup env (the easy-os-zone
+/// `zone-plan --zone-env` line format):
+///   `zone=<name>;preset=<p>;quota=<n>;services=<a,b>;dma=<rid,rid>;vm=<pages>`
+/// `|` separates zones.
+#[derive(Clone, Copy)]
+struct PlanZone {
+    idx: usize,
+    name: [u8; 32],
+    name_len: usize,
+    quota: u32,
+    vm_pages: u32,
+    svc_hashes: [u32; 8],
+    nsvc: usize,
+    dma: [u16; 8],
+    ndma: usize,
+}
+
+const EMPTY_PZ: PlanZone = PlanZone {
+    idx: 0, name: [0; 32], name_len: 0, quota: 0, vm_pages: 0,
+    svc_hashes: [0; 8], nsvc: 0, dma: [0; 8], ndma: 0,
+};
+
+fn hex_nib(c: u8) -> Option<u8> {
+    match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None }
+}
+fn dec_u64(b: &[u8]) -> u64 {
+    let mut v = 0u64;
+    for &c in b { if c.is_ascii_digit() { v = v.saturating_mul(10).saturating_add((c - b'0') as u64); } }
+    v
+}
+/// Parse one `ZONE_PLAN=` value into up to 8 zones (line format above).
+fn parse_zone_plan(buf: &[u8]) -> ([PlanZone; 8], usize) {
+    let mut out = [EMPTY_PZ; 8];
+    let mut n = 0usize;
+    for rec in buf.split(|&c| c == b'|') {
+        if n >= out.len() || rec.is_empty() { break; }
+        let mut z = EMPTY_PZ;
+        for field in rec.split(|&c| c == b';') {
+            if let Some(eq) = field.iter().position(|&c| c == b'=') {
+                let (k, v) = (&field[..eq], &field[eq + 1..]);
+                match k {
+                    b"idx" => z.idx = dec_u64(v) as usize,
+                    b"zone" => {
+                        let l = v.len().min(z.name.len());
+                        z.name[..l].copy_from_slice(&v[..l]);
+                        z.name_len = l;
+                    }
+                    b"quota" => z.quota = dec_u64(v) as u32,
+                    b"vm" => z.vm_pages = dec_u64(v) as u32,
+                    b"services" => {
+                        for s in v.split(|&c| c == b',') {
+                            if s.is_empty() || z.nsvc >= z.svc_hashes.len() { continue; }
+                            z.svc_hashes[z.nsvc] = easy_svc::name::name_hash(s);
+                            z.nsvc += 1;
+                        }
+                    }
+                    b"dma" => {
+                        for d in v.split(|&c| c == b',') {
+                            if d.is_empty() || z.ndma >= z.dma.len() { continue; }
+                            z.dma[z.ndma] = dec_u64(d) as u16;
+                            z.ndma += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if z.name_len != 0 { out[n] = z; n += 1; }
+    }
+    (out, n)
+}
+
 struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, vmm: VmmOps, admin: bool }
+
+/// Execute a parsed zone plan on startup (P0): per zone in order,
+/// SET_QUOTA (if quota != 0) -> SPAWN per service (name hash) -> BIND_DOMAIN
+/// per DMA rid -> ZONE_VM_CREATE (if vm pages > 0). Uses the same `zoned`
+/// handlers as the IPC ops; a failure in one step is logged and skipped.
+impl ZoneSrv {
+    fn apply_plan(&mut self, buf: &[u8]) -> usize {
+        let (zones, n) = parse_zone_plan(buf);
+        let mut applied = 0usize;
+        for zi in 0..n {
+            let z = zones[zi];
+            // The zone id is the plan's `idx` (0..=7); a record without it
+            // falls back to its position in the list.
+            let zid = if z.idx < 8 { z.idx } else { zi };
+            if z.quota != 0 { let _ = self.mgr.set_quota(zid, z.quota); }
+            for si in 0..z.nsvc {
+                let _ = self.mgr.spawn(zid, z.svc_hashes[si], &mut self.ops);
+            }
+            for di in 0..z.ndma {
+                let _ = self.mgr.bind_domain(zid as u8, z.dma[di]);
+            }
+            if z.vm_pages != 0 && self.vmm.ping() {
+                if let Ok(vm) = self.vmm.create(z.vm_pages as u64) {
+                    let _ = self.mgr.set_zone_vm(zid, vm);
+                }
+            }
+            applied += 1;
+        }
+        applied
+    }
+}
 
 fn reply(r: Result<u64, u32>) -> session::Action {
     session::Action::Reply(session::reply_result(r))
@@ -230,9 +333,33 @@ fn main() -> ! {
             e::console_write(b"[zoned] missing caps\n");
             e::exit(1);
         }
-        let srv = ZoneSrv { mgr: ZoneMgr::new(), ops: InitOps { ep: ctl_ep },
-                            plat: PlatOps { ep: plat_ep }, vmm: VmmOps { ep: vmm_ep },
-                            admin: false };
+        let mut srv = ZoneSrv { mgr: ZoneMgr::new(), ops: InitOps { ep: ctl_ep },
+                                plat: PlatOps { ep: plat_ep }, vmm: VmmOps { ep: vmm_ep },
+                                admin: false };
+        // P0: execute the zone plan from the ZONE_PLAN startup env (generated
+        // by easy-os-zone `zone-plan --zone-env`), if present.
+        let mut pbuf = [0u8; 512];
+        let mut plen = 0usize;
+        for i in 0..32 {
+            let mut b = [0u8; 512];
+            let n = startup::env(i, &mut b);
+            if n == 0 { break; }
+            if let Some(rest) = b[..n].strip_prefix(b"ZONE_PLAN=") {
+                let l = rest.len().min(pbuf.len());
+                pbuf[..l].copy_from_slice(&rest[..l]);
+                plen = l;
+                break;
+            }
+        }
+        if plen > 0 {
+            let n = srv.apply_plan(&pbuf[..plen]);
+            e::console_write(b"[zoned] applied zone plan: ");
+            let mut d = [0u8; 8]; let mut m = 0usize; let mut v = n as u64;
+            if v == 0 { d[0] = b'0'; m = 1; }
+            while v > 0 { d[m] = b'0' + (v % 10) as u8; m += 1; v /= 10; }
+            while m > 0 { m -= 1; e::console_put(d[m]); }
+            e::console_write(b" zone(s)\n");
+        }
         session::serve(ep, reply_cap, srv);
     }
 }

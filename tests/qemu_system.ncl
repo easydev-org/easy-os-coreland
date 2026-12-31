@@ -61,7 +61,9 @@ let dynchild = import "../tests/dynchild/service.ncl" in
     # (P3.1 zone VM backend).
     vmmd.apply {},
     # coreland zone manager (mechanism): zone-ctl/zone-admin-ctl over init.
-    zoned.apply {},
+    # ZONE_PLAN (easy-os-zone `zone-plan --zone-env` line format) is applied
+    # at startup: zone 7 gets quota 3 + a vmmd VM (1 guest page).
+    zoned.apply { env = [ "ZONE_PLAN=idx=7;zone=plan-7;preset=vm;quota=3;services=;dma=;vm=1" ] },
     # issue #10 probe: IF_INIT_CTL dynamic OP_SPAWN / OP_WAIT / OP_KILL.
     dynprobe.apply { deps = ["timerd", "displayd", "named", "netd", "platformd"] },
     # issue #15 spawn-with-startup-strings child (idle unless spawned with marker)

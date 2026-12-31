@@ -211,16 +211,22 @@ impl VmmSrv {
         match op {
             OP_PING => PING_MAGIC,
             OP_VM_CREATE => {
-                if self.n >= self.vms.len() { return u64::MAX; }
+                if self.vms.iter().all(|v| v.vcpu != 0) { return u64::MAX; }
                 #[cfg(target_arch = "x86_64")]
                 {
                     // Default guest: `cpuid` at RIP 0 (the code page starts as
                     // 0F A2) + `hlt` at RIP 2 (the rest of the page is 0xF4).
                     let vm = unsafe { build_vm(w0.max(1), [0x0F, 0xA2]) };
-                    let idx = self.n as u64;
-                    self.vms[self.n] = vm;
-                    self.n += 1;
-                    idx
+                    // Reuse the lowest free slot so a destroyed VM's index can
+                    // be reused (vmmprobe assumes consecutive indices only for
+                    // fresh slots).
+                    let slot = match self.vms.iter().position(|v| v.vcpu == 0) {
+                        Some(i) => i,
+                        None => return u64::MAX,
+                    };
+                    self.vms[slot] = vm;
+                    if slot >= self.n { self.n = slot + 1; }
+                    slot as u64
                 }
                 #[cfg(not(target_arch = "x86_64"))]
                 { let _ = w0; u64::MAX }
