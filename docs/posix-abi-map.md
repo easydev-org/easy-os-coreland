@@ -45,6 +45,21 @@
 | inotify | `inotify_init1/add_watch/rm_watch(294/254/255)` | linuxserver 用户态（无内核 inotify） | ✅ 用户态 |
 | 其他 | `fcntl(72)` `statfs/fstatfs(137/138)` | linuxserver 用户态 | ✅ |
 
+## 2b. 机制层交付清单（P3.2，linuxserver 接入前的“统一机制”）
+
+> 只改 coreland/kernel；linuxserver（unixulator）与 cube 不在本仓库，接入是后续。
+> 每一项都有 host 单测（`easy-svc` lib tests 51/0）或 QEMU 回归。
+
+| Linux 语义 | easyos 机制（coreland） | 位置 | 测试 |
+|---|---|---|---|
+| futex 等待 + 超时 | `easy-svc::futex::FutexWaiter::wait` / `wait_sleep` / `wait_mcs`；`FutexWait` 状态机（wake 优先于超时） | `easy-svc/src/futex.rs` | host `futex` 单测；`mcs_timeout_classification` |
+| file-backed mmap | `easy-svc::filemap::FileMap`：4 KiB Frame 映射 + `load`/`flush` 文件页 + `frame_cap` 跨任务共享（零拷贝） | `easy-svc/src/filemap.rs` | host `filemap` 单测（对齐/边界/脏标记） |
+| 持久可写 FS | `easy-svc::fs::persist` + `OP_SYNC_OVERLAY`/`OP_RESTORE_OVERLAY` + `vfsd::Overlay::sync_to_lower`/`restore_from_lower`；`vfsd` 启动自动 restore | `easy-svc/src/fs.rs`、`vfsd/src/lib.rs`、`vfsd/src/main.rs` | host `sync_then_restore_roundtrip`/`overlay_sync_restore_roundtrip`；QEMU `PERSIST_SMOKE_PASS` |
+| SCM_RIGHTS / fd 传递 | `easy-svc::futex::ScmRights`：fd 列表 pack/unpack/take_one + `from_frame`/`frame_cap`（Frame cap 经 seL4 extra cap 传递）；`ScmRights` 容量 = `MSG_MAX_EXTRA_CAPS`(3) | `easy-svc/src/futex.rs` | host `scm_rights_pack_unpack_roundtrip` |
+| 跨 zone 信号/cap 解析 | `easy-svc::name::zone_name_hash`（`zone::name`）+ `NameClient::register_in_zone`/`resolve_in_zone`/`unregister_in_zone`；`ZoneMgr::declare_edge`/`edge_allowed`（manifest 声明的跨 zone 边）+ `zoned` `OP_DECLARE` | `easy-svc/src/name.rs`、`easy-svc/src/zone.rs`、`zoned/src/main.rs` | host `zone_qualified_names_are_distinct`、`cross_zone_edges_are_opt_in` |
+| IOMMU 域 × zone | `platformd` `OP_DOMAIN_DESTROY`；`zoned` `OP_BIND_DOMAIN`/`OP_DESTROY_ZONE`（zone 退出销毁域 + IOTLB 失效） | `platformd`、`zoned`、`easy-svc/src/zone.rs` | host `zone_domains_are_bound_and_cleared`；QEMU microvm/q35 `ZONEPROBE_OK` |
+| 阻塞 sleep | `timerd` `OP_SLEEP_MS` 用 `yield_now`（调度器等待，不 busy-spin） | `timerd/src/lib.rs` | host `sleep_waits_for_deadline` |
+
 ## 3. 缺口与优先级（对应 P3-PLAN §10.2–10.6）
 
 1. **futex 超时/等待队列**（10.3）：目前 linuxserver 用 Notification + yield 轮询；缺“带超时的等待”原语（kernel MCS `tcb_set_timeout_endpoint` 存在，可接 timerd Notification）。

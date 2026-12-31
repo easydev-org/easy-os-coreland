@@ -147,6 +147,88 @@ impl FutexWaiter {
     }
 }
 
+/// SCM_RIGHTS-style capability passing (POSIX gap 10.5, cross-zone cap
+/// transfer). A Unix socket `sendmsg` with `SCM_RIGHTS` carries one or more
+/// file descriptors; on easyos each fd is a capability (e.g. a Frame cap for a
+/// shared mapping, or an endpoint). seL4 transfers capabilities as extra caps
+/// on an IPC (`call_with_caps`/`reply_caps`), installed into the receiver's
+/// receive slot(s). This module holds the host-testable state machine and the
+/// wire helpers:
+///   * [`ScmRights::pack`] encodes a list of capability slot ids into MR words
+///     (the receiver resolves each slot against its own CSpace);
+///   * [`ScmRights::unpack`] decodes the received words back to slot ids;
+///   * [`ScmRights::take_one`] pops the next fd (SCM_RIGHTS delivers fds in
+///     order; the receiver installs each into its fd table);
+///   * [`ScmRights::from_frame`] / [`ScmRights::frame_cap`] carry the shared
+///     Frame capability of an `easy-svc::filemap::FileMap` (zero-copy shared
+///     mapping across processes).
+///
+/// The actual seL4 capability transfer is the caller's IPC (`reply_caps` with
+/// `caps = &[slot]`); this type only encodes/decodes the fd list.
+pub struct ScmRights {
+    fds: [u64; MAX_SCM_FDS],
+    n: usize,
+}
+
+/// Maximum fds in one SCM_RIGHTS message (seL4 `MSG_MAX_EXTRA_CAPS` = 3 extra
+/// caps per IPC; a larger list is sent in several messages).
+pub const MAX_SCM_FDS: usize = 3;
+
+impl ScmRights {
+    pub const fn new() -> Self { ScmRights { fds: [0; MAX_SCM_FDS], n: 0 } }
+
+    /// Append one fd (capability slot id). Returns false when the list is full.
+    pub fn push(&mut self, fd: u64) -> bool {
+        if self.n >= MAX_SCM_FDS { return false; }
+        self.fds[self.n] = fd;
+        self.n += 1;
+        true
+    }
+
+    /// Pop the next fd in order (SCM_RIGHTS delivery order).
+    pub fn take_one(&mut self) -> Option<u64> {
+        if self.n == 0 { return None; }
+        let v = self.fds[0];
+        for i in 1..self.n { self.fds[i - 1] = self.fds[i]; }
+        self.n -= 1;
+        Some(v)
+    }
+
+    pub fn len(&self) -> usize { self.n }
+    pub fn is_empty(&self) -> bool { self.n == 0 }
+
+    /// Encode the fd list into MR words: word0 = count, word1.. = fd slot ids.
+    /// Returns the number of words written (1 + n).
+    pub fn pack(&self, out: &mut [u64]) -> usize {
+        if out.is_empty() { return 0; }
+        out[0] = self.n as u64;
+        let k = self.n.min(out.len() - 1);
+        for i in 0..k { out[1 + i] = self.fds[i]; }
+        k + 1
+    }
+
+    /// Decode MR words produced by `pack`. A count larger than the buffer or
+    /// than `MAX_SCM_FDS` is clamped to the available words (the sender must
+    /// split larger lists into several messages).
+    pub fn unpack(words: &[u64]) -> ScmRights {
+        let mut r = ScmRights::new();
+        if words.is_empty() { return r; }
+        let n = (words[0] as usize).min(words.len() - 1).min(MAX_SCM_FDS);
+        for i in 0..n { r.push(words[1 + i]); }
+        r
+    }
+
+    /// Carry the shared Frame capability of a `FileMap` (zero-copy mapping).
+    pub fn from_frame(frame_cap: u64) -> ScmRights {
+        let mut r = ScmRights::new();
+        r.push(frame_cap);
+        r
+    }
+    /// The first fd when it is a Frame capability (or 0).
+    pub fn frame_cap(&self) -> u64 { if self.n > 0 { self.fds[0] } else { 0 } }
+}
+impl Default for ScmRights { fn default() -> Self { Self::new() } }
+
 /// Re-check the futex word at `addr` (u32) against `expected`.
 /// SAFETY: `addr` must point to a mapped, aligned u32 the caller owns.
 pub unsafe fn word_matches(addr: *const u32, expected: u32) -> bool {
@@ -210,6 +292,40 @@ mod tests {
         let fw = FutexWait::new(10);
         assert_eq!(fw.classify(false, 10), Some(WaitResult::TimedOut));
         assert_eq!(fw.classify(true, 10), Some(WaitResult::Woken));
+    }
+
+    #[test]
+    fn scm_rights_pack_unpack_roundtrip() {
+        let mut r = ScmRights::new();
+        assert!(r.push(7));
+        assert!(r.push(9));
+        assert_eq!(r.len(), 2);
+        let mut w = [0u64; 4];
+        let n = r.pack(&mut w);
+        assert_eq!(n, 3);
+        assert_eq!(w[0], 2);
+        let mut d = ScmRights::unpack(&w[..n]);
+        assert_eq!(d.take_one(), Some(7));
+        assert_eq!(d.take_one(), Some(9));
+        assert_eq!(d.take_one(), None);
+        assert!(d.is_empty());
+        // Full list (MAX_SCM_FDS = 3 extra caps per IPC).
+        let mut f = ScmRights::new();
+        assert!(f.push(1)); assert!(f.push(2)); assert!(f.push(3));
+        assert!(!f.push(4));
+        let mut w2 = [0u64; 8];
+        let n2 = f.pack(&mut w2);
+        assert_eq!(n2, 4);
+        let d2 = ScmRights::unpack(&w2[..n2]);
+        assert_eq!(d2.len(), 3);
+        // Oversized count is clamped to the available words.
+        let bad = [9u64, 5, 6];
+        let d3 = ScmRights::unpack(&bad);
+        assert_eq!(d3.len(), 2);
+        // Frame capability carry (zero-copy shared mapping).
+        let fm = ScmRights::from_frame(0x44);
+        assert_eq!(fm.frame_cap(), 0x44);
+        assert_eq!(fm.len(), 1);
     }
 
     #[test]
