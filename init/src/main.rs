@@ -2246,7 +2246,10 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
     // Reset per-dynamic init state.
     SVC_ST[idx].restarts = 0;
     SVC_ST[idx].img_n = 0;
-    SVC_ST[idx].arena = 0;
+    // Keep SVC_ST[idx].arena: reclaim_service() revoked its children, so the
+    // slot's arena untyped is empty again and can be reused; retyping a fresh
+    // arena per spawn exhausted init's boot untyped after a few spawn/kill
+    // cycles (zoneprobe + dynprobe).
     SVC_ST[idx].tcb = 0;
     SVC_ST[idx].present = false;
     let fs_cap = caps_in.first().copied().unwrap_or(0);

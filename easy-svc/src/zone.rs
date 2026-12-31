@@ -1,0 +1,231 @@
+//! `zonemgr` (zone manager) wire protocol — coreland mechanism layer.
+//!
+//! A zone is an isolation boundary in ring 3 (capability isolation + its own
+//! address space + a supervised subtree). The zone manager is the coreland
+//! service that owns **zone bookkeeping** and delegates actual task creation
+//! to `init`'s `IF_INIT_CTL` (`OP_SPAWN`/`OP_WAIT`/`OP_KILL`), so there is
+//! still exactly one spawner (seL4 root task = `init`).
+//!
+//! Two endpoints are exposed (see `docs/zone.md`):
+//!   * `zone-ctl`       (interface kind [`IF_ZONE_CTL`])  — every service in
+//!     the zone: `OP_SPAWN`/`OP_KILL`/`OP_STATUS`.
+//!   * `zone-admin-ctl` (interface kind [`IF_ZONE_ADMIN`]) — only services the
+//!     zone declares as admin: `OP_SET_QUOTA`/`OP_QUOTA`/`OP_SUBZONE`/
+//!     `OP_RECONCILE`/`OP_UPDATE_FRAG`/`OP_ROLLBACK_FRAG`/`OP_GEN`.
+//!
+//! Privileged ops on the plain endpoint are denied (errno `EACCES`), matching
+//! the policy in `docs/zone.md`.
+//!
+//! Zone manager state (host-testable, in this module):
+//!   * a fixed table of zones, each with a dynamic-instance quota and the list
+//!     of pids it owns;
+//!   * `spawn(zone, name_hash, ...)`: enforce the zone quota, call the
+//!     injected `spawn_fn`, record the pid under the zone;
+//!   * `kill(zone, pid)`: only pids owned by the zone; call `kill_fn`;
+//!   * `status(zone)`: `(live, quota, generation)`.
+
+#![allow(dead_code)]
+
+use crate::errno;
+
+/// Interface kind for the zone control endpoint (every service in the zone).
+pub const IF_ZONE_CTL: u16 = 13;
+/// Interface kind for the zone admin endpoint (declared admins only).
+/// NOTE: `IF_ZONE_ADMIN` in `proto` is 13 as well; the admin endpoint uses a
+/// distinct kind so a manifest can grant both. Kept here for clarity.
+pub const IF_ZONE_ADMIN_CTL: u16 = 23;
+
+pub const OP_PING: u32 = 1000;
+pub const OP_RECONCILE: u32 = 1001;
+pub const OP_STATUS: u32 = 1012;
+pub const OP_DECLARE: u32 = 1013;
+pub const OP_SUBZONE: u32 = 1014;
+pub const OP_SET_QUOTA: u32 = 1015;
+pub const OP_QUOTA: u32 = 1016;
+pub const OP_UPDATE_FRAG: u32 = 1017;
+pub const OP_ROLLBACK_FRAG: u32 = 1018;
+pub const OP_GEN: u32 = 1019;
+pub const OP_SPAWN: u32 = 1010;
+pub const OP_KILL: u32 = 1011;
+pub const OP_MEM_QUOTA: u32 = 1020;
+pub const OP_SET_MEM_QUOTA: u32 = 1021;
+
+/// Maximum zones and dynamic instances per zone (matches docs/zone.md).
+pub const MAX_ZONES: usize = 8;
+pub const MAX_DYN: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Zone {
+    pub used: bool,
+    pub quota: u32,       // 0 = unlimited
+    pub live: u32,
+    pub generation: u32,
+    pub pids: [u64; MAX_DYN],
+    pub npids: u8,
+}
+
+const EMPTY_ZONE: Zone = Zone {
+    used: false, quota: 0, live: 0, generation: 0, pids: [0; MAX_DYN], npids: 0,
+};
+
+/// Zone manager state. Pure logic: the actual spawn/kill is delegated to
+/// `init` through the `SpawnOps` trait, so this is host-testable.
+pub struct ZoneMgr {
+    zones: [Zone; MAX_ZONES],
+}
+
+/// Delegated task creation (implemented over `IF_INIT_CTL` in `main.rs`,
+/// mocked in host tests).
+pub trait SpawnOps {
+    /// Spawn a manifest service by name hash; returns the dynamic pid.
+    fn spawn(&mut self, name_hash: u32) -> Result<u64, u32>;
+    /// Kill a dynamic pid.
+    fn kill(&mut self, pid: u64) -> Result<(), u32>;
+    /// True when the pid is still running.
+    fn alive(&mut self, pid: u64) -> bool;
+}
+
+impl ZoneMgr {
+    pub const fn new() -> ZoneMgr {
+        ZoneMgr { zones: [EMPTY_ZONE; MAX_ZONES] }
+    }
+
+    fn find_or_create(&mut self, zone: usize) -> Option<&mut Zone> {
+        if zone >= MAX_ZONES { return None; }
+        if !self.zones[zone].used {
+            self.zones[zone] = EMPTY_ZONE;
+            self.zones[zone].used = true;
+        }
+        Some(&mut self.zones[zone])
+    }
+
+    /// Spawn a service in `zone`; the zone's quota (0 = unlimited) limits the
+    /// number of live dynamic instances. Declared services are always allowed
+    /// (`quota` only applies to dynamic instances recorded here).
+    pub fn spawn(&mut self, zone: usize, name_hash: u32, ops: &mut dyn SpawnOps) -> Result<u64, u32> {
+        let z = self.find_or_create(zone).ok_or(errno::EINVAL)?;
+        // Reap dead pids first so the quota counts only live instances.
+        let mut live = 0u32;
+        let mut i = 0usize;
+        while (i as u8) < z.npids {
+            let pid = z.pids[i];
+            if pid != 0 && ops.alive(pid) { live += 1; }
+            i += 1;
+        }
+        if z.quota != 0 && live >= z.quota { return Err(errno::ENOSPC); }
+        let pid = ops.spawn(name_hash)?;
+        if (z.npids as usize) < MAX_DYN {
+            z.pids[z.npids as usize] = pid;
+            z.npids += 1;
+        }
+        z.live = live + 1;
+        Ok(pid)
+    }
+
+    /// Kill a pid owned by `zone` (a pid from another zone is `EACCES`).
+    pub fn kill(&mut self, zone: usize, pid: u64, ops: &mut dyn SpawnOps) -> Result<(), u32> {
+        if zone >= MAX_ZONES { return Err(errno::EINVAL); }
+        if !self.zones[zone].used { return Err(errno::EACCES); }
+        let z = &mut self.zones[zone];
+        let mut found = false;
+        let mut i = 0usize;
+        while (i as u8) < z.npids {
+            if z.pids[i] == pid { z.pids[i] = 0; found = true; }
+            i += 1;
+        }
+        if !found { return Err(errno::EACCES); }
+        ops.kill(pid)?;
+        if z.live > 0 { z.live -= 1; }
+        Ok(())
+    }
+
+    /// `(live, quota, generation)` of `zone`.
+    pub fn status(&self, zone: usize) -> Result<(u32, u32, u32), u32> {
+        if zone >= MAX_ZONES || !self.zones[zone].used { return Err(errno::EINVAL); }
+        let z = &self.zones[zone];
+        Ok((z.live, z.quota, z.generation))
+    }
+
+    pub fn set_quota(&mut self, zone: usize, quota: u32) -> Result<(), u32> {
+        let z = self.find_or_create(zone).ok_or(errno::EINVAL)?;
+        z.quota = quota;
+        Ok(())
+    }
+    pub fn quota(&self, zone: usize) -> Result<u32, u32> {
+        if zone >= MAX_ZONES || !self.zones[zone].used { return Err(errno::EINVAL); }
+        Ok(self.zones[zone].quota)
+    }
+    /// Bump the zone's fragment generation (hot fragment update / rollback).
+    pub fn bump_gen(&mut self, zone: usize) -> Result<u32, u32> {
+        let z = self.find_or_create(zone).ok_or(errno::EINVAL)?;
+        z.generation += 1;
+        Ok(z.generation)
+    }
+    pub fn gen(&self, zone: usize) -> Result<u32, u32> {
+        if zone >= MAX_ZONES || !self.zones[zone].used { return Err(errno::EINVAL); }
+        Ok(self.zones[zone].generation)
+    }
+}
+
+/// True when `op` is a privileged admin op (only on `zone-admin-ctl`).
+pub fn is_admin_op(op: u32) -> bool {
+    matches!(op, OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG
+        | OP_ROLLBACK_FRAG | OP_GEN | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_DECLARE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockOps { next: u64, alive: [u64; 8], n: usize }
+    impl MockOps {
+        fn new() -> MockOps { MockOps { next: 100, alive: [0; 8], n: 0 } }
+    }
+    impl SpawnOps for MockOps {
+        fn spawn(&mut self, _h: u32) -> Result<u64, u32> {
+            let p = self.next; self.next += 1;
+            if self.n < 8 { self.alive[self.n] = p; self.n += 1; }
+            Ok(p)
+        }
+        fn kill(&mut self, pid: u64) -> Result<(), u32> {
+            for a in self.alive.iter_mut() { if *a == pid { *a = 0; } }
+            Ok(())
+        }
+        fn alive(&mut self, pid: u64) -> bool { self.alive.iter().any(|&a| a == pid) }
+    }
+
+    #[test]
+    fn zone_spawn_quota_and_kill() {
+        let mut z = ZoneMgr::new();
+        let mut ops = MockOps::new();
+        z.set_quota(0, 2).unwrap();
+        let p1 = z.spawn(0, 1, &mut ops).unwrap();
+        let p2 = z.spawn(0, 2, &mut ops).unwrap();
+        assert_ne!(p1, p2);
+        // Quota 2 reached -> ENOSPC.
+        assert_eq!(z.spawn(0, 3, &mut ops), Err(errno::ENOSPC));
+        assert_eq!(z.status(0).unwrap().0, 2);
+        // Kill one, then spawn succeeds again.
+        z.kill(0, p1, &mut ops).unwrap();
+        let p3 = z.spawn(0, 4, &mut ops).unwrap();
+        assert_ne!(p3, p1);
+        // Killing a pid from another zone is EACCES.
+        assert_eq!(z.kill(1, p2, &mut ops), Err(errno::EACCES));
+        // Unlimited zone (quota 0).
+        z.set_quota(1, 0).unwrap();
+        for i in 0..5 { z.spawn(1, 10 + i, &mut ops).unwrap(); }
+        assert_eq!(z.quota(1).unwrap(), 0);
+    }
+
+    #[test]
+    fn zone_generation_and_admin_ops() {
+        let mut z = ZoneMgr::new();
+        assert_eq!(z.bump_gen(2).unwrap(), 1);
+        assert_eq!(z.bump_gen(2).unwrap(), 2);
+        assert_eq!(z.gen(2).unwrap(), 2);
+        assert_eq!(z.status(2).unwrap().2, 2);
+        assert!(is_admin_op(OP_SET_QUOTA));
+        assert!(!is_admin_op(OP_SPAWN));
+        assert!(!is_admin_op(OP_STATUS));
+    }
+}

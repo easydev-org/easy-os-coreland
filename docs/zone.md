@@ -31,7 +31,15 @@ ownership checks. A zone is the combination of:
 - A cross-zone edge is explicit: `wants=zone::name` resolves to the provider of
   `name` in `zone`. `init` wires the edge only because the manifest declared it.
 
-## Zone manager (`zonemgr_rs`)
+## Zone manager (`zonemgr`, coreland crate)
+
+`zonemgr` is the coreland implementation of the zone manager mechanism:
+`easy-svc/src/zone.rs` holds the host-testable zone state (`ZoneMgr`: per-zone
+dynamic-instance quota, pid ownership, fragment generation) and the wire op
+codes; `zonemgr/` is the ring-3 service that delegates actual task creation to
+`init`'s `IF_INIT_CTL` (`OP_SPAWN`/`OP_WAIT`/`OP_KILL`), so there is still
+exactly one spawner. `tests/zoneprobe` is the QEMU regression (zone-ctl /
+zone-admin-ctl PING, quota, spawn/kill, cross-zone kill denied, generation).
 
 The manager reads its fragment, spawns/reconciles the zone's services and
 supervises them (fault delegation). It exposes two endpoints:

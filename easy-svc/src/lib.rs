@@ -21,6 +21,7 @@ pub mod meta;
 
 pub mod caps;
 pub mod ipc;
+pub mod zone;
 pub mod session;
 pub mod startup;
 pub mod fs;

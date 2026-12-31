@@ -17,6 +17,8 @@ let safecheck = import "../tests/safecheck/service.ncl" in
 let resilience = import "../tests/resilience/service.ncl" in
 let bigpool = import "../tests/bigpool/service.ncl" in
 let dynprobe = import "../tests/dynprobe/service.ncl" in
+let zonemgr = import "../zonemgr/service.ncl" in
+let zoneprobe = import "../tests/zoneprobe/service.ncl" in
 let vfsd = import "../vfsd/service.ncl" in
 let vfsprobe = import "../tests/vfsprobe/service.ncl" in
 let dynchild = import "../tests/dynchild/service.ncl" in
@@ -52,6 +54,8 @@ let dynchild = import "../tests/dynchild/service.ncl" in
     # (issue #6/#36: the old 4096-slot table capped growth at ~16 MiB).
     memmgr.apply { options = { pool_bits = 25 } },
     capcheck.apply { deps = ["displayd", "timer", "fs-image"] },
+    # coreland zone manager (mechanism): zone-ctl/zone-admin-ctl over init.
+    zonemgr.apply {},
     # issue #10 probe: IF_INIT_CTL dynamic OP_SPAWN / OP_WAIT / OP_KILL.
     dynprobe.apply { deps = ["timer", "displayd", "nameserver", "netstack", "platform"] },
     # issue #15 spawn-with-startup-strings child (idle unless spawned with marker)
@@ -63,5 +67,8 @@ let dynchild = import "../tests/dynchild/service.ncl" in
     safecheck.apply { deps = ["memmgr", "timer"] },
     # fault-supervision / IF_INIT_CTL probe: faults once, init respawns it.
     resilience.apply {},
+    # zone manager probe (last: it spawns/kills dynamic instances): zone-ctl /
+    # zone-admin-ctl spawn/kill/quota/gen.
+    zoneprobe.apply { deps = ["zonemgr"] },
   ],
 }

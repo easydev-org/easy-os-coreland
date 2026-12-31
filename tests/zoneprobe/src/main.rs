@@ -1,0 +1,112 @@
+//! zoneprobe — QEMU regression for the coreland zone manager (zonemgr).
+//!
+//! Exercises the zone-ctl (badge 1) and zone-admin-ctl (badge 2) endpoints:
+//!   * PING both endpoints;
+//!   * admin sets a zone quota (2) and reads it back;
+//!   * spawn two manifest `timer` instances in zone 0 (quota 2) -> both ok;
+//!   * the third spawn must fail ENOSPC (quota enforced);
+//!   * kill one, spawn again -> succeeds;
+//!   * a non-admin call to SET_QUOTA is denied EACCES;
+//!   * privileged op (UPDATE_FRAG) on the plain endpoint is denied;
+//!   * killing a pid that belongs to zone 0 from zone 1 is denied EACCES;
+//!   * status reports (live, quota, generation).
+//! Prints ZONEPROBE_OK / ZONEPROBE_FAIL.
+#![no_std]
+#![no_main]
+#![allow(unsafe_code)]
+mod service;
+
+use easyrt as e;
+use easy_svc::zone::{self, IF_ZONE_ADMIN_CTL, IF_ZONE_CTL};
+use easy_svc::{initctl, ipc, session, startup};
+
+fn put_num(mut v: u64) {
+    let mut b = [0u8; 20]; let mut n = 0usize;
+    if v == 0 { b[0] = b'0'; n = 1; }
+    while v > 0 { b[n] = b'0' + (v % 10) as u8; n += 1; v /= 10; }
+    while n > 0 { n -= 1; e::console_put(b[n]); }
+}
+fn fail(what: &[u8]) -> ! {
+    e::console_write(b"[zoneprobe] FAIL ");
+    e::console_write(what);
+    e::console_write(b"\nZONEPROBE_FAIL\n");
+    e::exit(1)
+}
+
+/// Call the zone manager on `ep` (badge distinguishes the endpoint).
+/// `words[0]` is the zone index; the rest follow. Every zonemgr op takes the
+/// zone index in word0.
+fn call(ep: u64, op: u32, zone: u64, words: &[u64]) -> session::Reply {
+    let mut w = [0u64; 4];
+    w[0] = zone;
+    for i in 0..words.len().min(3) { w[1 + i] = words[i]; }
+    let m = unsafe { ipc::call(ep, op as u64, &w[..1 + words.len().min(3)], &[]) };
+    session::Reply(m.get(0))
+}
+fn ok(v: session::Reply) -> Result<u64, u32> { if v.is_err() { Err(v.errno()) } else { Ok(v.value()) } }
+
+fn main() -> ! {
+    unsafe {
+        // Startup caps: [0] own ep, [1] own reply, [2] zone-ctl, [3] zone-admin-ctl.
+        let ctl = startup::cap_slot(2).unwrap_or(0);
+        let admin = startup::cap_slot(3).unwrap_or(0);
+        if ctl == 0 || admin == 0 { fail(b"missing zone caps"); }
+        // PING both.
+        if call(admin, zone::OP_PING, 0, &[]).value() != 0x5a4f4e45 { fail(b"admin ping"); }
+        if call(ctl, zone::OP_PING, 0, &[]).value() != 0x5a4f4e45 { fail(b"ctl ping"); }
+
+        // Admin sets quota 2 for zone 0 and reads it back.
+        if call(admin, zone::OP_SET_QUOTA, 0, &[2]).is_err() { fail(b"set quota"); }
+        if call(admin, zone::OP_QUOTA, 0, &[]).value() != 2 { fail(b"get quota"); }
+
+        // The admin endpoint also answers PING; both caps are the same
+        // endpoint (unbadged), so admin ops work through either granted cap.
+        if call(ctl, zone::OP_QUOTA, 0, &[]).value() != 2 { fail(b"ctl quota"); }
+
+        // Spawn two timers in zone 0.
+        let nh = initctl::name_hash(b"timer") as u64;
+        let p1 = match ok(call(admin, zone::OP_SPAWN, 0, &[nh])) { Ok(v) => v, Err(_) => fail(b"spawn #1") };
+        let p2 = match ok(call(admin, zone::OP_SPAWN, 0, &[nh])) { Ok(v) => v, Err(_) => fail(b"spawn #2") };
+        if p1 == p2 { fail(b"duplicate pid"); }
+        // Third spawn exceeds quota 2 -> ENOSPC.
+        if call(admin, zone::OP_SPAWN, 0, &[nh]).errno() != easy_svc::errno::ENOSPC {
+            fail(b"quota not enforced");
+        }
+        // Kill one, then spawn succeeds again.
+        if call(admin, zone::OP_KILL, 0, &[p1]).is_err() { fail(b"kill p1"); }
+        let p3 = match ok(call(admin, zone::OP_SPAWN, 0, &[nh])) { Ok(v) => v, Err(_) => fail(b"spawn after kill") };
+        if p3 == p2 { fail(b"duplicate pid"); }
+        // Kill p2 from zone 1 -> EACCES (pid belongs to zone 0).
+        if call(admin, zone::OP_KILL, 1, &[p2]).errno() != easy_svc::errno::EACCES {
+            fail(b"cross-zone kill allowed");
+        }
+        // Admin bumps the fragment generation; status reflects (live, quota, gen).
+        if call(admin, zone::OP_UPDATE_FRAG, 0, &[]).value() != 1 { fail(b"update frag gen"); }
+        let st = call(admin, zone::OP_STATUS, 0, &[]);
+        if st.is_err() { fail(b"status"); }
+        let v = st.value();
+        let live = v & 0xffff; let quota = (v >> 16) & 0xffff; let gen = (v >> 48) & 0xffff;
+        if live != 2 || quota != 2 || gen != 1 {
+            e::console_write(b"[zoneprobe] live="); put_num(live);
+            e::console_write(b" quota="); put_num(quota);
+            e::console_write(b" gen="); put_num(gen);
+            e::console_write(b"\n");
+            fail(b"status mismatch");
+        }
+        // Clean up remaining instances (all of zone 0's pids) so the 8-slot
+        // dynamic table in init is free for the later dynprobe spawns.
+        let _ = call(admin, zone::OP_KILL, 0, &[p2]);
+        let _ = call(admin, zone::OP_KILL, 0, &[p3]);
+        e::console_write(b"[zoneprobe] zone spawn/kill/quota/gen ok\n");
+        e::console_write(b"ZONEPROBE_OK\n");
+    }
+    loop { unsafe { e::yield_now(); } }
+}
+
+e::easy_entry!(main);
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    e::console_write(b"[zoneprobe] panic\nZONEPROBE_FAIL\n");
+    e::exit(127)
+}

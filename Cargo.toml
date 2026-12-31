@@ -27,6 +27,7 @@ members = [
     "store",
     "memmgr",
     "platform",
+    "zonemgr",
     "tests/capcheck",
     "tests/bigsvc",
     "tests/memcheck",
@@ -37,6 +38,7 @@ members = [
     "tests/dynchild",
     "tests/vfsprobe",
     "tests/minixprobe",
+    "tests/zoneprobe",
     "tests/poweroff",
     "tests/archprobe",
 ]
