@@ -73,6 +73,26 @@ impl FutexWaiter {
         true
     }
 
+    /// Wait for a wake with an optional timeout, using a `timerd` sleep to
+    /// block instead of busy-yielding (POSIX gap 10.3). `sleep_ms` is the
+    /// timer client's sleep; the wait still polls the notification after
+    /// each sleep slice so a wake during the sleep is observed.
+    pub fn wait_sleep(&self, timeout_ns: u64, sleep_ms: &dyn Fn(u32) -> Result<(), u32>,
+                      now_ns: fn() -> u64) -> WaitResult {
+        if timeout_ns == 0 {
+            unsafe { e::wait(self.notif) };
+            return WaitResult::Woken;
+        }
+        let deadline = now_ns().saturating_add(timeout_ns);
+        loop {
+            if self.try_wake() { return WaitResult::Woken; }
+            let now = now_ns();
+            if now >= deadline { return WaitResult::TimedOut; }
+            let remain_ms = ((deadline - now) + 999_999) / 1_000_000;
+            let _ = sleep_ms(remain_ms.min(u32::MAX as u64) as u32);
+        }
+    }
+
     /// Wait for a wake with an optional timeout (ns; 0 = wait forever).
     /// `now_ns` is the monotonic clock (usually `easyrt::clock::now_ns`).
     pub fn wait(&self, timeout_ns: u64, now_ns: fn() -> u64) -> WaitResult {

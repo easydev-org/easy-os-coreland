@@ -53,6 +53,9 @@ pub const OP_SET_MEM_QUOTA: u32 = 1021;
 /// Maximum zones and dynamic instances per zone (matches docs/zone.md).
 pub const MAX_ZONES: usize = 8;
 pub const MAX_DYN: usize = 16;
+/// Maximum declared cross-zone edges (POSIX gap 10.5: a zone may reach a
+/// name in another zone only when the manifest declares the edge).
+pub const MAX_EDGES: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Zone {
@@ -72,6 +75,10 @@ const EMPTY_ZONE: Zone = Zone {
 /// `init` through the `SpawnOps` trait, so this is host-testable.
 pub struct ZoneMgr {
     zones: [Zone; MAX_ZONES],
+    /// Declared cross-zone edges: (from_zone, to_zone). A cross-zone name
+    /// resolution (`zone::name`) is only permitted when the edge exists.
+    edges: [(u8, u8); MAX_EDGES],
+    nedges: u8,
 }
 
 /// Delegated task creation (implemented over `IF_INIT_CTL` in `main.rs`,
@@ -87,7 +94,28 @@ pub trait SpawnOps {
 
 impl ZoneMgr {
     pub const fn new() -> ZoneMgr {
-        ZoneMgr { zones: [EMPTY_ZONE; MAX_ZONES] }
+        ZoneMgr { zones: [EMPTY_ZONE; MAX_ZONES], edges: [(0, 0); MAX_EDGES], nedges: 0 }
+    }
+
+    /// Declare a cross-zone edge `from -> to` (manifest-declared; policy).
+    pub fn declare_edge(&mut self, from: u8, to: u8) -> Result<(), u32> {
+        if from == to || from as usize >= MAX_ZONES || to as usize >= MAX_ZONES { return Err(errno::EINVAL); }
+        for i in 0..self.nedges as usize {
+            if self.edges[i] == (from, to) { return Ok(()); }
+        }
+        if self.nedges as usize >= MAX_EDGES { return Err(errno::ENOSPC); }
+        self.edges[self.nedges as usize] = (from, to);
+        self.nedges += 1;
+        Ok(())
+    }
+
+    /// True when a cross-zone edge `from -> to` is declared (or same zone).
+    pub fn edge_allowed(&self, from: u8, to: u8) -> bool {
+        if from == to { return true; }
+        for i in 0..self.nedges as usize {
+            if self.edges[i] == (from, to) { return true; }
+        }
+        false
     }
 
     fn find_or_create(&mut self, zone: usize) -> Option<&mut Zone> {
@@ -215,6 +243,22 @@ mod tests {
         z.set_quota(1, 0).unwrap();
         for i in 0..5 { z.spawn(1, 10 + i, &mut ops).unwrap(); }
         assert_eq!(z.quota(1).unwrap(), 0);
+    }
+
+    #[test]
+    fn cross_zone_edges_are_opt_in() {
+        let mut z = ZoneMgr::new();
+        // Same zone always allowed.
+        assert!(z.edge_allowed(0, 0));
+        // Cross-zone edge denied until declared.
+        assert!(!z.edge_allowed(0, 1));
+        assert_eq!(z.declare_edge(0, 1), Ok(()));
+        assert!(z.edge_allowed(0, 1));
+        // The reverse edge is separate.
+        assert!(!z.edge_allowed(1, 0));
+        // Self-edge and out-of-range are rejected.
+        assert_eq!(z.declare_edge(1, 1), Err(errno::EINVAL));
+        assert_eq!(z.declare_edge(0, MAX_ZONES as u8), Err(errno::EINVAL));
     }
 
     #[test]

@@ -93,6 +93,13 @@ impl Server for ZoneSrv {
                 if !admin { return reply(Err(errno::EACCES)); }
                 reply(self.mgr.gen(req.word(0) as usize).map(|g| g as u64))
             }
+            zone::OP_DECLARE => {
+                // word0 = from_zone, word1 = to_zone (cross-zone edge).
+                if !admin { return reply(Err(errno::EACCES)); }
+                let from = req.word(0) as u8;
+                let to = req.word(1) as u8;
+                reply(self.mgr.declare_edge(from, to).map(|_| 1))
+            }
             zone::OP_UPDATE_FRAG => {
                 if !admin { return reply(Err(errno::EACCES)); }
                 reply(self.mgr.bump_gen(req.word(0) as usize).map(|g| g as u64))

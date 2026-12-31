@@ -110,6 +110,22 @@ mod tests {
         match a { session::Action::Reply(r) => if r.is_err() { Err(r.errno()) } else { Ok(r.value()) }, _ => panic!() }
     }
 
+    /// Zone-qualified names (POSIX gap 10.5, cross-zone resolution): the
+    /// registry stores `zone::name` hashes so a name in one zone is not
+    /// reachable as a bare name from another zone.
+    #[test]
+    fn zone_qualified_names() {
+        let mut s = NameSrv;
+        let h_a = easy_svc::name::zone_name_hash(b"zone-a", b"timer") as u64;
+        let h_b = easy_svc::name::zone_name_hash(b"zone-b", b"timer") as u64;
+        assert_ne!(h_a, h_b);
+        assert_eq!(resp(s.handle(req(OP_REGISTER, &[h_a, 11, 42]))), Ok(1));
+        assert_eq!(resp(s.handle(req(OP_RESOLVE, &[h_a]))), Ok(1));
+        assert_eq!(resp(s.handle(req(OP_RESOLVE, &[h_b]))), Err(easy_svc::errno::ENOENT));
+        assert_eq!(resp(s.handle(req(OP_UNREGISTER, &[h_a]))), Ok(1));
+        assert_eq!(resp(s.handle(req(OP_RESOLVE, &[h_a]))), Err(easy_svc::errno::ENOENT));
+    }
+
     // Single test to avoid sharing the global TABLE between concurrent tests.
     #[test]
     fn register_resolve_list_unregister() {
