@@ -55,6 +55,12 @@ pub const OP_BIND_DOMAIN: u32 = 1022;
 /// Destroy a zone: kill its pids and tear down every DMA domain bound to it
 /// (P1.2 IOMMU domain x zone). Admin only.
 pub const OP_DESTROY_ZONE: u32 = 1023;
+/// Check a cross-zone edge (P1.7 SCM_RIGHTS / cross-zone name resolution):
+/// word0 = from_zone, word1 = to_zone -> reply 1 when the edge is declared
+/// (or same zone), else ENOSYS/0. Read-only (no admin right needed): a zone
+/// may ask whether it is allowed to reach another zone before resolving a
+/// `zone::name` or passing a capability (SCM_RIGHTS) to it.
+pub const OP_CHECK_EDGE: u32 = 1027;
 /// P3.1 zone VM backend: create a VM for a zone (word0 = zone, word1 = guest
 /// RAM pages) via the optional IF_VMM (vmmd) cap; returns the VM index or
 /// u64::MAX when no VMM is attached. Admin only.
@@ -384,6 +390,8 @@ mod tests {
         // The reverse edge is separate.
         assert!(!z.edge_allowed(1, 0));
         // Self-edge and out-of-range are rejected.
+        assert!(!is_admin_op(OP_CHECK_EDGE));
+        assert!(z.edge_allowed(0, 1));
         assert_eq!(z.declare_edge(1, 1), Err(errno::EINVAL));
         assert_eq!(z.declare_edge(0, MAX_ZONES as u8), Err(errno::EINVAL));
     }

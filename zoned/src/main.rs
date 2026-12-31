@@ -307,6 +307,18 @@ impl Server for ZoneSrv {
                 let to = req.word(1) as u8;
                 reply(self.mgr.declare_edge(from, to).map(|_| 1))
             }
+            zone::OP_CHECK_EDGE => {
+                // P1.7: cross-zone authorization for `zone::name` resolution /
+                // SCM_RIGHTS capability passing. Read-only: any zone service
+                // may ask whether `from -> to` is a declared edge (or the
+                // same zone). Reply 1 = allowed, 0 = denied.
+                let from = req.word(0) as u8;
+                let to = req.word(1) as u8;
+                if from as usize >= easy_svc::zone::MAX_ZONES || to as usize >= easy_svc::zone::MAX_ZONES {
+                    return reply(Err(errno::EINVAL));
+                }
+                reply(Ok(if self.mgr.edge_allowed(from, to) { 1 } else { 0 }))
+            }
             zone::OP_UPDATE_FRAG => {
                 if !admin { return reply(Err(errno::EACCES)); }
                 reply(self.mgr.bump_gen(req.word(0) as usize).map(|g| g as u64))

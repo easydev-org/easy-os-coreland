@@ -159,6 +159,15 @@ fn main() -> ! {
             fail(b"zone plan vm cpuid");
         }
         e::console_write(b"[zoneprobe] zone plan applied (quota 3, vm ok)\n");
+        // P1.7 cross-zone authorization: no edge by default (0), an admin
+        // declares 0 -> 1 and the check then allows it (1); same zone always
+        // allowed; out-of-range zone is EINVAL.
+        if call(ctl, zone::OP_CHECK_EDGE, 0, &[1]).value() != 0 { fail(b"edge default denied"); }
+        if call(admin, zone::OP_DECLARE, 0, &[1]).is_err() { fail(b"declare edge"); }
+        if call(ctl, zone::OP_CHECK_EDGE, 0, &[1]).value() != 1 { fail(b"edge declared allowed"); }
+        if call(ctl, zone::OP_CHECK_EDGE, 3, &[3]).value() != 1 { fail(b"same-zone edge allowed"); }
+        if call(ctl, zone::OP_CHECK_EDGE, 0, &[9]).errno() != easy_svc::errno::EINVAL { fail(b"edge bad zone"); }
+        e::console_write(b"[zoneprobe] cross-zone edge check ok\n");
         e::console_write(b"[zoneprobe] zone spawn/kill/quota/gen ok\n");
         e::console_write(b"ZONEPROBE_OK\n");
     }
