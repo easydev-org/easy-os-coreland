@@ -123,6 +123,36 @@ impl Lower for IpcLower {
             Ok(got)
         }
     }
+    fn write_at(&mut self, path: &[u8], off: usize, data: &[u8]) -> Result<usize, u32> {
+        // Forward in chunks that fit the shared session Frame.
+        let mut done = 0usize;
+        while done < data.len() {
+            let want = core::cmp::min(data.len() - done, SHM_DATA_MAX);
+            unsafe {
+                let frame = self.shm;
+                put_path(frame, path);
+                core::ptr::copy_nonoverlapping(data.as_ptr().add(done), frame.add(fs::SESS_HDR), want);
+                let w = check(ipc_call(self.ep, fs::OP_WRITE,
+                    [want as u64, (off + done) as u64, 0, 0], frame, fs::SESS_HDR + want, self.shm_cap))? as usize;
+                let w = core::cmp::min(w, want);
+                done += w;
+                if w < want { break; }
+            }
+        }
+        Ok(done)
+    }
+    fn truncate(&mut self, path: &[u8], len: usize) -> Result<(), u32> {
+        unsafe {
+            put_path(self.shm, path);
+            check(ipc_call(self.ep, fs::OP_TRUNCATE, [len as u64, 0, 0, 0], self.shm, fs::SESS_HDR, self.shm_cap))?;
+            Ok(())
+        }
+    }
+    fn set_mtime(&mut self, _path: &[u8], _ns: u64) -> Result<(), u32> {
+        // The lower fs does not expose mtime setting over FsSession; treat as
+        // best-effort (persistence only needs the bytes written).
+        Ok(())
+    }
     fn readdir(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
         // Forward in chunks that fit the 4 KiB shared session Frame.
         let mut done = 0usize;

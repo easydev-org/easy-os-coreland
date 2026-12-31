@@ -60,10 +60,10 @@ pub const OP_SYMLINK: u32 = 0x61;
 /// its overlay as `CUBELAYER1` and writes it to `path` (data area = path, arg
 /// = path length); returns the bytes written. EROFS/ENOSYS when the backend
 /// has no persistent fs.
-pub const OP_SYNC_OVERLAY: u32 = 0x62;
+pub const OP_SYNC_OVERLAY: u32 = 0x64;
 /// Restore a previously persisted overlay from `path` (data area = path, arg
 /// = path length); returns the number of entries replayed.
-pub const OP_RESTORE_OVERLAY: u32 = 0x63;
+pub const OP_RESTORE_OVERLAY: u32 = 0x65;
 /// Change the permission bits of `path` (word0 = mode, low 9 bits + type
 /// preserved by the backend). (P3.13)
 pub const OP_CHMOD: u32 = 0x62;
@@ -552,6 +552,25 @@ impl FsClient {
         let n = self.call(OP_DUMP_OVERLAY, want as u64, 0, want)? as usize;
         let n = core::cmp::min(n, want);
         out[..n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
+        Ok(n)
+    }
+
+    /// Persist the server's writable overlay to `path` on its persistent
+    /// backend (`OP_SYNC_OVERLAY`). The frame carries `[path NUL][scratch]`;
+    /// returns the CUBELAYER1 length written.
+    pub fn sync_overlay(&mut self, path: &[u8]) -> Result<usize, u32> {
+        self.put_path(path)?;
+        // The data area is the scratch for the CUBELAYER1 dump; `arg` = scratch
+        // length.
+        let n = self.call(OP_SYNC_OVERLAY, self.max_data() as u64, 0, self.max_data())? as usize;
+        Ok(n)
+    }
+
+    /// Restore a persisted overlay from `path` (`OP_RESTORE_OVERLAY`);
+    /// returns the number of entries replayed.
+    pub fn restore_overlay(&mut self, path: &[u8]) -> Result<usize, u32> {
+        self.put_path(path)?;
+        let n = self.call(OP_RESTORE_OVERLAY, self.max_data() as u64, 0, self.max_data())? as usize;
         Ok(n)
     }
 

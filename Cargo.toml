@@ -43,6 +43,7 @@ members = [
     "tests/zoneprobe",
     "tests/poweroff",
     "tests/archprobe",
+    "tests/persistprobe",
     "tests/vmmprobe",
 ]
 

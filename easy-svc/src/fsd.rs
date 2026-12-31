@@ -295,19 +295,14 @@ impl FsSession {
                 b.symlink(canon, &data[..n]).map(|_| 0)
             }
             fs::OP_SYNC_OVERLAY => {
-                // Data area = [path NUL][scratch for the CUBELAYER1 dump].
-                let n = arg.min(data_len);
-                let path_len = fs::cstr(&data[..n]).len();
-                let (path, rest) = data.split_at_mut(path_len);
-                let scratch = if rest.len() > 1 { &mut rest[1..] } else { &mut rest[..0] };
-                b.sync_overlay(path, 0, scratch).map(|v| v as u64)
+                // Path is the FsSession header (`canon`); the data area is the
+                // scratch buffer for the CUBELAYER1 dump.
+                b.sync_overlay(canon, 0, data).map(|v| v as u64)
             }
             fs::OP_RESTORE_OVERLAY => {
-                let n = arg.min(data_len);
-                let path_len = fs::cstr(&data[..n]).len();
-                let (path, rest) = data.split_at_mut(path_len);
-                let scratch = if rest.len() > 1 { &mut rest[1..] } else { &mut rest[..0] };
-                b.restore_overlay(path, scratch).map(|v| v as u64)
+                // Path is the FsSession header (`canon`); the data area is the
+                // scratch buffer to read the CUBELAYER1 dump into.
+                b.restore_overlay(canon, data).map(|v| v as u64)
             }
             fs::OP_DUMP_OVERLAY => {
                 // The path header is ignored; the whole data area is the
