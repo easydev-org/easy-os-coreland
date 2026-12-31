@@ -350,3 +350,75 @@ fn symlink_through_fs_session() {
     let r = unsafe { s.handle(&mut plain, &req(fs::OP_SYMLINK, 1, 0), f.as_mut_ptr(), f.len()) };
     assert_eq!(r.errno(), easy_svc::errno::EROFS);
 }
+
+// ---- persistence (POSIX gap 10.2): overlay sync/restore to a writable lower ----
+
+/// Writable lower (e.g. minixfsd) for the persist round-trip: an in-memory
+/// file table that supports write_at/truncate.
+struct WritableLower {
+    files: Vec<(&'static str, Vec<u8>)>,
+    dirs: Vec<&'static str>,
+}
+impl Lower for WritableLower {
+    fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
+        let p = core::str::from_utf8(path).map_err(|_| 2u32)?;
+        if p == "/" || self.dirs.iter().any(|d| *d == p) { return Ok((KIND_DIR, 0)); }
+        if let Some((_, d)) = self.files.iter().find(|(n, _)| *n == p) { return Ok((KIND_FILE, d.len() as u64)); }
+        Err(2)
+    }
+    fn read_at(&mut self, path: &[u8], off: usize, out: &mut [u8]) -> Result<usize, u32> {
+        let p = core::str::from_utf8(path).map_err(|_| 2u32)?;
+        match self.files.iter().find(|(n, _)| *n == p) {
+            Some((_, d)) => {
+                if off >= d.len() { return Ok(0); }
+                let k = core::cmp::min(out.len(), d.len() - off);
+                out[..k].copy_from_slice(&d[off..off + k]);
+                Ok(k)
+            }
+            None => Err(2),
+        }
+    }
+    fn readlink(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Err(22) }
+    fn readdir(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Ok(0) }
+    fn write_at(&mut self, path: &[u8], off: usize, data: &[u8]) -> Result<usize, u32> {
+        let p = core::str::from_utf8(path).map_err(|_| 2u32)?;
+        if let Some((_, d)) = self.files.iter_mut().find(|(n, _)| *n == p) {
+            if d.len() < off + data.len() { d.resize(off + data.len(), 0); }
+            d[off..off + data.len()].copy_from_slice(data);
+            return Ok(data.len());
+        }
+        // New file: reuse the first static name slot (test convenience).
+        self.files.push(("/upper.img", { let mut v = vec![0u8; off]; v.extend_from_slice(data); v }));
+        Ok(data.len())
+    }
+    fn truncate(&mut self, path: &[u8], len: usize) -> Result<(), u32> {
+        let p = core::str::from_utf8(path).map_err(|_| 2u32)?;
+        match self.files.iter_mut().find(|(n, _)| *n == p) { Some((_, d)) => { d.resize(len, 0); Ok(()) }, None => Err(2) }
+    }
+    fn mkdir(&mut self, _p: &[u8]) -> Result<(), u32> { Ok(()) }
+}
+
+#[test]
+fn overlay_sync_restore_roundtrip() {
+    // Overlay over a read-only lower: write a file, then sync it to a
+    // persistent (writable) lower, then restore into a fresh overlay.
+    // The overlay's lower is the writable persistent backend (e.g. minixfsd).
+    let mut ov = Overlay::new(WritableLower { files: vec![], dirs: vec!["/"] }, arena(), paths());
+    ov.write_at(b"/note.txt", 0, b"persist me").unwrap();
+    let mut scratch = vec![0u8; 64 * 1024];
+    let n = ov.sync_to_lower(b"/upper.img", 123, &mut scratch).unwrap();
+    assert!(n > 14);
+    assert_eq!(ov.lower.files.len(), 1);
+    // Restore into a fresh overlay over the same persistent lower (the
+    // persisted file is on the lower, shared across reboots).
+    let persisted: Vec<(&'static str, Vec<u8>)> = ov.lower.files.iter().map(|(n, d)| (*n, d.clone())).collect();
+    let mut ov2 = Overlay::new(WritableLower { files: persisted, dirs: vec!["/"] }, arena(), paths());
+    let applied = ov2.restore_from_lower(b"/upper.img", &mut scratch).unwrap();
+    assert_eq!(applied, 1);
+    let (kind, sz) = ov2.stat(b"/note.txt").unwrap();
+    assert_eq!(kind, KIND_FILE);
+    assert_eq!(sz, 10);
+    let mut b = [0u8; 10];
+    assert_eq!(ov2.read_at(b"/note.txt", 0, &mut b).unwrap(), 10);
+    assert_eq!(&b, b"persist me");
+}

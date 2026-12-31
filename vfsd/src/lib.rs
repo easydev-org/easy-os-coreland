@@ -283,6 +283,55 @@ impl<L: Lower> Overlay<L> {
         o
     }
 
+    /// Persist the overlay to `path` on the lower backend when it is
+    /// writable (e.g. minixfsd): dump CUBELAYER1 into `scratch`, write it to
+    /// the lower, truncate to its length and stamp the mtime.
+    pub fn sync_to_lower(&mut self, path: &[u8], now_ns: u64, scratch: &mut [u8]) -> Result<usize, u32> {
+        let n = self.dump_upper(scratch);
+        if n == 0 { return Err(errno::ENOSPC); }
+        self.lower.write_at(path, 0, &scratch[..n])?;
+        self.lower.truncate(path, n)?;
+        let _ = self.lower.set_mtime(path, now_ns);
+        Ok(n)
+    }
+
+    /// Restore a persisted overlay from `path` on the lower backend: read the
+    /// CUBELAYER1 dump into `scratch` and replay every entry (dirs, files,
+    /// symlinks, whiteouts) into this overlay.
+    pub fn restore_from_lower(&mut self, path: &[u8], scratch: &mut [u8]) -> Result<usize, u32> {
+        let n = self.lower.read_at(path, 0, scratch)?;
+        if n < 14 || &scratch[0..10] != b"CUBELAYER1" { return Err(errno::EINVAL); }
+        let count = u32::from_le_bytes(scratch[10..14].try_into().unwrap()) as usize;
+        let mut o = 14usize;
+        let mut applied = 0usize;
+        for _ in 0..count {
+            if o + 2 > n { break; }
+            let pl = u16::from_le_bytes(scratch[o..o + 2].try_into().unwrap()) as usize; o += 2;
+            if o + pl + 9 > n { break; }
+            let pathb = &scratch[o..o + pl]; o += pl;
+            let kind = scratch[o]; o += 1;
+            let _mode = u32::from_le_bytes(scratch[o..o + 4].try_into().unwrap()); o += 4;
+            let dl = u32::from_le_bytes(scratch[o..o + 4].try_into().unwrap()) as usize; o += 4;
+            if o + dl > n { break; }
+            let data = &scratch[o..o + dl]; o += dl;
+            // Replay through the Overlay's own write path (the Lower impl).
+            match kind {
+                KIND_DIR => { let _ = self.mkdir(pathb); }
+                KIND_WHITEOUT => { let _ = self.unlink(pathb); }
+                KIND_SYMLINK => { let _ = self.symlink(pathb, data); }
+                _ => {
+                    let parent = fs::parent(pathb);
+                    if parent.len() > 1 { let _ = self.mkdir(parent); }
+                    if self.write_at(pathb, 0, data).is_ok() {
+                        let _ = self.truncate(pathb, data.len());
+                    }
+                }
+            }
+            applied += 1;
+        }
+        Ok(applied)
+    }
+
     /// Create a symlink `path -> target` in the overlay (issue #22). Fails
     /// with EEXIST when `path` already exists (overlay or lower), ENOENT when
     /// the parent directory is missing, ENOTDIR when the parent is a file.
@@ -304,6 +353,12 @@ impl<L: Lower> Overlay<L> {
 
 impl<L: Lower> Lower for Overlay<L> {
     fn dump_overlay(&mut self, out: &mut [u8]) -> Option<usize> { Some(self.dump_upper(out)) }
+    fn sync_overlay(&mut self, path: &[u8], now_ns: u64, scratch: &mut [u8]) -> Result<usize, u32> {
+        Overlay::sync_to_lower(self, path, now_ns, scratch)
+    }
+    fn restore_overlay(&mut self, path: &[u8], scratch: &mut [u8]) -> Result<usize, u32> {
+        Overlay::restore_from_lower(self, path, scratch)
+    }
     fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<(), u32> { Overlay::symlink(self, path, target) }
 
     fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {

@@ -55,6 +55,15 @@ pub const OP_DUMP_OVERLAY: u32 = 0x60;
 /// Create a symbolic link in the writable overlay: path in the SESS_HDR
 /// header, target in the data area (`arg` = target length). Issue #22.
 pub const OP_SYMLINK: u32 = 0x61;
+/// Persist the writable overlay to the backend's persistent filesystem
+/// (POSIX gap 10.2: vfsd overlay -> minixfsd/stored). The server serializes
+/// its overlay as `CUBELAYER1` and writes it to `path` (data area = path, arg
+/// = path length); returns the bytes written. EROFS/ENOSYS when the backend
+/// has no persistent fs.
+pub const OP_SYNC_OVERLAY: u32 = 0x62;
+/// Restore a previously persisted overlay from `path` (data area = path, arg
+/// = path length); returns the number of entries replayed.
+pub const OP_RESTORE_OVERLAY: u32 = 0x63;
 /// Change the permission bits of `path` (word0 = mode, low 9 bits + type
 /// preserved by the backend). (P3.13)
 pub const OP_CHMOD: u32 = 0x62;
@@ -193,6 +202,16 @@ pub trait Lower {
     fn dump_overlay(&mut self, out: &mut [u8]) -> Option<usize> {
         let _ = out;
         None
+    }
+    /// Persist the writable overlay to a persistent filesystem at `path`
+    /// (POSIX gap 10.2, `OP_SYNC_OVERLAY`). `scratch` is a caller-provided
+    /// buffer for the CUBELAYER1 dump. Default: EROFS (read-only backends).
+    fn sync_overlay(&mut self, _path: &[u8], _now_ns: u64, _scratch: &mut [u8]) -> Result<usize, u32> {
+        Err(crate::errno::EROFS)
+    }
+    /// Restore a persisted overlay from `path` (`OP_RESTORE_OVERLAY`).
+    fn restore_overlay(&mut self, _path: &[u8], _scratch: &mut [u8]) -> Result<usize, u32> {
+        Err(crate::errno::EROFS)
     }
     fn mkdir(&mut self, path: &[u8]) -> Result<(), u32> {
         let _ = path;

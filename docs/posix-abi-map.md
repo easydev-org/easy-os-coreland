@@ -28,7 +28,7 @@
 | 类别 | syscall | easyos 机制 | 状态 / 缺口 |
 |---|---|---|---|
 | 文件读 | `read(0)` `pread64(17)` `readv(19)` `getdents64(217)` | `imagefsd`/`vfsd`/`minixfsd` FsSession + `memd` | ✅ `FsClient` 2 MiB 大帧读（`vfsprobe`/`capcheck`）；linuxserver 在用户态做 fd/偏移 |
-| 文件写 | `write(1)` `pwrite64(18)` `writev(20)` `truncate(76)` `ftruncate(77)` `fsync(74/75/162/306)` | `minixfsd` 可写 + overlay（`vfsd`）；`stored` PUT | 🟡 持久可写仅 `minixfsd`（v1，无 ext4）；overlay 是内存；fsync 无真正落盘语义（内存 VFS 接受） |
+| 文件写 | `write(1)` `pwrite64(18)` `writev(20)` `truncate(76)` `ftruncate(77)` `fsync(74/75/162/306)` | `minixfsd` 可写 + overlay（`vfsd`）；`stored` PUT；`easy-svc::fs::persist` + `OP_SYNC_OVERLAY`/`OP_RESTORE_OVERLAY`（`vfsd::Overlay::sync_to_lower`/`restore_from_lower`） | ✅ overlay 可持久化到可写 lower（`CUBELAYER1` 落盘 + 重启回放，host 测试覆盖）；`minixfsd` 仍 v1（无 ext4） |
 | 打开/元数据 | `open/openat/openat2(2/257/437)` `close(3)` `stat/fstat/lstat/newfstatat(4/5/6/262)` `statx(332)` `access/faccessat(21/269/439)` `lseek(8)` `getcwd(79)` `chdir/fchdir(80/81)` | FsSession（`OP_OPEN_SESSION/OP_STAT/OP_SET_ROOT`） | ✅ 文件元数据/路径在 linuxserver；`OP_CHMOD` 已有（minixfsd） |
 | 目录/链接 | `mkdir/mkdirat(83/258)` `rmdir(84)` `unlink/unlinkat(87/263)` `rename(82)` `link(86)` `symlink(88)` `readlink/readlinkat(89/267)` | `minixfsd`（mkdir/unlink/rename/symlink）；`vfsd` overlay | ✅ 常规；`link` 硬链接需确认 minixfsd 实现 |
 | 内存 | `mmap(9)` `munmap(11)` `mprotect(10)` `brk(12)` `memfd_create(319)` `shmget/shmat/shmctl/shmdt(29/30/31/67)` | kernel Frame + `memd` + `easy-alloc`；linuxserver `ShmFile` 持有 Frame | ✅ 匿名/共享由 Frame cap 复制；🟡 文件映射（mmap fd）在 linuxserver 用户态拷贝；大页（2 MiB）已有 |
