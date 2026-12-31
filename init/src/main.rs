@@ -1701,9 +1701,23 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                 if master == 0 || e::debug_cap_identify(master) != 15 { continue; }
                 master
             } else { cap };
-            let _ = e::cnode_copy(16 + i as u64, CHILD_CNODE_DEPTH,
-                                  e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
-                                  e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+            // Zone control/admin endpoints (IF_ZONE_CTL = 13, IF_ZONE_ADMIN_CTL = 23):
+            // mint the same provider endpoint with a distinct badge (1 = zone-ctl,
+            // 2 = zone-admin-ctl) so `zoned` can tell an admin caller from a plain
+            // zone service by the sender badge (seL4 endpoint badge).
+            let zone_badge = if cap & CAP_IF_KIND != 0 {
+                match (cap & 0xffff) as u16 { 13 => 1u64, 23 => 2u64, _ => 0 }
+            } else { 0 };
+            if zone_badge != 0 {
+                let _ = e::cnode_mint(16 + i as u64, CHILD_CNODE_DEPTH,
+                                      e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
+                                      e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT,
+                                      zone_badge, cnode);
+            } else {
+                let _ = e::cnode_copy(16 + i as u64, CHILD_CNODE_DEPTH,
+                                      e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
+                                      e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, cnode);
+            }
             if ngranted < granted.len() { granted[ngranted] = 16 + i as u64; ngranted += 1; }
         }
 

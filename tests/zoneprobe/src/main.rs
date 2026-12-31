@@ -59,9 +59,17 @@ fn main() -> ! {
         if call(admin, zone::OP_SET_QUOTA, 0, &[2]).is_err() { fail(b"set quota"); }
         if call(admin, zone::OP_QUOTA, 0, &[]).value() != 2 { fail(b"get quota"); }
 
-        // The admin endpoint also answers PING; both caps are the same
-        // endpoint (unbadged), so admin ops work through either granted cap.
-        if call(ctl, zone::OP_QUOTA, 0, &[]).value() != 2 { fail(b"ctl quota"); }
+        // The plain zone-ctl cap is badged 1: privileged ops are denied EACCES
+        // (the admin cap is badged 2; only admins get it from the manifest).
+        if call(ctl, zone::OP_SET_QUOTA, 0, &[9]).errno() != easy_svc::errno::EACCES {
+            fail(b"non-admin set quota allowed");
+        }
+        if call(ctl, zone::OP_QUOTA, 0, &[]).errno() != easy_svc::errno::EACCES {
+            fail(b"non-admin quota allowed");
+        }
+        if call(ctl, zone::OP_UPDATE_FRAG, 0, &[]).errno() != easy_svc::errno::EACCES {
+            fail(b"non-admin update_frag allowed");
+        }
 
         // Spawn two timers in zone 0.
         let nh = initctl::name_hash(b"timerd") as u64;

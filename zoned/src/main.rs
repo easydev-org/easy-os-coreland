@@ -55,11 +55,11 @@ fn reply(r: Result<u64, u32>) -> session::Action {
 
 impl Server for ZoneSrv {
     fn handle(&mut self, req: Request) -> session::Action {
-        // Capability is the authority: init grants the `zone-admin-ctl` and
-        // `zone-ctl` endpoint caps unbadged (same endpoint), so the admin
-        // gate cannot rely on a badge here; a manifest that does not declare
-        // the admin interface kind never grants that cap to the service.
-        let admin = true;
+        // seL4 endpoint badge: init mints the provider endpoint with badge 1
+        // for IF_ZONE_CTL (every zone service) and badge 2 for
+        // IF_ZONE_ADMIN_CTL (declared admins only). A plain zone-ctl caller
+        // cannot invoke the privileged ops (EACCES).
+        let admin = req.badge == 2;
         match req.op {
             zone::OP_PING => reply(Ok(0x5a4f4e45)), // "ZONE"
             zone::OP_SPAWN => {

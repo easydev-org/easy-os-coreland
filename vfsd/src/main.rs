@@ -219,7 +219,28 @@ fn main() -> ! {
         let paths = core::slice::from_raw_parts_mut(PATHS_VA as *mut u8, PATHS_LEN);
         let shm = if shm_cap != 0 { SHM_VA as *mut u8 } else { core::ptr::null_mut() };
         let lower = IpcLower { ep: lower_ep, rep: lower_rep, shm, shm_cap };
-        let srv = VfsSrv { ov: vfsd::Overlay::new(lower, arena, paths), sess: fsd::FsSession::new() };
+        let mut ov = vfsd::Overlay::new(lower, arena, paths);
+        // Boot-time overlay restore (POSIX gap 10.2): if the lower persistent
+        // filesystem has a saved overlay at /var/lib/easyos/upper.img, replay
+        // it into this fresh overlay so writes survive a reboot.
+        {
+            let mut scratch = [0u8; 64 * 1024];
+            let mut lower_probe = IpcLower { ep: lower_ep, rep: lower_rep, shm, shm_cap };
+            if lower_probe.stat(easy_svc::fs::persist::UPPER_PATH).is_ok() {
+                match ov.restore_from_lower(easy_svc::fs::persist::UPPER_PATH, &mut scratch) {
+                    Ok(n) => {
+                        e::console_write(b"[vfsd] restored overlay entries=");
+                        let mut b = [0u8; 20]; let mut m = 0usize; let mut v = n as u64;
+                        if v == 0 { b[0] = b'0'; m = 1; }
+                        while v > 0 { b[m] = b'0' + (v % 10) as u8; m += 1; v /= 10; }
+                        while m > 0 { m -= 1; e::console_put(b[m]); }
+                        e::console_write(b"\n");
+                    }
+                    Err(_) => e::console_write(b"[vfsd] overlay restore failed\n"),
+                }
+            }
+        }
+        let srv = VfsSrv { ov, sess: fsd::FsSession::new() };
         let _ = shm;
         session::serve(ep, reply, srv)
     }
