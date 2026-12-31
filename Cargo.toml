@@ -5,6 +5,7 @@ exclude = ["easy-manifests"]
 members = [
     "easy-svc",
     "easy-alloc",
+    "stdcompat",
     "easy-virtio",
     "init",
     "vfsd",

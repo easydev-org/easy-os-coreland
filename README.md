@@ -21,6 +21,7 @@ This repository replaces the retired `easy-os-servers` repository on branch
 |---|---|---|
 | `easy-svc` | lib | shared service framework: capability slots/object creation, IPC helpers, `Session`/`Server` loop + reply envelope, startup page, `FsSession` protocol, manifest format |
 | `easy-virtio` | lib | easyos `HalTable` glue for the external **`virtio-core`** crate (`easy-vm-virtio`) — no virtio logic is duplicated here |
+| `stdcompat` | lib | no_std std-style layer for services (async `block_on`, `Mutex`/`Condvar`, `thread`, `Instant`/`Duration`/`Sleep`, `io`, `collections`); uses the shared `easy-alloc` global allocator |
 | `stored` | server | persistent content-addressed store + boot generation server (`IF_STORE`): three-region disk layout, chunked put/get/list/gc, atomic A/B generation switch/rollback |
 | `init` | root task | parses the service manifest, creates child VSpaces/CNodes/TCBs/SCs, maps images + startup pages, grants caps, supervises faults and restarts services, exposes the `IF_INIT_CTL` control endpoint |
 | `vfsd` | server | shared VFS daemon: FsSession dispatcher (shared `FsSession` protocol) + writable copy-on-write overlay (whiteouts, merge readdir, rename) over a lower fs server |

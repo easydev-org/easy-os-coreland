@@ -45,7 +45,7 @@ Design constraints:
 | `netd/` | smoltcp-based TCP/ICMP stack over `virtio-netd`; per-badge ACL/quota policy (`netd/src/policy.rs`, `OP_POLICY_SET/GET`), `NetClient`/`NetPolicyClient`. |
 | `vfsd/` | Writable copy-on-write overlay over a lower fs server. `MAX_ENTRIES = 1024`, 2 MiB path storage, 4 x 2 MiB arena, path/data free-lists, `dump_upper` (`CUBELAYER1`), `OP_DUMP_OVERLAY`, `OP_SYMLINK`, directory rename, 2 MiB shared lower-forwarding frame (`SHM_LEN`). |
 | `imagefsd/`, `minixfsd/`, `sqfsd/` | Read-only/disk filesystem servers implementing `Lower`. |
-| `memd/`, `easy-alloc/` | Memory manager service (`IF_MEMMGR`, arena carving, quota, `MAX_LEASES = 1024`) and `no_std` allocator (grows in >=256 KiB chunks via memd). |
+| `stdcompat/`, `memd/`, `easy-alloc/` | `stdcompat` = no_std std-style layer (async `block_on`, `Mutex`/`Condvar`, `thread`, time, io, collections) using the shared `easy-alloc` allocator; Memory manager service (`IF_MEMMGR`, arena carving, quota, `MAX_LEASES = 1024`) and `no_std` allocator (grows in >=256 KiB chunks via memd). |
 | `easy-virtio/` | Virtio HAL + device init; `init(did)` queries `platformd OP_DEVICE_BY_ID`, maps the MMIO Frame; `init_caps` is the root-task path. |
 | `tests/` | QEMU integration probes: `capcheck`, `bigsvc`, `memcheck`, `safecheck`, `resilience`, `bigpool`, `dynprobe`, `dynchild`, `vfsprobe`, `archprobe`, `idl_safe`. |
 | `tests/run_qemu.sh` | x86_64 microvm QEMU/KVM integration (manifest + services + probes + QMP screendump check). Runs locally or inside a KVM pod via `KVM_HOST=kubectl:<ns>:<pod>`. |

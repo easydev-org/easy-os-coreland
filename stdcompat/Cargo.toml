@@ -1,0 +1,11 @@
+[package]
+name = "stdcompat"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+easyrt = { workspace = true }
+easy-alloc = { path = "../easy-alloc" }

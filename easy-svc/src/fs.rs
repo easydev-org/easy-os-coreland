@@ -206,6 +206,184 @@ pub trait Lower {
         let _ = (from, to);
         Err(crate::errno::EROFS)
     }
+    /// Set the modification time of `path` (ns since the epoch). Backends
+    /// that do not store mtimes return EROFS. `persist::sync` uses this to
+    /// stamp the overlay file with the current time.
+    fn set_mtime(&mut self, path: &[u8], _ns: u64) -> Result<(), u32> {
+        let _ = path;
+        Err(crate::errno::EROFS)
+    }
+}
+
+#[cfg(test)]
+mod persist_tests {
+    extern crate alloc;
+    use super::*;
+    use crate::fs::{Lower, KIND_DIR, KIND_FILE};
+
+    /// Minimal in-memory lower for the persist tests (path -> (kind, data)).
+    struct MemFs { files: alloc::vec::Vec<(alloc::vec::Vec<u8>, u8, alloc::vec::Vec<u8>)> }
+    impl MemFs {
+        fn new() -> Self { MemFs { files: alloc::vec::Vec::new() } }
+        fn find(&mut self, p: &[u8]) -> Option<usize> { self.files.iter().position(|(n, _, _)| n.as_slice() == p) }
+    }
+    impl Lower for MemFs {
+        /// Serialize the entries as CUBELAYER1 (enough for the persist test).
+        fn dump_overlay(&mut self, out: &mut [u8]) -> Option<usize> {
+            let n = self.files.len();
+            let mut need = 14usize;
+            for (name, _, data) in &self.files { need += 2 + name.len() + 1 + 4 + 4 + data.len(); }
+            if need > out.len() { return Some(0); }
+            out[0..10].copy_from_slice(b"CUBELAYER1");
+            out[10..14].copy_from_slice(&(n as u32).to_le_bytes());
+            let mut o = 14usize;
+            for (name, kind, data) in &self.files {
+                out[o..o + 2].copy_from_slice(&(name.len() as u16).to_le_bytes()); o += 2;
+                out[o..o + name.len()].copy_from_slice(name); o += name.len();
+                out[o] = *kind; o += 1;
+                out[o..o + 4].copy_from_slice(&0o100644u32.to_le_bytes()); o += 4;
+                out[o..o + 4].copy_from_slice(&(data.len() as u32).to_le_bytes()); o += 4;
+                out[o..o + data.len()].copy_from_slice(data); o += data.len();
+            }
+            Some(o)
+        }
+        fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
+            match self.find(path) { Some(i) => Ok((self.files[i].1, self.files[i].2.len() as u64)), None => Err(crate::errno::ENOENT) }
+        }
+        fn read_at(&mut self, path: &[u8], off: usize, out: &mut [u8]) -> Result<usize, u32> {
+            let i = self.find(path).ok_or(crate::errno::ENOENT)?;
+            let d = &self.files[i].2;
+            if off >= d.len() { return Ok(0); }
+            let n = (d.len() - off).min(out.len());
+            out[..n].copy_from_slice(&d[off..off + n]);
+            Ok(n)
+        }
+        fn readlink(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Err(crate::errno::EINVAL) }
+        fn readdir(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Ok(0) }
+        fn write_at(&mut self, path: &[u8], off: usize, data: &[u8]) -> Result<usize, u32> {
+            if let Some(i) = self.find(path) {
+                let d = &mut self.files[i].2;
+                if d.len() < off + data.len() { d.resize(off + data.len(), 0); }
+                d[off..off + data.len()].copy_from_slice(data);
+                return Ok(data.len());
+            }
+            // New file: ensure the parent directory exists ("/" is implicit).
+            let parent = parent(path);
+            if parent.len() > 1 && self.find(parent).is_none() { return Err(crate::errno::ENOENT); }
+            let mut v = alloc::vec![0u8; off + data.len()];
+            v[off..off + data.len()].copy_from_slice(data);
+            self.files.push((path.to_vec(), KIND_FILE, v));
+            Ok(data.len())
+        }
+        fn truncate(&mut self, path: &[u8], len: usize) -> Result<(), u32> {
+            let i = self.find(path).ok_or(crate::errno::ENOENT)?;
+            self.files[i].2.resize(len, 0);
+            Ok(())
+        }
+        fn mkdir(&mut self, path: &[u8]) -> Result<(), u32> {
+            if self.find(path).is_some() { return Err(crate::errno::EEXIST); }
+            self.files.push((path.to_vec(), KIND_DIR, alloc::vec::Vec::new()));
+            Ok(())
+        }
+        fn unlink(&mut self, path: &[u8]) -> Result<(), u32> {
+            match self.find(path) { Some(i) => { self.files.remove(i); Ok(()) }, None => Err(crate::errno::ENOENT) }
+        }
+    }
+
+    #[test]
+    fn sync_then_restore_roundtrip() {
+        let mut disk = MemFs::new();
+        disk.mkdir(b"/var").unwrap();
+        disk.mkdir(b"/var/lib").unwrap();
+        disk.mkdir(b"/var/lib/easyos").unwrap();
+        // A lower fs + overlay (simple in-memory lower with one file).
+        let mut lower = MemFs::new();
+        lower.write_at(b"/lower.txt", 0, b"base").unwrap();
+        // Overlay writes a file and a directory.
+        let mut ov = MemFs::new();
+        ov.write_at(b"/hello", 0, b"world").unwrap();
+        ov.mkdir(b"/dir").unwrap();
+        let mut scratch = alloc::vec![0u8; 1 << 16];
+        let n = persist::sync(&mut ov, &mut disk, persist::UPPER_PATH, 12345, &mut scratch).unwrap();
+        assert!(n > 14);
+        // Restore into a fresh overlay.
+        let mut ov2 = MemFs::new();
+        let applied = persist::restore(&mut ov2, &mut disk, persist::UPPER_PATH, &mut scratch).unwrap();
+        assert_eq!(applied, 2);
+        assert_eq!(ov2.stat(b"/hello").unwrap(), (KIND_FILE, 5));
+        let mut b = [0u8; 5];
+        ov2.read_at(b"/hello", 0, &mut b).unwrap();
+        assert_eq!(&b, b"world");
+        assert_eq!(ov2.stat(b"/dir").unwrap().0, KIND_DIR);
+    }
+}
+
+/// Persistence of a writable overlay to a persistent filesystem backend
+/// (e.g. `vfsd`'s overlay -> `minixfsd`), so writes survive a reboot
+/// (POSIX gap 10.2: the overlay used to live only in memory).
+///
+/// The overlay is serialized as `CUBELAYER1` (`dump_overlay`), which a
+/// persistent backend writes to a file (e.g. `/var/lib/easyos/upper.img`).
+/// On boot the same file is read back and replayed into the overlay.
+pub mod persist {
+    use super::*;
+    use crate::errno;
+
+    /// Default file holding the serialized overlay on the persistent fs.
+    pub const UPPER_PATH: &[u8] = b"/var/lib/easyos/upper.img";
+
+    /// Write the overlay's `CUBELAYER1` dump to `path` on `fs`, then stamp
+    /// its mtime with `now_ns` (if the backend supports mtime).
+    pub fn sync<L: Lower>(overlay: &mut L, fs: &mut dyn Lower, path: &[u8], now_ns: u64, scratch: &mut [u8]) -> Result<usize, u32> {
+        let buf = scratch;
+        let n = match overlay.dump_overlay(buf) {
+            Some(n) if n > 0 => n,
+            Some(_) => return Err(errno::ENOSPC),
+            None => return Err(errno::ENOSYS),
+        };
+        fs.write_at(path, 0, &buf[..n])?;
+        fs.truncate(path, n)?;
+        let _ = fs.set_mtime(path, now_ns);
+        Ok(n)
+    }
+
+    /// Replay a `CUBELAYER1` dump (read from `path` on `fs`) into `overlay`:
+    /// every directory/file/symlink is recreated (whiteouts unlink the lower
+    /// path). Returns the number of entries applied.
+    pub fn restore<L: Lower>(overlay: &mut L, fs: &mut dyn Lower, path: &[u8], scratch: &mut [u8]) -> Result<usize, u32> {
+        let buf = scratch;
+        let n = fs.read_at(path, 0, buf)?;
+        if n < 14 || &buf[0..10] != b"CUBELAYER1" { return Err(errno::EINVAL); }
+        let count = u32::from_le_bytes(buf[10..14].try_into().unwrap()) as usize;
+        let mut o = 14usize;
+        let mut applied = 0usize;
+        for _ in 0..count {
+            if o + 2 > n { break; }
+            let pl = u16::from_le_bytes(buf[o..o + 2].try_into().unwrap()) as usize; o += 2;
+            if o + pl + 9 > n { break; }
+            let pathb = &buf[o..o + pl]; o += pl;
+            let kind = buf[o]; o += 1;
+            let _mode = u32::from_le_bytes(buf[o..o + 4].try_into().unwrap()); o += 4;
+            let dl = u32::from_le_bytes(buf[o..o + 4].try_into().unwrap()) as usize; o += 4;
+            if o + dl > n { break; }
+            let data = &buf[o..o + dl]; o += dl;
+            match kind {
+                KIND_DIR => { let _ = overlay.mkdir(pathb); }
+                KIND_WHITEOUT => { let _ = overlay.unlink(pathb); }
+                KIND_SYMLINK => { let _ = overlay.symlink(pathb, data); }
+                _ => {
+                    // Ensure the parent directories exist in the overlay.
+                    let parent = super::parent(pathb);
+                    if parent.len() > 1 { let _ = overlay.mkdir(parent); }
+                    if overlay.write_at(pathb, 0, data).is_ok() {
+                        let _ = overlay.truncate(pathb, data.len());
+                    }
+                }
+            }
+            applied += 1;
+        }
+        Ok(applied)
+    }
 }
 
 /// Copy a NUL-terminated path out of a session frame buffer.
