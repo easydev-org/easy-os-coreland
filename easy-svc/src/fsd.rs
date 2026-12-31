@@ -299,6 +299,26 @@ impl FsSession {
                 // scratch buffer for the CUBELAYER1 dump.
                 b.sync_overlay(canon, 0, data).map(|v| v as u64)
             }
+            fs::OP_PAGE_GET => {
+                // File-backed mmap: fill the caller's page Frame (the data
+                // area, frame_len - SESS_HDR bytes) with one page of `canon`
+                // at off = req.word(1), zeroing the tail. Also reports the
+                // page's valid length in MR1 so the client knows EOF.
+                let off = req.word(1) as usize;
+                let n = data_len.min(crate::filemap::PAGE_SIZE);
+                for x in data[..n].iter_mut() { *x = 0; }
+                match b.stat(canon) {
+                    Ok((k, _)) if k == fs::KIND_DIR => Err(errno::EISDIR),
+                    _ => b.read_at(canon, off, &mut data[..n]).map(|got| got as u64),
+                }
+            }
+            fs::OP_PAGE_PUT => {
+                // File-backed mmap write-back: the caller's page Frame holds
+                // the dirty page; write it to `canon` at off = req.word(1).
+                let off = req.word(1) as usize;
+                let n = arg.min(data_len);
+                b.write_at(canon, off, &data[..n]).map(|w| w as u64)
+            }
             fs::OP_RESTORE_OVERLAY => {
                 // Path is the FsSession header (`canon`); the data area is the
                 // scratch buffer to read the CUBELAYER1 dump into.

@@ -46,6 +46,13 @@ impl FileMap {
         Some(FileMap { frame, va, valid: 0, dirty: false })
     }
 
+    /// Build a FileMap over an existing Frame capability already mapped at
+    /// `va` (e.g. a shared page-cache Frame received from a filesystem server
+    /// or another task). The frame is not unmapped on drop.
+    pub unsafe fn from_frame(frame: u64, va: u64) -> FileMap {
+        FileMap { frame, va, valid: PAGE_SIZE, dirty: false }
+    }
+
     /// The Frame capability (to share the page with another task).
     pub fn frame_cap(&self) -> u64 { self.frame }
 
@@ -74,6 +81,29 @@ impl FileMap {
         for b in buf.iter_mut() { *b = 0; }
         let n = client.read_at(path, page_off, buf)?;
         self.valid = n;
+        self.dirty = false;
+        Ok(n)
+    }
+
+    /// Load the page containing `file_off` from a `Lower` backend (the
+    /// server-side view: vfsd's Overlay or any FsSession implementation).
+    /// Same semantics as [`load`](Self::load) without the IPC round-trip.
+    pub fn load_lower(&mut self, lower: &mut dyn crate::fs::Lower, path: &[u8], file_off: u64) -> Result<usize, u32> {
+        let page_off = file_off & !((PAGE_SIZE as u64) - 1);
+        let buf = self.bytes_mut();
+        for b in buf.iter_mut() { *b = 0; }
+        let n = lower.read_at(path, page_off as usize, buf)?;
+        self.valid = n;
+        self.dirty = false;
+        Ok(n)
+    }
+
+    /// Write the dirty bytes back to a `Lower` backend at `file_off`.
+    pub fn flush_lower(&mut self, lower: &mut dyn crate::fs::Lower, path: &[u8], file_off: u64) -> Result<usize, u32> {
+        if !self.dirty { return Ok(0); }
+        let page_off = file_off & !((PAGE_SIZE as u64) - 1);
+        let n = self.valid;
+        lower.write_at(path, page_off as usize, &self.bytes()[..n])?;
         self.dirty = false;
         Ok(n)
     }
@@ -120,6 +150,9 @@ pub fn copy_into_page(page: &mut [u8], off_in_page: usize, src: &[u8]) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate std;
+    use std::boxed::Box;
+    use std::vec;
 
     #[test]
     fn page_alignment_helpers() {
@@ -131,6 +164,42 @@ mod tests {
         assert_eq!(page_index(8191), 1);
         assert!(fits_in_page(4096, 100));
         assert!(!fits_in_page(4096, 5000));
+    }
+
+    #[test]
+    fn load_and_flush_through_lower_backend() {
+        use crate::fs::Lower;
+        struct MemLower { data: [u8; 8192], len: usize }
+        impl Lower for MemLower {
+            fn stat(&mut self, _p: &[u8]) -> Result<(u8, u64), u32> { Ok((0, self.len as u64)) }
+            fn read_at(&mut self, _p: &[u8], off: usize, out: &mut [u8]) -> Result<usize, u32> {
+                if off >= self.len { return Ok(0); }
+                let n = (self.len - off).min(out.len());
+                out[..n].copy_from_slice(&self.data[off..off + n]);
+                Ok(n)
+            }
+            fn readlink(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Err(errno::ENOENT) }
+            fn readdir(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Err(errno::ENOSYS) }
+            fn write_at(&mut self, _p: &[u8], off: usize, data: &[u8]) -> Result<usize, u32> {
+                if off + data.len() > self.data.len() { return Err(errno::ENOSPC); }
+                self.data[off..off + data.len()].copy_from_slice(data);
+                if off + data.len() > self.len { self.len = off + data.len(); }
+                Ok(data.len())
+            }
+        }
+        let mut lower = MemLower { data: [0u8; 8192], len: 17 };
+        lower.data[..17].copy_from_slice(b"hello mmap world ");
+        let page: &'static mut [u8] = Box::leak(vec![0u8; PAGE_SIZE].into_boxed_slice());
+        let mut fm = FileMap::from_slice(page);
+        assert_eq!(fm.load_lower(&mut lower, b"/f", 0), Ok(17));
+        assert_eq!(&fm.bytes()[..5], b"hello");
+        fm.bytes_mut()[0] = b'H';
+        fm.mark_dirty();
+        assert_eq!(fm.flush_lower(&mut lower, b"/f", 0), Ok(17));
+        assert_eq!(&lower.data[..5], b"Hello");
+        assert!(!fm.is_dirty());
+        // clean page flush is a no-op
+        assert_eq!(fm.flush_lower(&mut lower, b"/f", 0), Ok(0));
     }
 
     #[test]

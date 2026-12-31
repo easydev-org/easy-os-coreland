@@ -64,6 +64,12 @@ pub const OP_SYNC_OVERLAY: u32 = 0x64;
 /// Restore a previously persisted overlay from `path` (data area = path, arg
 /// = path length); returns the number of entries replayed.
 pub const OP_RESTORE_OVERLAY: u32 = 0x65;
+/// File-backed mmap page read (POSIX gap 10.2): path in the header, off in
+/// word1; the attached Frame's data area receives one page (zero-padded).
+pub const OP_PAGE_GET: u32 = 0x66;
+/// File-backed mmap page write-back: path in the header, off in word1, the
+/// attached Frame's data area holds `arg` dirty bytes.
+pub const OP_PAGE_PUT: u32 = 0x67;
 /// Change the permission bits of `path` (word0 = mode, low 9 bits + type
 /// preserved by the backend). (P3.13)
 pub const OP_CHMOD: u32 = 0x62;
@@ -553,6 +559,33 @@ impl FsClient {
         let n = core::cmp::min(n, want);
         out[..n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
         Ok(n)
+    }
+
+    /// File-backed mmap: read the page containing `file_off` into `out`
+    /// (up to one 4 KiB page, zero-padded) via `OP_PAGE_GET`.
+    pub fn page_get(&mut self, path: &[u8], file_off: u64, out: &mut [u8]) -> Result<usize, u32> {
+        let max = self.max_data();
+        let want = core::cmp::min(out.len(), max).min(crate::filemap::PAGE_SIZE);
+        if want == 0 { return Err(crate::errno::EINVAL); }
+        self.put_path(path)?;
+        let off = file_off & !((crate::filemap::PAGE_SIZE as u64) - 1);
+        for b in self.frame()[SESS_HDR..SESS_HDR + want].iter_mut() { *b = 0; }
+        let n = self.call(OP_PAGE_GET, want as u64, off, want)? as usize;
+        let n = core::cmp::min(n, want);
+        out[..n].copy_from_slice(&self.frame()[SESS_HDR..SESS_HDR + n]);
+        Ok(n)
+    }
+
+    /// File-backed mmap write-back: write `data` at `file_off` via
+    /// `OP_PAGE_PUT` (page-aligned offset).
+    pub fn page_put(&mut self, path: &[u8], file_off: u64, data: &[u8]) -> Result<usize, u32> {
+        let max = self.max_data();
+        let want = core::cmp::min(data.len(), max);
+        if want == 0 { return Err(crate::errno::EINVAL); }
+        self.put_path(path)?;
+        self.frame()[SESS_HDR..SESS_HDR + want].copy_from_slice(&data[..want]);
+        let off = file_off & !((crate::filemap::PAGE_SIZE as u64) - 1);
+        self.call(OP_PAGE_PUT, want as u64, off, want).map(|v| v as usize)
     }
 
     /// Persist the server's writable overlay to `path` on its persistent

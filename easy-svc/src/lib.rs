@@ -339,6 +339,7 @@ pub mod loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate alloc;
 
     #[test]
     fn reply_envelope_roundtrip() {
@@ -505,6 +506,60 @@ mod tests {
         let r = unsafe { sess.handle(&mut b, &fsreq(fs::OP_RENAME, 0, 0, f.len()), f.as_mut_ptr(), f.len()) };
         assert!(!r.is_err());
         assert!(b.renamed);
+    }
+
+    /// A larger in-memory lower for the file-backed-mmap page test (8 KiB).
+    struct BigLower { data: alloc::vec::Vec<u8> }
+    impl fs::Lower for BigLower {
+        fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
+            if path == b"/f" { Ok((fs::KIND_FILE, self.data.len() as u64)) } else { Err(errno::ENOENT) }
+        }
+        fn read_at(&mut self, _path: &[u8], off: usize, out: &mut [u8]) -> Result<usize, u32> {
+            if off >= self.data.len() { return Ok(0); }
+            let n = core::cmp::min(out.len(), self.data.len() - off);
+            out[..n].copy_from_slice(&self.data[off..off + n]);
+            Ok(n)
+        }
+        fn readlink(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Err(errno::EINVAL) }
+        fn readdir(&mut self, _p: &[u8], _o: &mut [u8]) -> Result<usize, u32> { Ok(0) }
+        fn write_at(&mut self, _path: &[u8], off: usize, data: &[u8]) -> Result<usize, u32> {
+            if off + data.len() > self.data.len() { return Err(errno::ENOSPC); }
+            self.data[off..off + data.len()].copy_from_slice(data);
+            Ok(data.len())
+        }
+    }
+
+    #[test]
+    fn fs_wire_page_get_put_file_backed_mmap() {
+        use crate::fs::SESS_HDR;
+        let mut data = alloc::vec![0u8; 8192];
+        data[..5].copy_from_slice(b"hello");
+        data[4096..4100].copy_from_slice(b"page");
+        let mut b = BigLower { data };
+        b.data.truncate(5000);
+        let mut sess = fsd::FsSession::new();
+        // PAGE_GET at off 0: fills the attached frame data area, zero-padded.
+        let mut f = [0u8; SESS_HDR + 4096];
+        f[..2].copy_from_slice(b"/f");
+        for x in f[SESS_HDR..].iter_mut() { *x = 0xAA; }
+        let r = unsafe { sess.handle(&mut b, &fsreq(fs::OP_PAGE_GET, 4096, 0, f.len()), f.as_mut_ptr(), f.len()) };
+        assert!(!r.is_err(), "page_get errno {}", r.errno());
+        assert_eq!(r.value(), 4096);
+        assert_eq!(&f[SESS_HDR..SESS_HDR + 5], b"hello");
+        assert_eq!(&f[SESS_HDR + 4096 - 4..SESS_HDR + 4096], b"\0\0\0\0"); // zero-padded
+        // PAGE_GET at page 1 (off 4096).
+        let mut f2 = [0u8; SESS_HDR + 4096];
+        f2[..2].copy_from_slice(b"/f");
+        let r = unsafe { sess.handle(&mut b, &fsreq(fs::OP_PAGE_GET, 4096, 4096, f2.len()), f2.as_mut_ptr(), f2.len()) };
+        assert_eq!(r.value(), 904); // 5000 - 4096
+        assert_eq!(&f2[SESS_HDR..SESS_HDR + 4], b"page");
+        // PAGE_PUT: write a modified page back at off 0.
+        let mut f3 = [0u8; SESS_HDR + 4096];
+        f3[..2].copy_from_slice(b"/f");
+        f3[SESS_HDR..SESS_HDR + 6].copy_from_slice(b"HELLO!");
+        let r = unsafe { sess.handle(&mut b, &fsreq(fs::OP_PAGE_PUT, 4096, 0, f3.len()), f3.as_mut_ptr(), f3.len()) };
+        assert!(!r.is_err(), "page_put errno {}", r.errno());
+        assert_eq!(&b.data[..6], b"HELLO!");
     }
 }
 
