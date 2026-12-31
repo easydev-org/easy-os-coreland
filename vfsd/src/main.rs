@@ -53,7 +53,7 @@ const PATHS_VA: u64 = 0x7000_2000_0000;
 const PATHS_LEN: usize = 2 << 20;
 
 /// Lower filesystem reached by IPC to a lower fs server.
-struct IpcLower { ep: u64, rep: u64, shm: *mut u8, shm_cap: u64 }
+struct IpcLower { ep: u64, #[allow(dead_code)] rep: u64, shm: *mut u8, shm_cap: u64 }
 
 // The IpcLower above needs the reply word from the Call; easyrt's Call puts
 // the reply into this thread's IPC buffer (read with ipc_get_msg). Rebuild a

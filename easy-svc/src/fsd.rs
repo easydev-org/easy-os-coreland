@@ -53,6 +53,7 @@ struct FrameMap {
     /// Session-private copy of the client's Frame cap (CSpace slot).
     cap: u64,
     va: *mut u8,
+    #[allow(dead_code)]
     win: u64,
     /// Identity of the client's frame cap: Page_GetAddress (physical base).
     pa: u64,

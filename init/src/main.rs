@@ -55,6 +55,7 @@ const CHILD_CNODE_DEPTH: u64 = 16;
 /// faults and is restarted.
 const MIN_ARENA_BITS: u32 = 24; // 16 MiB
 const MAX_ARENA_BITS: u32 = 27; // 128 MiB
+#[allow(dead_code)]
 const HDR_FRAME_BYTES: u64 = 2 << 20;
 
 /// Fixed VAs in init's VSpace used while copying a clean service image frame
@@ -111,6 +112,7 @@ struct SvcState {
     ut_n: u8,
     ut_slots: [u64; 8],
     tcb: u64,
+    #[allow(dead_code)]
     restarts: u32,
     /// Persistent image frame caps in init's CNode (loaded once at first spawn).
     img_n: u16,
@@ -118,7 +120,9 @@ struct SvcState {
     img_slots: [u64; MAX_SVC_IMG],
     /// Per-spawn derived mapping cap slots (init CNode) mapped into the
     /// current child VSpace; deleted before the next respawn.
+    #[allow(dead_code)]
     map_n: u16,
+    #[allow(dead_code)]
     map_slots: [u64; MAX_SVC_IMG],
 }
 const EMPTY_SVC: SvcState = SvcState {
@@ -154,6 +158,7 @@ struct DynSvc {
     env: [u8; 256],
     env_len: u16,
     exited: bool,
+    #[allow(dead_code)]
     restarts: u32,
 }
 const EMPTY_DYN: DynSvc = DynSvc {
@@ -223,7 +228,7 @@ unsafe fn dyn_svc(idx: usize) -> Svc<'static> {
         argv_len: DYN_ARGV_LEN,
         env: &DYN_ENV[..DYN_ENV_LEN],
         env_len: DYN_ENV_LEN,
-        caps: &DYN_CAPS[..(d.ncaps as usize).min(DYN_CAPS.len())],
+        caps: &DYN_CAPS[..(d.ncaps as usize).min(12)],
         sc_budget: DYN_BUDGET,
         sc_period: DYN_PERIOD,
         priority: DYN_PRIO,
@@ -235,6 +240,7 @@ unsafe fn dyn_svc(idx: usize) -> Svc<'static> {
     }
 }
 impl DynSvc {
+    #[allow(dead_code)]
     fn caps_n_slice(&self) -> usize { (self.ncaps as usize).min(self.caps.len()) }
 }
 /// VAs in init's VSpace used to temporarily map each child image frame (one
@@ -490,6 +496,7 @@ unsafe fn scan_virtio_untyped(slot: u64, base: u64, size: u64, want_base: u64) {
                     }
                 }
                 off += 0x200;
+                let _ = off;
             }
             let _ = e::frame_unmap(frame);
             if any { let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64); let _ = placeholder; return; }
@@ -537,7 +544,7 @@ unsafe fn scan_virtio_devices() {
             let offs: [u64; 8] = [0, 0x200, 0x400, 0x600, 0x800, 0xa00, 0xc00, 0xe00];
             let mut oi = 0usize;
             while oi < offs.len() {
-                let mut off = offs[oi]; oi += 1;
+                let off = offs[oi]; oi += 1;
                 let w = p.add((off / 4) as usize);
                 let magic = core::ptr::read_volatile(w);
                 if magic != 0x7472_6976 { continue; }
@@ -555,7 +562,7 @@ unsafe fn scan_virtio_devices() {
                         let _ = e::cnode_delete(copy, e::ROOT_DEPTH as u64);
                     }
                 }
-                off += 0x200;
+                let _ = off;
             }
             let _ = e::frame_unmap(frame);
             let _ = e::cnode_delete(frame, e::ROOT_DEPTH as u64);
@@ -647,7 +654,7 @@ unsafe fn pci_find_ecam() -> u64 {
         let id = core::ptr::read_volatile(ECAM_SCAN_VA as *const u32);
         let _ = e::frame_unmap(f);
         // Keep this frame in the cache table so dev_frame() can reuse it.
-        if DEV_FN < DEV_FRAMES.len() { DEV_FRAMES[DEV_FN] = (fpa, f); DEV_FN += 1; }
+        if DEV_FN < 2048 { DEV_FRAMES[DEV_FN] = (fpa, f); DEV_FN += 1; }
         else { let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64); }
         let vendor = id & 0xffff;
         if vendor != 0xffff && vendor != 0 { return base; }
@@ -678,7 +685,7 @@ unsafe fn dev_frame(pa: u64) -> u64 {
         let f = match caps::create_frame_from(ut) { Ok(f) => f, Err(_) => return 0 };
         let fpa = e::frame_get_address(f).unwrap_or(0);
         if fpa == 0 { let _ = e::cnode_delete(f, e::ROOT_DEPTH as u64); return 0; }
-        if DEV_FN < DEV_FRAMES.len() {
+        if DEV_FN < 2048 {
             DEV_FRAMES[DEV_FN] = (fpa, f); DEV_FN += 1;
         }
         if fpa == pa { return f; }
@@ -721,7 +728,7 @@ unsafe fn scan_pci_virtio(ecam_base: u64) {
         let dev = ((off >> 15) & 0x1f) as u8;
         let func = ((off >> 12) & 7) as u8;
 
-        if DEV_FN < DEV_FRAMES.len() { DEV_FRAMES[DEV_FN] = (fpa, f); DEV_FN += 1; }
+        if DEV_FN < 2048 { DEV_FRAMES[DEV_FN] = (fpa, f); DEV_FN += 1; }
         // Keep the frame mapped only for the duration of the read.
         if caps::frame_map(f, e::SELF_VSPACE, ECAM_SCAN_VA, e::CAP_READ_WRITE, 0).is_err() {
             continue;
@@ -876,6 +883,7 @@ fn alloc_init_frame(size_bits: u64) -> Option<u64> {
 
 /// Boot RAM untyped slot (largest non-device untyped), kept for callers that
 /// only need a source cap.
+#[allow(dead_code)]
 fn ram_untyped_slot() -> Option<u64> {
     unsafe {
         let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
@@ -943,6 +951,7 @@ struct IfaceEp {
 struct Svc<'a> {
     name: &'a [u8],
     entry: u64,
+    #[allow(dead_code)]
     image_len: usize,
     argv: &'a [u8],
     argv_len: usize,
@@ -1063,6 +1072,7 @@ const CHILD_BOOTINFO_VA: u64 = 0x87_0000_0000;
 
 /// Map a frame cap into init's VSpace at a scratch VA, run `f` with the VA,
 /// then unmap the copy (the original cap stays for the child).
+#[allow(dead_code)]
 unsafe fn with_frame_map(cap: u64, va: u64, write: bool, f: impl FnOnce(u64)) -> bool {
     let copy = caps::alloc_slot();
     let rights = if write { e::CAP_READ | e::CAP_WRITE } else { e::CAP_READ };
@@ -1812,6 +1822,7 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                                     granted[ngranted] = slot;
                                     ngranted += 1;
                                     k += 1;
+                                    let _ = k;
                                     ACPI_GED_FRAME_GRANTED = true;
                                 }
                             }
@@ -2206,6 +2217,7 @@ fn reply_result(r: Result<u64, u64>) -> u64 {
 }
 
 /// Pad `out` with zeros; returns the address to update from a decoded slice.
+#[allow(dead_code)]
 fn put_words(out: &mut [u64], w: &[u64]) {
     for i in 0..w.len().min(out.len()) { out[i] = w[i]; }
 }

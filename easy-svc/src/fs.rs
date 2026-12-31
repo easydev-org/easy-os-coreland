@@ -112,11 +112,10 @@ pub fn norm_path(path: &[u8]) -> Option<([u8; PATH_MAX], usize)> {
 /// ignored; `..` is clamped at `root`).
 pub fn join_path(root: &[u8], path: &[u8]) -> Option<([u8; PATH_MAX], usize)> {
     let mut out = [0u8; PATH_MAX];
-    let mut n = 0usize;
     let base = if root.is_empty() { b"/".as_slice() } else { root };
     let base = if base.len() > PATH_MAX { return None; } else { base };
     out[..base.len()].copy_from_slice(base);
-    n = base.len();
+    let mut n = base.len();
     // root floor: we never pop below `n`
     let floor = if n == 1 { 1 } else { n };
     for c in path.split(|&c| c == b'/') {

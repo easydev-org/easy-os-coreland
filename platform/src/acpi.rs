@@ -242,6 +242,7 @@ pub fn parse_hex(buf: &[u8]) -> u64 {
 
 /// Map a 4 KiB Frame created from device untyped `ut` at `va` (read/write
 /// when `write`). Returns the physical address of the frame.
+#[allow(dead_code)]
 pub unsafe fn map_untyped_page(ut: u64, va: u64, write: bool) -> Result<u64, e::Error> {
     let frame = caps::create_frame_from(ut)?;
     let pa = e::frame_get_address(frame)?;
@@ -254,6 +255,7 @@ pub unsafe fn map_untyped_page(ut: u64, va: u64, write: bool) -> Result<u64, e::
 }
 
 /// Decode `ACPI_*` startup env vars. `env_get` is `startup::env`.
+#[allow(dead_code)]
 pub fn parse_env(get: &dyn Fn(&[u8]) -> Option<u64>) -> (u64, u64, u64, u64) {
     (
         get(b"ACPI_RSDP_PA").unwrap_or(0),

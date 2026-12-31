@@ -102,6 +102,8 @@ static mut DMA_FRAMES: [u64; 2048] = [0; 2048];
 /// Physically-contiguous chunks of the DMA arena: (VA offset, PA base, pages).
 /// A DMA buffer must stay inside one chunk (device DMA is contiguous in PA).
 static mut DMA_CHUNKS: [(u64, u64, u64); 8] = [(0, 0, 0); 8];
+const DMA_FRAMES_MAX: usize = 2048;
+const DMA_CHUNKS_MAX: usize = 8;
 static mut DMA_NCHUNKS: usize = 0;
 /// DMA domain (issue #18): PCI requester id of this device when a DMA domain
 /// was brokered by `platform` (0 = no IOMMU: direct physical DMA).
@@ -290,13 +292,13 @@ pub unsafe fn init_dma(cap1: u64, did: u32, plat_ep: u64) -> bool {
             if nmap == 0 { break; }
             let cpa = match e::frame_get_address(slots[0]) { Ok(v) => v, Err(_) => break };
             let nc = DMA_NCHUNKS;
-            if nc < DMA_CHUNKS.len() {
+            if nc < DMA_CHUNKS_MAX {
                 DMA_CHUNKS[nc] = (pages, cpa, nmap as u64);
                 DMA_NCHUNKS = nc + 1;
             }
             for i in 0..nmap {
                 let pi = (pages as usize) + i;
-                if pi < DMA_FRAMES.len() { DMA_FRAMES[pi] = slots[i]; }
+                if pi < DMA_FRAMES_MAX { DMA_FRAMES[pi] = slots[i]; }
             }
             pages += nmap as u64;
         }
@@ -328,7 +330,7 @@ pub unsafe fn init_dma(cap1: u64, did: u32, plat_ep: u64) -> bool {
                     if let Some(rid) = rid {
                         let domain = 1u64 + (did as u64 & 7);
                         if platform_call(plat_ep, OP_DOMAIN_CREATE, &[rid, domain]).is_some() {
-                            let count = core::cmp::min(pages as usize, DMA_FRAMES.len());
+                            let count = core::cmp::min(pages as usize, DMA_FRAMES_MAX);
                             for i in 0..count {
                                 let iova = match e::frame_get_address(DMA_FRAMES[i]) { Ok(v) => v, Err(_) => break };
                                 let rights = e::CAP_READ | e::CAP_WRITE;

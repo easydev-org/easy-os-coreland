@@ -25,6 +25,7 @@ pub const OP_LIST: u32 = 4;
 pub const MAX_NAMES: usize = 32;
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 struct Ent { used: bool, hash: u64, len: u64, cap: u64 }
 const EMPTY: Ent = Ent { used: false, hash: 0, len: 0, cap: 0 };
 static mut TABLE: [Ent; MAX_NAMES] = [EMPTY; MAX_NAMES];

@@ -32,6 +32,7 @@ const GPU_OP_PRESENT_FRAME: u32 = 0x23;
 
 /// Flush proxy: lets Display's flush hook reach the virtio-gpu endpoint.
 static mut GPU_EP: u64 = 0;
+#[allow(dead_code)]
 static mut GPU_REP: u64 = 0;
 fn gpu_flush() -> bool {
     unsafe {

@@ -55,6 +55,7 @@ impl Drop for Guard {
 struct Sb {
     block_size: u32,
     comp: u16,
+    #[allow(dead_code)]
     frag_count: u32,
     root_inode: u64,
     inode_tbl: u64,
@@ -290,7 +291,9 @@ impl<I: Image> SqfsFs<I> {
     /// Resolve a canonical path to an inode_iref; returns `(iref, itype)`.
     /// Follows symlinks (including the final component) when `follow` is true.
     fn lookup(&mut self, canon: &[u8], follow: bool) -> Result<(u64, u16), u32> {
+        #[allow(unused_assignments)]
         let mut cur_ref = self.sb.root_inode;
+        #[allow(unused_assignments)]
         let mut cur_type = 1u16;
         let mut ibuf = [0u8; NAME_MAX];
         let mut depth = 0u32;

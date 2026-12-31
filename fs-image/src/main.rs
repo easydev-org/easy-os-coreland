@@ -106,6 +106,7 @@ fn parse_hex64(b: &[u8]) -> u64 {
     v
 }
 
+#[allow(unreachable_code)]
 fn main() -> ! {
     unsafe {
         let ep = startup::cap_slot(0).unwrap_or(0);

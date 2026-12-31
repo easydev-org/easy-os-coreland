@@ -79,7 +79,7 @@ impl VirtioNet {
         if self.ep == 0 || self.scratch_va.is_null() { return false; }
         let n = frame.len().min(2048);
         core::ptr::copy_nonoverlapping(frame.as_ptr(), self.scratch_va, n);
-        matches!(self.call(OP_TX, &[n as u64], true), Ok(v) if v >= 0)
+        matches!(self.call(OP_TX, &[n as u64], true), Ok(_))
     }
     unsafe fn rx(&self, out: &mut [u8]) -> usize {
         if self.ep == 0 || self.scratch_va.is_null() { return 0; }

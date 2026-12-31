@@ -600,6 +600,7 @@ fn main() -> ! {
         if acpi_ged_base != 0 {
             let cap = startup::cap_slot(next_cap as usize).unwrap_or(0);
             next_cap += 1;
+            let _ = next_cap;
             if cap != 0 && e::debug_cap_identify(cap) == 1 {
                 if easy_svc::caps::frame_map(cap, e::SELF_VSPACE, acpi::GED_VA, e::CAP_READ_WRITE, 0).is_ok() {
                     acpi.ged_base = acpi_ged_base;

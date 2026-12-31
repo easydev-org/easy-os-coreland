@@ -24,6 +24,7 @@ use easy_svc::startup;
 
 use crate::{BarMap, ECAM_VA, BAR_VA};
 
+#[allow(dead_code)]
 const CFG_VENDOR: u16 = 0x00;
 const CFG_BAR0: u16 = 0x10;
 
@@ -86,6 +87,7 @@ unsafe fn bar_size(bar_off: u16) -> u64 {
 }
 
 /// Enable memory space + bus master in the PCI command register.
+#[allow(dead_code)]
 unsafe fn enable_device() {
     let cmd = pci_read(0x04, 2);
     pci_write(0x04, 2, (cmd & 0xffff) | 0x6);

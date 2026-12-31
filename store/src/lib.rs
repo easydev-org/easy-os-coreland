@@ -55,6 +55,7 @@ pub struct StoreServer<'a> {
 
 /// Staging buffers kept in BSS (not on the server task's user stack).
 static mut STAGE: [u8; STAGE_MAX] = [0u8; STAGE_MAX];
+#[allow(dead_code)]
 static mut PUT_BUF: [u8; STAGE_MAX] = [0u8; STAGE_MAX];
 
 impl<'a> StoreServer<'a> {
@@ -331,6 +332,7 @@ impl<'a> StoreServer<'a> {
                     None => { reply[0] = 1u64 << 63 | E_IO as u64; return 1; }
                 };
                 if !ok { reply[0] = 1u64 << 63 | E_IO as u64; return 1; }
+                #[allow(unused_assignments)]
                 let mut len_bytes = 1usize; // reply[1] = total len
                 let avail = len.saturating_sub(off);
                 let n = want.min(avail);
@@ -470,6 +472,7 @@ impl<'a> StoreServer<'a> {
     }
 }
 
+#[allow(dead_code)]
 fn offset_end(off: usize, n: usize) -> usize { off + n }
 
 #[cfg(test)]

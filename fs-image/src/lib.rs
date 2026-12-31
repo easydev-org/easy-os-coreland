@@ -27,6 +27,7 @@ use easy_svc::fs::{self, Lower, KIND_DIR, KIND_FILE, KIND_SYMLINK, PATH_MAX};
 pub const MAGIC: &[u8; 8] = b"CUBEIMG1";
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 struct Ent {
     path_off: u32,
     path_len: u32,
@@ -36,6 +37,7 @@ struct Ent {
     data_off: u32,
 }
 
+#[allow(dead_code)]
 pub struct ImageFs<'a> {
     img: &'a [u8],
     ent_off: usize,
@@ -270,6 +272,7 @@ const ENTRY_BYTES: usize = 24;
 /// Hash slot: u32 hash, u32 entry_index+1 (0 = empty).
 const SLOT_BYTES: usize = 8;
 
+#[allow(dead_code)]
 struct BlobCache {
     arena: *mut u8,
     arena_len: usize,
@@ -305,6 +308,7 @@ fn path_hash32(p: &[u8]) -> u32 {
     if x == 0 { 1 } else { x }
 }
 
+#[allow(dead_code)]
 pub struct BlobFs<R: BlobReader> {
     rd: R,
     len: u64,
@@ -314,6 +318,7 @@ pub struct BlobFs<R: BlobReader> {
     cache: Option<BlobCache>,
 }
 
+#[allow(dead_code)]
 fn rd64b(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes([b[o], b[o+1], b[o+2], b[o+3], b[o+4], b[o+5], b[o+6], b[o+7]])
 }

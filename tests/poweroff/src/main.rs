@@ -13,7 +13,7 @@ use easyrt as e;
 use easy_svc::{platform::PlatformClient, startup};
 
 fn main() -> ! {
-    unsafe {
+    {
         let pslot = startup::cap_slot(2).unwrap_or(0);
         let pl = match PlatformClient::from_slot(pslot) {
             Ok(p) => p,

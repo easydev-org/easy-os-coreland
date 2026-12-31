@@ -19,6 +19,7 @@ pub const MSG_WORDS: usize = 16;
 pub const RECV_SLOT: u64 = 4095;
 
 /// seL4 Page_Map rights word for read/write mappings.
+#[allow(non_snake_case)]
 pub const fn CAP_RW() -> u64 { easyrt::CAP_READ_WRITE }
 
 /// A decoded service message.

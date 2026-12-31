@@ -11,6 +11,7 @@ mod service;
 use easyrt as e;
 use easy_svc::{session, Request, Server};
 
+#[allow(dead_code)]
 const OP_READ: u32 = 0x40;
 
 struct RngSrv;

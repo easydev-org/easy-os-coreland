@@ -414,7 +414,7 @@ fn main() -> ! {
         // capability per message.
         {
             let fs_slot = startup::cap_slot(9).unwrap_or(0);
-            let mut fs = match unsafe { easy_svc::fs::FsClient::open(fs_slot) } {
+            let mut fs = match easy_svc::fs::FsClient::open(fs_slot) {
                 Some(f) => f,
                 None => fail(b"spawn15 FsClient"),
             };

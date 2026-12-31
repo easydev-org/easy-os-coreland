@@ -936,6 +936,7 @@ pub mod client {
         /// Read a specific A/B slot's manifest bytes (0xff = active slot).
         pub fn read_slot(&self, slot: u8, out: &mut [u8]) -> Result<(u64, usize), u32> {
             let mut off = 0usize;
+            #[allow(unused_assignments)]
             let mut gen = 0u64;
             loop {
                 let want = (out.len() - off).min(MAX_CHUNK);
