@@ -33,7 +33,7 @@
 | 目录/链接 | `mkdir/mkdirat(83/258)` `rmdir(84)` `unlink/unlinkat(87/263)` `rename(82)` `link(86)` `symlink(88)` `readlink/readlinkat(89/267)` | `minixfsd`（mkdir/unlink/rename/symlink）；`vfsd` overlay | ✅ 常规；`link` 硬链接需确认 minixfsd 实现 |
 | 内存 | `mmap(9)` `munmap(11)` `mprotect(10)` `brk(12)` `memfd_create(319)` `shmget/shmat/shmctl/shmdt(29/30/31/67)` | kernel Frame + `memd` + `easy-alloc`；linuxserver `ShmFile` 持有 Frame | ✅ 匿名/共享由 Frame cap 复制；🟡 文件映射（mmap fd）在 linuxserver 用户态拷贝；大页（2 MiB）已有 |
 | 线程/进程 | `clone(56)` `fork/vfork/clone3(57/58/435)` `execve(59)` `exit/exit_group(60/231)` `wait4(61)` | kernel TCB/SC/VSpace/CNode（用户态构造）；`init` 的 `IF_INIT_CTL`（`OP_SPAWN/KILL/WAIT`） | 🟡 无内核 fork；linuxserver 自建 TCB/VSpace 实现；`clone(CLONE_VM)` 线程靠共享 VSpace（需核对） |
-| 同步 | `futex(202)` | kernel Notification（`wait`/`nbsend`）+ `timerd`（超时） | 🟡 无 futex 原语；linuxserver 用 Notification/等待队列模拟；超时依赖 timerd |
+| 同步 | `futex(202)` | kernel Notification（`wait`/`nbsend`）+ `timerd`（超时）+ `easy-svc::futex`（`FutexWaiter`/`FutexWait`） | ✅ 用户态 futex 状态机 + 带超时等待已提供（`easy-svc::futex`）；linuxserver 接入即可 |
 | 信号 | `rt_sigaction(13)` `rt_sigreturn(15)` `kill(62)` `tkill/tgkill(200/234)` `signalfd4(289)` | kernel fault endpoint（`fault_ep`）/Notification；用户态信号队列 | ✅/🟡 用户态投递；跨 zone 信号需 cap |
 | 定时器 | `nanosleep/clock_nanosleep(35/230)` `clock_gettime(228)` `gettimeofday(96)` `time(201)` `setitimer/getitimer(38/36)` `timerfd_create/settime(283/286)` | coreland `timerd`（`IF_TIMER`，`now_ns`）；无内核 sleep | 🟡 sleep 靠 yield 轮询 timerd；timerfd 在 linuxserver 用户态 |
 | 轮询/事件 | `poll/ppoll(7/271)` `select/pselect6(23/270)` `epoll_create1(291)` `epoll_ctl(233)` `epoll_wait/pwait(232/281)` `eventfd2(290)` | linuxserver 用户态 fd 表；Notification 唤醒 | ✅ 用户态（fd 表 + 等待队列） |

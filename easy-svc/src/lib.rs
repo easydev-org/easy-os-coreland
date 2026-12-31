@@ -22,6 +22,7 @@ pub mod meta;
 pub mod caps;
 pub mod ipc;
 pub mod zone;
+pub mod futex;
 pub mod session;
 pub mod startup;
 pub mod fs;
@@ -59,6 +60,8 @@ pub mod errno {
     pub const ENOTEMPTY: u32 = 39;
     pub const EXDEV: u32 = 18;
     pub const EFBIG: u32 = 27;
+    pub const EAGAIN: u32 = 11;
+    pub const ETIMEDOUT: u32 = 110;
 }
 
 /// Well-known constants and reply envelope shared by all servers and clients.
