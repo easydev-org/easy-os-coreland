@@ -18,6 +18,7 @@ let resilience = import "../tests/resilience/service.ncl" in
 let bigpool = import "../tests/bigpool/service.ncl" in
 let dynprobe = import "../tests/dynprobe/service.ncl" in
 let zoned = import "../zoned/service.ncl" in
+let vmmd = import "../vmmd/service.ncl" in
 let zoneprobe = import "../tests/zoneprobe/service.ncl" in
 let vfsd = import "../vfsd/service.ncl" in
 let vfsprobe = import "../tests/vfsprobe/service.ncl" in
@@ -70,5 +71,7 @@ let dynchild = import "../tests/dynchild/service.ncl" in
     # zone manager probe (last: it spawns/kills dynamic instances): zone-ctl /
     # zone-admin-ctl spawn/kill/quota/gen.
     zoneprobe.apply { deps = ["zoned"] },
+    # ring-3 VMM over the seL4 VCPU ABI (minimal guest: CPUID + HLT exits).
+    vmmd.apply {},
   ],
 }

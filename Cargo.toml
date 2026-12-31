@@ -28,6 +28,7 @@ members = [
     "memd",
     "platformd",
     "zoned",
+    "vmmd",
     "tests/capcheck",
     "tests/bigsvc",
     "tests/memcheck",
