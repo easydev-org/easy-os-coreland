@@ -54,9 +54,9 @@
 | 项 | 仓库 | 状态 |
 |---|---|---|
 | P2.1 SMMU SID/CB | kernel | 偏差已记录 `docs/sel4-vs-easyos-comparison.md §7.1`；easyos 用 SMMUv3 域 + IOSpace（`SMMU_SMOKE_PASS`/`SMMU_E2E_PASS`），不实现 seL4 SMMUv2 SID/CB cap（明确不做） |
-| P2.2 vmmd/easyos-vmm aarch64 | coreland+easy-hypervisor | vmmd 目前 x86-only（cpuid/hlt guest）；aarch64 的 stage-2 + VCPU + VCPUFault 路径已由 ktest `a64guest` 验证；vmmd aarch64 协议扩展待后续 |
+| P2.2 vmmd/easyos-vmm aarch64 | coreland+easy-hypervisor | **完成**：`vmmd` aarch64 smoke（`smoke_a64`）：OT_ARM_STAGE2(13) stage-2 root + ASIDPoolAssign + ARM_PAGE_MAP(46) 代码页到 IPA 0x1000 + guest TCB（TCB_SetEPTRoot 65 + VCPU_SetTCB + `hvc #0`）→ VCPUFault label 8 / HSR EC 0x16 → `EASYOS_VMM_OK`；无 EL2（EL1 配置）时打印 skipped。`tests/vmm_a64_smoke.sh`（virt,virtualization=on -cpu max）`VMM_A64_SMOKE_PASS`；`vmmprobe` 在 aarch64 只做 PING（VMM exit-reason 协议是 x86_64 ABI）|
 | P2.3 下游旧名只读核对 | — | cube/unixulator 不在工作区；coreland 内无旧服务名残留（仅 service.ncl 文件头注释） |
-| P2.4 重启持久化回归 | coreland | 同一次启动的 sync/restore 回归通过；跨重启受 minixfsd 内存 Frame 限制（见 P1.5） |
+| P2.4 重启持久化回归 | coreland | 同一次启动的 sync/restore 回归通过；跨重启受 minixfsd 内存 Frame 限制（见 P1.5）。`persist_smoke.sh` 已还原为单次启动断言 |
 
 ### 验证（本轮）
 - kernel：`KTEST_EL2=1` aarch64 **648/0**（3 连跑）；GICv3 **648/0**；默认 ktest x86_64 **744/0**、aarch64 **616/0**、riscv64 **603/0**

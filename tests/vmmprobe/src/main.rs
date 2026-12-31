@@ -46,6 +46,15 @@ fn main() -> ! {
         let vmm = startup::cap_slot(2).unwrap_or(0);
         if vmm == 0 { fail(b"missing vmm cap"); }
         if call(vmm, OP_PING, &[]).value() != PING_MAGIC { fail(b"ping"); }
+        // The easyos-vmm exit-reason protocol (CPUID 10 / HLT 12) is the
+        // x86_64 VMM ABI; on aarch64 the vmmd EL2 smoke (stage-2 + VCPU +
+        // `hvc #0` -> VCPUFault) is asserted by tests/vmm_a64_smoke.sh.
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            e::console_write(b"[vmmprobe] aarch64: vmmd ping ok (VMM ABI x86_64-only)\n");
+            e::console_write(b"VMMPROBE_OK\n");
+            loop { e::yield_now(); }
+        }
         // VM 0: 1 page, run cpuid at RIP 0, then hlt at RIP 2.
         let idx0 = match ok(call(vmm, OP_VM_CREATE, &[1])) { Ok(v) => v, Err(_) => fail(b"vm_create 0") };
         if idx0 != 0 { fail(b"vm index 0"); }

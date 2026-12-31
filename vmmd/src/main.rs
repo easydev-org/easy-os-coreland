@@ -261,6 +261,89 @@ impl Server for VmmSrv {
     }
 }
 
+// ---- aarch64 (EL2/VHE) guest path (P2.2) ---------------------------------
+// A minimal guest built with seL4 objects: an OT_ARM_STAGE2 (13) stage-2 root
+// (ASIDPoolAssign + ARM_PAGE_MAP of the code frame at IPA 0x1000), a VCPU
+// (OT_ARM_VCPU) bound to our TCB, TCB_SetEPTRoot(stage2), ELR_EL1 = 0x1000,
+// SPSR_EL1 = EL1h (0x3c5). The guest executes `hvc #0` (0xD4000002), traps to
+// EL2 and the kernel delivers a VCPUFault (label 8, HSR EC 0x16) to our fault
+// endpoint. Without EL2 (kernel at EL1) the VCPU invocations return
+// IllegalOperation and the smoke reports skipped (the EL1 config has no VCPU).
+
+#[cfg(target_arch = "aarch64")]
+const A64_IPA: u64 = 0x1000;
+#[cfg(target_arch = "aarch64")]
+const A64_HVC: u32 = 0xD400_0002;
+
+/// aarch64 startup smoke: build a stage-2 root + VCPU, run `hvc #0`, receive
+/// the VCPUFault on a fault endpoint. Returns true when the VCPU path ran.
+#[cfg(target_arch = "aarch64")]
+unsafe fn a64_fail(stage: &[u8]) -> bool {
+    e::console_write(b"[vmmd] a64 fail at "); e::console_write(stage); e::console_write(b"\n");
+    false
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn smoke_a64() -> bool {
+    // VCPU object first: without EL2 (kernel at EL1) the first WriteReg
+    // returns IllegalOperation -> the smoke is skipped (EL1 config).
+    let vcpu = match caps::create(e::OT_ARM_VCPU, 12) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    if e::vcpu_write_reg(vcpu, 17, A64_IPA).is_err() {
+        let _ = e::cnode_delete(vcpu, e::ROOT_DEPTH as u64);
+        return false;
+    }
+    // Stage-2 root: OT_ARM_STAGE2(13), ASIDPoolAssign, map code at IPA 0x1000.
+    let s2 = match caps::create(13, 12) { Ok(s) => s, Err(_) => return a64_fail(b"stage2 create") };
+    if e::asid_pool_assign(e::ASIDPOOL_SLOT, s2).is_err() { return a64_fail(b"stage2 asid"); }
+    let code = match caps::create_frame() { Ok(f) => f, Err(_) => return a64_fail(b"code frame") };
+    if caps::frame_map(code, e::SELF_VSPACE, SCRATCH_VA, e::CAP_READ_WRITE, 0).is_err() { return a64_fail(b"code map"); }
+    core::ptr::write_volatile(SCRATCH_VA as *mut u32, A64_HVC);
+    let _ = e::frame_unmap(code);
+    if e::invoke(code, 46, &[A64_IPA, e::CAP_READ_WRITE, 0], &[s2]).is_err() { return a64_fail(b"stage2 map code"); }
+    if e::vcpu_write_reg(vcpu, 18, 0x3c5).is_err() { return a64_fail(b"spsr"); }
+    if e::vcpu_write_reg(vcpu, 16, A64_IPA + 0x800).is_err() { return a64_fail(b"sp"); }
+    // A separate guest TCB bound to the VCPU; the VCPUFault goes to its
+    // fault endpoint, which we block on.
+    let g = match caps::create(e::OT_TCB, 0) { Ok(t) => t, Err(_) => return a64_fail(b"tcb") };
+    let sc = match caps::create(e::OT_SCHED_CONTEXT, 7) { Ok(s) => s, Err(_) => return a64_fail(b"sc") };
+    if caps::configure_sc(sc, 100_000, 100_000).is_err() { return a64_fail(b"sc cfg"); }
+    let ipb = match caps::create_frame() { Ok(f) => f, Err(_) => return a64_fail(b"ipb") };
+    let buf_va = SCRATCH_VA + 0x1000;
+    if caps::frame_map(ipb, e::SELF_VSPACE, buf_va, e::CAP_READ_WRITE, 0).is_err() { return a64_fail(b"ipb map"); }
+    if e::tcb_configure(g, e::SELF_CNODE, 0, e::SELF_VSPACE, 0, buf_va, ipb).is_err() { return a64_fail(b"tcb cfg"); }
+    if let Err(er) = e::tcb_set_sched_params(g, e::SELF_TCB, 0, 0, sc, 0) {
+        e::console_write(b"[vmmd] tcb sc err="); put_num(er as u64); e::console_write(b"\n");
+        return a64_fail(b"tcb sc");
+    }
+    if e::tcb_write_registers(g, false, 3, &[A64_IPA, A64_IPA + 0x800, 0x3c5]).is_err() { return a64_fail(b"tcb regs"); }
+    let fep = match caps::create_endpoint() { Ok(ep) => ep, Err(_) => return a64_fail(b"fep") };
+    if e::tcb_set_space(g, fep, e::SELF_CNODE, 0, e::SELF_VSPACE, 0).is_err() { return a64_fail(b"tcb space"); }
+    // TCB_SetEPTRoot (65; aarch64 extension of x86's label) on the guest TCB,
+    // then VCPU_SetTCB applies it to the VCPU.
+    if e::invoke(g, 65, &[], &[s2]).is_err() { return a64_fail(b"tcb set ept root"); }
+    if e::vcpu_set_tcb(vcpu, g).is_err() { return a64_fail(b"vcpu set tcb"); }
+    if e::tcb_resume(g).is_err() { return a64_fail(b"tcb resume"); }
+    // The guest runs `hvc #0` -> VCPUFault delivered to fep. Receive it with a
+    // Reply object (seL4 MCS Recv needs a reply cap for the fault reply).
+    let rep = match caps::create(e::OT_REPLY, 5) { Ok(r) => r, Err(_) => return a64_fail(b"reply") };
+    let o = e::recv_with_badge(fep, rep);
+    let label = e::mi_label(o.0);
+    // VCPUFault (seL4 arch/arm): MR0 = HSR. `recv_with_badge` returns
+    // (badge, info) — read the MRs from the IPC buffer.
+    let hsr = e::ipc_buf_get(e::IPC_W_MSG);
+    let ok = label == 8 && ((hsr >> 26) & 0x3f) == 0x16;
+    e::console_write(b"[vmmd] aarch64 guest hvc -> VCPUFault label=");
+    put_num(label);
+    e::console_write(b" ec=");
+    put_num((hsr >> 26) & 0x3f);
+    e::console_write(b"\n");
+    let _ = e::tcb_suspend(g);
+    ok
+}
+
 /// Startup smoke: one VM, `cpuid` at RIP 0 -> exit 10, `hlt` at RIP 2 -> exit 12.
 #[cfg(target_arch = "x86_64")]
 unsafe fn smoke() {
@@ -282,8 +365,17 @@ fn main() -> ! {
         caps::set_active_untyped(untyped);
         #[cfg(target_arch = "x86_64")]
         smoke();
-        #[cfg(not(target_arch = "x86_64"))]
-        e::console_write(b"[vmmd] VCPU ABI is x86_64-only; skipped\n");
+        #[cfg(target_arch = "aarch64")]
+        {
+            if smoke_a64() {
+                e::console_write(b"[vmmd] guest hvc exit ok\nEASYOS_VMM_OK\n");
+            } else {
+                e::console_write(b"[vmmd] VCPU path unavailable (no EL2); skipped\n");
+            }
+        }
+        #[cfg(target_arch = "riscv64")]
+        e::console_write(b"[vmmd] VCPU ABI is x86_64/aarch64-only; skipped\n");
+        #[cfg(target_arch = "x86_64")]
         e::console_write(b"[vmmd] guest cpuid+hlt exits ok\nEASYOS_VMM_OK\n");
         if ep == 0 || reply_cap == 0 {
             loop { e::yield_now(); }

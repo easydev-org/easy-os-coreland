@@ -78,7 +78,9 @@ struct PlatformSrv {
 
 /// Tear down one DMA domain: unmap/delete every leaf, unmap/delete the
 /// IOPageTable tree, then delete the IOSpace cap (seL4 unmapVTDContextEntry
-/// clears the device's context entry and invalidates the IOTLB).
+/// clears the device's context entry and invalidates the IOTLB). x86 VT-d
+/// only (the aarch64 build has no IOPageTable ABI wrappers).
+#[cfg(target_arch = "x86_64")]
 unsafe fn teardown_domain(dom: &Domain) {
     for li in 0..dom.n_leaves {
         let cap = dom.leaves[li].1;
@@ -336,7 +338,10 @@ impl PlatformSrv {
                     }
                     if let Some(di) = self.domains.iter().position(|d| matches!(d, Some(x) if x.rid == rid && x.domain == domain)) {
                         let dom = self.domains[di].take().unwrap();
+                        #[cfg(target_arch = "x86_64")]
                         teardown_domain(&dom);
+                        #[cfg(not(target_arch = "x86_64"))]
+                        let _ = &dom;
                     }
                     let mut ok = false;
                     let mut ios_cap = 0u64;
@@ -451,7 +456,10 @@ impl PlatformSrv {
                 match self.domains.iter().position(|d| matches!(d, Some(x) if x.rid == rid)) {
                     Some(di) => {
                         let dom = self.domains[di].take().unwrap();
+                        #[cfg(target_arch = "x86_64")]
                         unsafe { teardown_domain(&dom); }
+                        #[cfg(not(target_arch = "x86_64"))]
+                        let _ = &dom;
                         Ok(0)
                     }
                     None => Err(easy_svc::errno::ENOENT),
