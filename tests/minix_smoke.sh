@@ -12,9 +12,9 @@ TGT=x86_64-unknown-none
 OUT="${CORE_QEMU_OUT:-/tmp/coreland-minix}"
 rm -rf "$OUT"; mkdir -p "$OUT/elfs"
 ( cd "$K" && bash build.sh >/dev/null )
-( cd "$ROOT" && cargo build --release -p init -p consoled -p minixfsd -p minixprobe --target "$TGT" >/dev/null )
+( cd "$ROOT" && cargo build --release -p init -p consoled -p minixfsd -p minixprobe -p virtio-blkd -p platformd --target "$TGT" >/dev/null )
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" --target x86_64-unknown-linux-gnu >/dev/null
-for b in init consoled minixfsd minixprobe; do cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"; done
+for b in init consoled minixfsd minixprobe virtio-blkd platformd; do cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"; done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_minix.ncl" --check "$OUT/elfs" >/dev/null
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_minix.ncl" \
@@ -32,8 +32,19 @@ timeout 40 qemu-system-x86_64 \
 RUN
 chmod +x "$OUT/run.sh"
 bash "$OUT/run.sh" || true
-if grep -aq "MINIXPROBE_OK" "$OUT/serial.log" && ! grep -aq "MINIXPROBE_FAIL" "$OUT/serial.log"; then
+if ! (grep -aq "MINIXPROBE_OK" "$OUT/serial.log" && ! grep -aq "MINIXPROBE_FAIL" "$OUT/serial.log"); then
+  grep -a "\[minixprobe\]\|\[minixfsd\]\|\[init\]\|chmod err\|MINIX" "$OUT/serial.log" | tail -20 || true
+  echo "MINIX_SMOKE_FAIL"; exit 1
+fi
+cp "$OUT/serial.log" "$OUT/serial-boot1.log"
+# P1-4 reboot persistence: boot a second time with the SAME disk.img and the
+# SAME manifest (the manifest lives in the disk boot region); minixfsd mounts
+# the Minix filesystem from the virtio-blk disk and /keep.txt is still there.
+bash "$OUT/run.sh" || true
+if grep -aq "MINIXPROBE_REBOOT_OK" "$OUT/serial.log" && grep -aq "MINIXPROBE_OK" "$OUT/serial.log" \
+   && ! grep -aq "MINIXPROBE_FAIL" "$OUT/serial.log"; then
+  echo "MINIX_REBOOT_PASS"
   echo "MINIX_SMOKE_PASS"; exit 0
 fi
-grep -a "\[minixprobe\]\|\[minixfsd\]\|\[init\]\|chmod err\|MINIX" "$OUT/serial.log" | tail -20 || true
-echo "MINIX_SMOKE_FAIL"; exit 1
+grep -a "\[minixprobe\]\|\[minixfsd\]\|\[init\]\|MINIX" "$OUT/serial.log" | tail -20 || true
+echo "MINIX_REBOOT_FAIL"; exit 1

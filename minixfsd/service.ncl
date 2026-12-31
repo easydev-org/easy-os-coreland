@@ -6,11 +6,12 @@ lib.mkService {
   kind = "server",
   provides = [ { kind = 2, name = "minixfsd" } ],
   options = {
-    image_bits | default = 21, # 2 MiB image window
+    data_bits | default = 20, # RAM untyped for the 4 KiB block-RPC Frame
   },
   requires_of = fun opts => [
     { kind = "own_ep" },
     { kind = "own_reply" },
-    { kind = "alloc_frame", bits = opts.image_bits },
+    { kind = "interface", kind_id = 3 }, # IF_BLK_REQ: virtio-blkd block device
+    { kind = "untyped", bits = opts.data_bits }, # RAM untyped for the 4 KiB data Frame
   ],
 }

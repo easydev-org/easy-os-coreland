@@ -43,8 +43,10 @@ impl Server for BlkSrv {
                                 virtio_core::blk_dev::virtio_blk_write(sector, va, len)
                             }
                         });
+                        // virtio_blk_read/write return the byte count
+                        // transferred (== len on success), negative on error.
                         match rc {
-                            Some(0) => Ok(len as u64),
+                            Some(n) if n == len as i32 => Ok(len as u64),
                             Some(_) => Err(easy_svc::errno::EIO),
                             None => Err(easy_svc::errno::EINVAL),
                         }

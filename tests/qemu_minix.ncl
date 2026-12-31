@@ -3,10 +3,14 @@
 # minixfsd (in qemu_system.ncl the last kind-2 provider is vfsd).
 let minixfsd = import "../minixfsd/service.ncl" in
 let minixprobe = import "../tests/minixprobe/service.ncl" in
+let virtio_blkd = import "../virtio-blkd/service.ncl" in
+let platformd = import "../platformd/service.ncl" in
 {
   generation = 1,
   services = [
-    minixfsd.apply {},
+    platformd.apply {},
+    virtio_blkd.apply { deps = ["platformd"] },
+    minixfsd.apply { deps = ["virtio-blkd"] },
     minixprobe.apply {},
   ],
 }

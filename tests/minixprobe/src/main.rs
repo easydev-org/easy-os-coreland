@@ -30,6 +30,23 @@ fn main() -> ! {
             Some(f) => f,
             None => fail(b"FsClient::open(fs-minix)"),
         };
+        // P1-4 reboot persistence: on a second boot (same disk image) the
+        // previous boot's /keep.txt is still on the virtio-blk disk. Detect
+        // that and report the reboot path instead of rewriting.
+        {
+            let keep: &[u8] = b"kept across reboot\n";
+            let mut kb = [0u8; 64];
+            if let Ok(n) = c.read(b"/keep.txt", &mut kb) {
+                if n == keep.len() && &kb[..n] == keep {
+                    e::console_write(b"[minixprobe] reboot: /keep.txt survived on disk\n");
+                    e::console_write(b"MINIXPROBE_REBOOT_OK\n");
+                    e::console_write(b"MINIXPROBE_OK\n");
+                    loop { e::yield_now(); }
+                }
+            }
+        }
+        let keep: &[u8] = b"kept across reboot\n";
+        if c.write_at(b"/keep.txt", 0, keep).is_err() { fail(b"write /keep.txt"); }
         let want: &[u8] = b"minix persistence test\n";
         match c.write_at(b"/persist.txt", 0, want) {
             Ok(n) if n == want.len() => {}

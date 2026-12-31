@@ -10,7 +10,7 @@ lib.mkService {
   requires = [
     { kind = "own_ep" },
     { kind = "own_reply" },
-    { kind = "alloc_frame", bits = 21 },
-    { kind = "interface", kind_id = 2 }, # IF_FS_OPEN (fs-minix)
+    { kind = "untyped", bits = 20 },     # RAM untyped for the FsClient scratch Frame
+    { kind = "interface", kind_id = 2 }, # IF_FS_OPEN (minixfsd)
   ],
 }

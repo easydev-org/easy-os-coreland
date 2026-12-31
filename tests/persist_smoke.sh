@@ -13,9 +13,9 @@ TGT=x86_64-unknown-none
 OUT="${CORE_QEMU_OUT:-/tmp/coreland-persist}"
 rm -rf "$OUT"; mkdir -p "$OUT/elfs"
 ( cd "$K" && bash build.sh >/dev/null )
-( cd "$ROOT" && cargo build --release -p init -p consoled -p minixfsd -p vfsd -p persistprobe --target "$TGT" >/dev/null )
+( cd "$ROOT" && cargo build --release -p init -p consoled -p minixfsd -p vfsd -p persistprobe -p virtio-blkd -p platformd --target "$TGT" >/dev/null )
 cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" --target x86_64-unknown-linux-gnu >/dev/null
-for b in init consoled minixfsd vfsd persistprobe; do cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"; done
+for b in init consoled minixfsd vfsd persistprobe virtio-blkd platformd; do cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"; done
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_persist.ncl" --check "$OUT/elfs" >/dev/null
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_persist.ncl" \
