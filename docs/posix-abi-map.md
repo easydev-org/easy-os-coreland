@@ -49,7 +49,7 @@
 
 1. **futex 超时/等待队列**（10.3）：目前 linuxserver 用 Notification + yield 轮询；缺“带超时的等待”原语（kernel MCS `tcb_set_timeout_endpoint` 存在，可接 timerd Notification）。
 2. **持久可写文件系统**（10.2/§3）：overlay 是内存；`minixfsd` 可写但不在默认 rootfs，需接 `vfsd` 的 upper 持久化或引入 ext4（P3-PLAN §3）。
-3. **mmap 文件映射**（10.2）：匿名/共享 Frame 已支持；file-backed mmap 目前是用户态读入缓冲，需 `FsSession` 的 page-cache 或共享 Frame 映射。
+3. **mmap 文件映射**（10.2）：匿名/共享 Frame 已支持；`easy-svc::filemap::FileMap` 提供 file-backed mmap 机制（4 KiB Frame 映射 + `load`/`flush` 文件页 + `frame_cap` 跨任务共享），host 单测覆盖；剩余是 linuxserver 接入 `FileMap`。
 4. **跨 zone 信号/SCM_RIGHTS**（10.5）：依赖 cap 传递（seL4 额外 cap）与 `named` 的 zone 命名；需与 `zoned`（P3-PLAN §9.6）一起做。
 5. **AF_UNIX / socketpair**：linuxserver 用户态已做（`SCM_RIGHTS`），核对与 `netd` 的边界即可。
 6. **ioctl/DRM**：`drm_virt.rs` 虚拟化；真 GPU（virgl/DRM render node）不在本阶段。

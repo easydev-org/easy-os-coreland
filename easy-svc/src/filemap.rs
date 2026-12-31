@@ -1,0 +1,155 @@
+//! File-backed mmap mechanism (POSIX gap 10.2): a file page in a shared
+//! seL4 Frame, mapped into a client's VSpace.
+//!
+//! A userland mmap implementation (linuxserver) needs to map a file page
+//! directly instead of copying through a read buffer. On easyos that is a
+//! seL4 Frame capability:
+//!   * the client (or a page-cache server) owns a 4 KiB Frame, mapped at a
+//!     VA in its VSpace;
+//!   * [`FileMap::load`] fills the frame from the file at `file_off` (page
+//!     in, via the shared `FsClient`);
+//!   * the client reads/writes the mapped bytes in place (`bytes_mut`);
+//!   * [`FileMap::flush`] writes the dirty bytes back to the file.
+//!
+//! The Frame cap can be transferred to another task (seL4 extra cap) so a
+//! file page is shared zero-copy between the page-cache and its users; the
+//! mapping itself is plain `Page_Map` of that Frame.
+//!
+//! The byte-level logic is host-testable (`FileMap::from_slice`), and the
+//! seL4 object plumbing lives in [`FileMap::new`]/[`FileMap::load`].
+
+use crate::errno;
+use easyrt as e;
+
+/// Default page size for file mappings (seL4 4 KiB Frame).
+pub const PAGE_SIZE: usize = 4096;
+
+/// A file page mapped into the caller's VSpace through a Frame capability.
+pub struct FileMap {
+    /// Frame capability (seL4 `Frame`, 4 KiB) backing this page.
+    frame: u64,
+    /// VA where the frame is mapped in the caller's VSpace.
+    va: u64,
+    /// Bytes currently valid in the page (0..=PAGE_SIZE).
+    valid: usize,
+    /// True when the page was written and needs a write-back.
+    dirty: bool,
+}
+
+impl FileMap {
+    /// Allocate a fresh 4 KiB Frame, map it at `va` in our VSpace.
+    pub unsafe fn new(va: u64) -> Option<FileMap> {
+        let frame = crate::caps::create_frame().ok()?;
+        if crate::caps::frame_map(frame, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
+            return None;
+        }
+        Some(FileMap { frame, va, valid: 0, dirty: false })
+    }
+
+    /// The Frame capability (to share the page with another task).
+    pub fn frame_cap(&self) -> u64 { self.frame }
+
+    /// VA where the page is mapped in this VSpace.
+    pub fn va(&self) -> u64 { self.va }
+
+    /// Mutable view of the mapped page (4 KiB).
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.va as *mut u8, PAGE_SIZE) }
+    }
+
+    /// Read-only view of the mapped page.
+    pub fn bytes(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self.va as *const u8, PAGE_SIZE) }
+    }
+
+    /// Number of valid bytes in the page (after `load`).
+    pub fn valid(&self) -> usize { self.valid }
+
+    /// Load the page containing `file_off` from `client` into the mapped
+    /// Frame (`page_off = file_off & !(PAGE_SIZE-1)`). Returns the valid byte
+    /// count (<= PAGE_SIZE); a short/zero read marks the page as not dirty.
+    pub fn load(&mut self, client: &mut crate::fs::FsClient, path: &[u8], file_off: u64) -> Result<usize, u32> {
+        let page_off = file_off & !((PAGE_SIZE as u64) - 1);
+        let buf = self.bytes_mut();
+        for b in buf.iter_mut() { *b = 0; }
+        let n = client.read_at(path, page_off, buf)?;
+        self.valid = n;
+        self.dirty = false;
+        Ok(n)
+    }
+
+    /// Write the dirty bytes back to `client` at `file_off` (page-aligned).
+    /// No-op when the page was not modified.
+    pub fn flush(&mut self, client: &mut crate::fs::FsClient, path: &[u8], file_off: u64) -> Result<usize, u32> {
+        if !self.dirty { return Ok(0); }
+        let page_off = file_off & !((PAGE_SIZE as u64) - 1);
+        let n = self.valid;
+        client.write_at(path, page_off, &self.bytes()[..n])?;
+        self.dirty = false;
+        Ok(n)
+    }
+
+    /// Mark the page dirty (call after writing through `bytes_mut`).
+    pub fn mark_dirty(&mut self) { self.dirty = true; }
+    pub fn is_dirty(&self) -> bool { self.dirty }
+
+    /// Host-testable constructor over a plain byte slice (no seL4 objects):
+    /// the slice is the "mapped page" backing store.
+    #[cfg(test)]
+    pub fn from_slice(buf: &'static mut [u8]) -> FileMap {
+        FileMap { frame: 0, va: buf.as_mut_ptr() as u64, valid: buf.len().min(PAGE_SIZE), dirty: false }
+    }
+}
+
+/// Page-aligned offset of a file mapping address.
+pub fn page_off(file_off: u64) -> u64 { file_off & !((PAGE_SIZE as u64) - 1) }
+/// Page index for a file offset.
+pub fn page_index(file_off: u64) -> u64 { file_off / PAGE_SIZE as u64 }
+/// True when `len` bytes at `file_off` fit in one page.
+pub fn fits_in_page(file_off: u64, len: usize) -> bool {
+    (file_off % PAGE_SIZE as u64) as usize + len <= PAGE_SIZE
+}
+
+/// Copy `src` into the mapped page at `off_in_page` (bounds-checked).
+pub fn copy_into_page(page: &mut [u8], off_in_page: usize, src: &[u8]) -> Result<usize, u32> {
+    if off_in_page > page.len() || off_in_page + src.len() > page.len() { return Err(errno::EINVAL); }
+    page[off_in_page..off_in_page + src.len()].copy_from_slice(src);
+    Ok(src.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_alignment_helpers() {
+        assert_eq!(page_off(0), 0);
+        assert_eq!(page_off(4095), 0);
+        assert_eq!(page_off(4096), 4096);
+        assert_eq!(page_off(5000), 4096);
+        assert_eq!(page_index(4096), 1);
+        assert_eq!(page_index(8191), 1);
+        assert!(fits_in_page(4096, 100));
+        assert!(!fits_in_page(4096, 5000));
+    }
+
+    #[test]
+    fn copy_into_page_bounds() {
+        let mut page = [0u8; 16];
+        assert_eq!(copy_into_page(&mut page, 4, b"abc"), Ok(3));
+        assert_eq!(&page[4..7], b"abc");
+        assert_eq!(copy_into_page(&mut page, 14, b"abcd"), Err(errno::EINVAL));
+    }
+
+    #[test]
+    fn from_slice_marks_dirty_and_reads_bytes() {
+        static mut BUF: [u8; 4096] = [0; 4096];
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+        let mut m = FileMap::from_slice(buf);
+        assert_eq!(m.valid(), 4096);
+        m.bytes_mut()[0] = 0xab;
+        m.mark_dirty();
+        assert!(m.is_dirty());
+        assert_eq!(m.bytes()[0], 0xab);
+    }
+}
