@@ -35,7 +35,7 @@ pub const MAX_ARGS: usize = 64;
 /// its interface endpoints) must be able to discover all of them.
 pub const MAX_CAPS: usize = 64;
 // Cap entry encoding flags live in `crate::service` (single source of truth).
-pub use crate::service::{CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_UNTYPED};
+pub use crate::service::{CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_UNTYPED};
 
 #[inline]
 unsafe fn r64(base: *const u8, off: usize) -> u64 {

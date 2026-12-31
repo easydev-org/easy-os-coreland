@@ -13,8 +13,6 @@
 //!   * `CAP_OWN_REPLY`          — init creates a Reply object for the server.
 //!   * `CAP_IF_KIND | kind`     — init installs the endpoint of the server that
 //!                                *provides* interface `kind` (IF_* constant).
-//!   * `CAP_DEV_UNTYPED | n`    — the n-th seL4 device untyped from BootInfo
-//!                                (legacy; slot order is not a seL4 guarantee).
 //!   * `CAP_DEV_BASE | paddr`   — the seL4 device untyped whose physical range
 //!                                covers `paddr` (selected by BootInfo
 //!                                `{paddr, sizeBits, isDevice}`).
@@ -24,7 +22,6 @@
 pub const CAP_OWN_EP: u64 = 1 << 60;
 pub const CAP_OWN_REPLY: u64 = 1 << 59;
 pub const CAP_IF_KIND: u64 = 1 << 61;
-pub const CAP_DEV_UNTYPED: u64 = 1 << 63;
 pub const CAP_ALLOC_FRAME: u64 = 1 << 62;
 /// A RAM untyped capability (`Untyped_Retype` source) carved from init's boot
 /// untyped by init and installed in the child's CNode; the child's BootInfo
@@ -69,9 +66,6 @@ pub enum CapDecl {
     OwnReply,
     /// Endpoint of the server providing this interface kind (`IF_*`).
     Interface(u16),
-    /// The n-th device untyped discovered by the platform (legacy; BootInfo
-    /// order is not an ABI guarantee).
-    DeviceUntyped(u32),
     /// The platform device untyped covering this physical address (MMIO base),
     /// selected by init from BootInfo's `{paddr, sizeBits, isDevice}` list.
     DeviceUntypedAt(u64),
@@ -102,7 +96,6 @@ impl CapDecl {
             CapDecl::OwnEndpoint => CAP_OWN_EP,
             CapDecl::OwnReply => CAP_OWN_REPLY,
             CapDecl::Interface(k) => CAP_IF_KIND | k as u64,
-            CapDecl::DeviceUntyped(n) => CAP_DEV_UNTYPED | n as u64,
             CapDecl::DeviceUntypedAt(base) => CAP_DEV_BASE | (base & CAP_DEV_BASE_MASK),
             CapDecl::VirtioDevice { device_id, base } =>
                 CAP_DEV_VIRTIO | (((device_id as u64) & CAP_DEV_VIRTIO_ID_MASK) << 48)
@@ -118,7 +111,6 @@ impl CapDecl {
         if w & CAP_OWN_EP != 0 { CapDecl::OwnEndpoint }
         else if w & CAP_OWN_REPLY != 0 { CapDecl::OwnReply }
         else if w & CAP_IF_KIND != 0 { CapDecl::Interface((w & 0xffff) as u16) }
-        else if w & CAP_DEV_UNTYPED != 0 { CapDecl::DeviceUntyped((w & 0xffff_ffff) as u32) }
         else if w & CAP_DEV_BASE != 0 { CapDecl::DeviceUntypedAt(w & CAP_DEV_BASE_MASK) }
         else if w & CAP_DEV_VIRTIO != 0 {
             CapDecl::VirtioDevice {
@@ -232,7 +224,7 @@ mod tests {
         CapDecl::OwnEndpoint,
         CapDecl::OwnReply,
         CapDecl::Interface(5),
-        CapDecl::DeviceUntyped(2),
+        CapDecl::DeviceUntypedAt(0xfeb0_1000),
         CapDecl::AllocFrame(21),
     ];
     #[test]
@@ -248,11 +240,8 @@ mod tests {
         assert!(matches!(CapDecl::decode(words[1]), CapDecl::OwnReply));
         // discriminated checks for the payload variants
         assert!(matches!(CapDecl::decode(words[2]), CapDecl::Interface(5)));
-        assert!(matches!(CapDecl::decode(words[3]), CapDecl::DeviceUntyped(2)));
+        assert!(matches!(CapDecl::decode(words[3]), CapDecl::DeviceUntypedAt(0xfeb0_1000)));
         assert!(matches!(CapDecl::decode(words[4]), CapDecl::AllocFrame(21)));
-        // Device untyped by physical base round-trips too.
-        let at = CapDecl::DeviceUntypedAt(0xfeb0_1000).encode();
-        assert!(matches!(CapDecl::decode(at), CapDecl::DeviceUntypedAt(0xfeb0_1000)));
         let vd = CapDecl::VirtioDevice { device_id: 16, base: 0xfeb0_0000 }.encode();
         assert!(matches!(CapDecl::decode(vd), CapDecl::VirtioDevice { device_id: 16, base: 0xfeb0_0000 }));
         let ut = CapDecl::Untyped(23).encode();
@@ -260,7 +249,7 @@ mod tests {
         assert_eq!(words[0], CAP_OWN_EP);
         assert_eq!(words[1], CAP_OWN_REPLY);
         assert_eq!(words[2], CAP_IF_KIND | 5);
-        assert_eq!(words[3], CAP_DEV_UNTYPED | 2);
+        assert_eq!(words[3], CAP_DEV_BASE | 0xfeb0_1000);
         assert_eq!(words[4], CAP_ALLOC_FRAME | 21);
         // helper constructor
         let d2 = d.with_flags(1).with_argv(b"a b").with_env(b"K=V");

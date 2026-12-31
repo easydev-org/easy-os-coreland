@@ -29,20 +29,37 @@ extern crate std;
 use easy_svc::errno;
 
 pub const OP_INFO: u32 = 1;
-pub const OP_ACQUIRE: u32 = 2;
-pub const OP_RELEASE: u32 = 3;
-pub const OP_PRESENT: u32 = 4;
-pub const OP_PRESENTED: u32 = 5;
-pub const OP_DAMAGE: u32 = 6;
-pub const OP_DAMAGE_TAKE: u32 = 7;
-pub const OP_STRIDE: u32 = 8;
-pub const OP_ARENA: u32 = 9;
-/// Hand the caller the framebuffer arena Frame capability (the client maps the
-/// same physical pages via Page_Map and writes pixels zero-copy at the buffer
-/// offsets reported by `buffer_offset`).
+/// Acquire a buffer on a head (word0 = head; the reply is the global buffer
+/// id `head * MAX_BUFFERS + local`). This is the single acquire path.
+///
+/// Protocol convention (one standard, no legacy aliases):
+///   * `OP_ACQUIRE_HEAD` / `OP_PRESENTED_HEAD`: word0 = head;
+///   * `OP_RELEASE_HEAD` / `OP_PRESENT_HEAD` / `OP_DAMAGE_HEAD` /
+///     `OP_DAMAGE_TAKE_HEAD`: arg (= words[0]) = global buffer id (the head is
+///     `id / MAX_BUFFERS`);
+///   * `OP_GET_FRAME`: arg = arena frame index.
+pub const OP_ACQUIRE_HEAD: u32 = 13;
+/// Release a buffer (arg = global buffer id).
+pub const OP_RELEASE_HEAD: u32 = 14;
+/// Present a buffer (arg = global buffer id) and flush.
+pub const OP_PRESENT_HEAD: u32 = 15;
+/// Currently presented buffer on a head (word0 = head).
+pub const OP_PRESENTED_HEAD: u32 = 16;
+/// Add a damage rectangle (arg = buffer id; word0 = rect packed
+/// `x | y<<16 | w<<32 | h<<48`, u16 each).
+pub const OP_DAMAGE_HEAD: u32 = 17;
+/// Hand the caller the arena Frame capability covering a head's buffers
+/// (word0 = frame index). Clients map it via Page_Map and write pixels
+/// zero-copy at `buffer_offset`.
 pub const OP_GET_FRAME: u32 = 10;
 /// Number of 2 MiB arena Frames backing `OP_ARENA` bytes.
 pub const OP_FRAME_COUNT: u32 = 11;
+/// Number of scanout heads (`OP_HEAD_COUNT`).
+pub const OP_HEAD_COUNT: u32 = 12;
+/// Drain damage rectangles of a buffer into a caller Frame.
+pub const OP_DAMAGE_TAKE_HEAD: u32 = 18;
+pub const OP_STRIDE: u32 = 8;
+pub const OP_ARENA: u32 = 9;
 
 /// seL4 has no 4/8 MiB Frame type; an arena larger than 2 MiB is built from
 /// N x 2 MiB Frames (`OP_GET_FRAME` arg = frame index).
@@ -54,17 +71,8 @@ pub const MAX_ARENA_FRAMES: usize = 32;
 pub const MAX_BUFFERS: usize = 3;
 /// Maximum number of scanout heads (multi-head desktops / per-zone heads).
 pub const MAX_HEADS: usize = 4;
-/// Number of heads supported by this displayd instance (default 1 = classic
-/// single-head behaviour; `OP_HEAD_COUNT` reports it).
-pub const OP_HEAD_COUNT: u32 = 12;
-/// Per-head operations: word0 carries the head id (0..heads), arg carries the
-/// buffer id; replies use the global buffer id `head * MAX_BUFFERS + local`.
-pub const OP_ACQUIRE_HEAD: u32 = 13;
-pub const OP_RELEASE_HEAD: u32 = 14;
-pub const OP_PRESENT_HEAD: u32 = 15;
-pub const OP_PRESENTED_HEAD: u32 = 16;
-pub const OP_DAMAGE_HEAD: u32 = 17;
-pub const OP_GET_FRAME_HEAD: u32 = 18;
+/// Number of heads supported by this displayd instance (`OP_HEAD_COUNT`
+/// reports it; every display has at least 1 head).
 pub const MAX_DAMAGE: usize = 16;
 
 /// One damage rectangle (pixel coordinates).
@@ -182,10 +190,6 @@ impl Display {
         true
     }
 
-    /// Acquire a free buffer for `owner` (a client/session badge). Returns
-    /// the buffer id, or ENOSPC when all buffers are in use.
-    pub fn acquire(&mut self, owner: u64) -> Result<u8, u32> { self.acquire_head(0, owner) }
-
     /// Acquire a free buffer on `head`; returns its global buffer id.
     pub fn acquire_head(&mut self, head: usize, owner: u64) -> Result<u8, u32> {
         if head >= self.heads { return Err(errno::EINVAL); }
@@ -243,9 +247,6 @@ impl Display {
         }
         Ok(())
     }
-
-    /// Currently presented buffer id on head 0, or None.
-    pub fn presented(&self) -> Option<u8> { self.presented[0] }
 
     /// Currently presented buffer id on `head`.
     pub fn presented_head(&self, head: usize) -> Option<u8> {
@@ -325,36 +326,23 @@ impl Display {
 
 /// Dispatch one protocol request against `d` (pure logic, host-testable and
 /// used by the ring-3 server loop). `owner` is the caller's session badge.
-/// `data_va`/`data_len` is the caller data buffer used by OP_DAMAGE_TAKE.
+/// `data_va`/`data_len` is the caller data buffer used by OP_DAMAGE_TAKE_HEAD.
 pub fn dispatch(d: &mut Display, op: u32, arg: u32, word0: u64, owner: u64,
                 data_va: *mut u8, data_len: usize) -> Result<u64, u32> {
     match op {
         OP_INFO => Ok(d.info_word()),
-        OP_ACQUIRE => d.acquire(owner).map(|id| id as u64),
-        OP_RELEASE => d.release(arg as u8, owner).map(|_| 0),
-        OP_PRESENT => d.present(arg as u8, owner).map(|_| 0),
-        OP_PRESENTED => d.presented().map(|id| id as u64).ok_or(errno::ENOENT),
         OP_STRIDE => Ok(d.stride() as u64),
         OP_ARENA => Ok(d.arena_bytes() as u64),
         OP_FRAME_COUNT => Ok(d.arena_frames() as u64),
         OP_GET_FRAME => Ok(1),
         OP_HEAD_COUNT => Ok(d.heads() as u64),
+        // Per-head ops (one standard protocol; see the op docs above).
         OP_ACQUIRE_HEAD => d.acquire_head(word0 as usize, owner).map(|id| id as u64),
         OP_RELEASE_HEAD => d.release(arg as u8, owner).map(|_| 0),
         OP_PRESENT_HEAD => d.present(arg as u8, owner).map(|_| 0),
         OP_PRESENTED_HEAD => d.presented_head(word0 as usize).map(|id| id as u64).ok_or(errno::ENOENT),
         OP_DAMAGE_HEAD => {
-            let r = Rect {
-                x: ((word0 >> 32) & 0xffff) as u16,
-                y: ((word0 >> 48) & 0xffff) as u16,
-                w: ((word0 >> 16) & 0xffff) as u16,
-                h: (word0 & 0xffff) as u16,
-            };
-            d.damage(arg as u8, owner, r).map(|_| 0)
-        }
-        OP_GET_FRAME_HEAD => Ok(1),
-        OP_DAMAGE => {
-            // arg = buffer id; word0 = rect packed x|y<<16|w<<32|h<<48 (u16 each)
+            // arg = global buffer id; word0 = rect packed x|y<<16|w<<32|h<<48.
             let r = Rect {
                 x: (word0 & 0xffff) as u16,
                 y: ((word0 >> 16) & 0xffff) as u16,
@@ -363,7 +351,7 @@ pub fn dispatch(d: &mut Display, op: u32, arg: u32, word0: u64, owner: u64,
             };
             d.damage(arg as u8, owner, r).map(|_| 0)
         }
-        OP_DAMAGE_TAKE => {
+        OP_DAMAGE_TAKE_HEAD => {
             if data_va.is_null() || data_len == 0 { return Err(errno::EINVAL); }
             let out = unsafe { core::slice::from_raw_parts_mut(data_va, data_len) };
             d.take_damage(arg as u8, owner, out).map(|n| n as u64)

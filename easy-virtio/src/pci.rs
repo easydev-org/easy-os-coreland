@@ -163,10 +163,15 @@ pub unsafe fn init_pci_from_caps(cap1: u64, did: u32) -> bool {
     true
 }
 
-/// PCI transport for the root task (init): explicit ECAM frame + BAR frames.
+/// PCI transport for the root task (init): explicit ECAM frame + BAR frames
+/// and a DMA RAM untyped (the same untyped path as `init`/`init_dma`).
 pub unsafe fn init_pci_caps(ecam_cap: u64, bar_caps: &[u64], dma_cap: u64, did: u32) -> BarMap {
     match map_transport(ecam_cap, bar_caps, did) {
-        Some(b) => { crate::store_bars(b); let _ = crate::init_dma_root(dma_cap); b }
+        Some(b) => {
+            crate::store_bars(b);
+            let _ = crate::init_dma(dma_cap, did, 0);
+            b
+        }
         None => BarMap::default(),
     }
 }

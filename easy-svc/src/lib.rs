@@ -118,47 +118,42 @@ pub mod proto {
 /// crate and zone fragments should produce it.
 ///
 /// Layout (little-endian, u64 words unless noted):
-///   magic  = "EASYSVM1"
+///   magic  = "EASYSVM3" (the single current format; v1/v2 are retired)
 ///   count  = number of services
-///   count * { name[32] | flags u32 | entry u64 | size u32 | offset u32 | argc u32 | argv_off u32 }
-///   strings (NUL-separated argv), images (offset relative to blob start)
+///   count * 128-byte record (see `RECORD_BYTES_V3`)
 pub mod manifest {
-    pub const MAGIC: u64 = u64::from_le_bytes(*b"EASYSVM2");
-    pub const MAGIC_V3: u64 = u64::from_le_bytes(*b"EASYSVM3");
-    pub const MAGIC_V1: u64 = u64::from_le_bytes(*b"EASYSVM1");
+    pub const MAGIC: u64 = u64::from_le_bytes(*b"EASYSVM3");
     pub const FLAG_PERSIST: u32 = 1 << 0;
     // Re-export the declarative service-declaration cap flags (single source).
-    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_UNTYPED, CAP_DMA_UNTYPED, CAP_IO_SPACE};
+    pub use crate::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_BASE, CAP_DEV_VIRTIO, CAP_ALLOC_FRAME, CAP_UNTYPED, CAP_DMA_UNTYPED, CAP_IO_SPACE};
     pub const HEADER_WORDS: usize = 2;
-    /// Version-2 record: 104 bytes. Layout (little-endian):
+    /// The single current record: 128 bytes. Layout (little-endian):
     ///   u32 name_off, u32 name_len, u32 flags, u32 argc,
     ///   u64 entry, u32 img_off, u32 img_len, u32 argv_off,
     ///   u32 cap_off, u32 cap_n, u32 provides,
     ///   u32 ver_off, u32 ver_len, u32 deps_off, u32 deps_len,
     ///   u64 sc_budget, u64 sc_period, u32 priority, u32 restart,
-    ///   u64 image_hash
-    pub const RECORD_BYTES: usize = 104;
-    /// Version-3 record: 128 bytes = v2 record + u64 image_len (full 64-bit),
-    /// u64 rootfs_hash, u64 rootfs_len. A disk rootfs is a content-store blob
-    /// (not embedded in the service ELF); services read it through the store.
+    ///   u64 image_hash, u32 env_off, u32 env_len,
+    ///   u64 image_len (full 64-bit), u64 rootfs_hash, u64 rootfs_len.
+    /// A disk rootfs is a content-store blob (not embedded in the service
+    /// ELF); services read it through the store.
     pub const RECORD_BYTES_V3: usize = 128;
-    pub const RECORD_BYTES_V1: usize = 48;
     // Header word 3 (bytes 24..32): u32 boot flags, u32 reserved.
     /// On boot, activate the staged next generation (A/B switch demo).
     pub const PFLAG_SWITCH: u32 = 1 << 1;
 
-    /// Set the boot flags in a v2 manifest header (word 3).
+    /// Set the boot flags in the manifest header (word 3).
     pub fn set_boot_flags(out: &mut [u8], flags: u32) {
         if out.len() < HEADER_BYTES { return; }
         out[24..28].copy_from_slice(&flags.to_le_bytes());
         out[28..32].copy_from_slice(&0u32.to_le_bytes());
     }
     pub fn boot_flags(out: &[u8]) -> u32 {
-        if out.len() < HEADER_BYTES || (&out[0..8] != b"EASYSVM2" && &out[0..8] != b"EASYSVM3") { return 0; }
+        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM3" { return 0; }
         u32::from_le_bytes([out[24], out[25], out[26], out[27]])
     }
 
-    /// Per-service build input for `build_v2`.
+    /// Per-service build input for `build_v3`.
     #[derive(Clone, Copy)]
     pub struct ServiceSpec<'a> {
         pub name: &'a [u8],
@@ -185,7 +180,7 @@ pub mod manifest {
         pub rootfs_len: u64,
     }
 
-    /// Decoded v2 record for init / tools.
+    /// Decoded record for init / tools.
     #[derive(Clone, Copy)]
     pub struct ServiceRecord {
         pub name_off: u32, pub name_len: u32, pub flags: u32, pub argc: u32,
@@ -204,67 +199,7 @@ pub mod manifest {
     /// generation id (u64) after the count. Returns 32 (header bytes).
     pub const HEADER_BYTES: usize = 32;
 
-    /// Pack a v2 manifest into `out`; returns its total length or None.
-    pub fn build_v2(out: &mut [u8], services: &[ServiceSpec], generation: u64) -> Option<usize> {
-        let n = services.len();
-        let base_off = HEADER_BYTES;
-        if out.len() < base_off + n * RECORD_BYTES { return None; }
-        out[0..8].copy_from_slice(b"EASYSVM2");
-        out[8..16].copy_from_slice(&(n as u64).to_le_bytes());
-        out[16..24].copy_from_slice(&generation.to_le_bytes());
-        out[24..32].copy_from_slice(&0u64.to_le_bytes());
-        // Record table first, then names/versions/deps/argv/caps/images.
-        let mut pos = base_off + n * RECORD_BYTES;
-        for i in 0..n {
-            let s = &services[i];
-            let b = base_off + i * RECORD_BYTES;
-            let name_off = pos as u32;
-            if pos + s.name.len() > out.len() { return None; }
-            out[pos..pos + s.name.len()].copy_from_slice(s.name);
-            pos += s.name.len();
-            let ver_off = pos as u32;
-            if pos + s.version.len() > out.len() { return None; }
-            out[pos..pos + s.version.len()].copy_from_slice(s.version);
-            pos += s.version.len();
-            let deps_off = pos as u32;
-            if pos + s.deps.len() > out.len() { return None; }
-            out[pos..pos + s.deps.len()].copy_from_slice(s.deps);
-            pos += s.deps.len();
-            let argv_off = pos as u32;
-            if pos + s.argv.len() > out.len() { return None; }
-            out[pos..pos + s.argv.len()].copy_from_slice(s.argv);
-            pos += s.argv.len();
-            let env_off = pos as u32;
-            if pos + s.env.len() > out.len() { return None; }
-            out[pos..pos + s.env.len()].copy_from_slice(s.env);
-            pos += s.env.len();
-            let cap_off = (pos + 7) & !7;
-            if cap_off + s.caps.len() * 8 > out.len() { return None; }
-            for b2 in &mut out[pos..cap_off] { *b2 = 0; }
-            for (k, &c) in s.caps.iter().enumerate() {
-                out[cap_off + k * 8..cap_off + k * 8 + 8].copy_from_slice(&c.to_le_bytes());
-            }
-            pos = cap_off + s.caps.len() * 8;
-            let img_off = (pos + 7) & !7;
-            if img_off > out.len() { return None; }
-            for b2 in &mut out[pos..img_off] { *b2 = 0; }
-            pos = img_off;
-            put32(out, b, name_off); put32(out, b + 4, s.name.len() as u32);
-            put32(out, b + 8, s.flags); put32(out, b + 12, 1);
-            out[b + 16..b + 24].copy_from_slice(&s.entry.to_le_bytes());
-            put32(out, b + 24, img_off as u32); put32(out, b + 28, s.image_len as u32);
-            put32(out, b + 32, argv_off as u32); put32(out, b + 36, cap_off as u32);
-            put32(out, b + 40, s.caps.len() as u32); put32(out, b + 44, s.provides);
-            put32(out, b + 48, ver_off); put32(out, b + 52, s.version.len() as u32);
-            put32(out, b + 56, deps_off); put32(out, b + 60, s.deps.len() as u32);
-            out[b + 64..b + 72].copy_from_slice(&s.sc_budget.to_le_bytes());
-            out[b + 72..b + 80].copy_from_slice(&s.sc_period.to_le_bytes());
-            put32(out, b + 80, s.priority as u32); put32(out, b + 84, s.restart as u32);
-            out[b + 88..b + 96].copy_from_slice(&s.image_hash.to_le_bytes());
-            put32(out, b + 96, env_off); put32(out, b + 100, s.env.len() as u32);
-        }
-        Some(pos)
-    }
+    fn put32(b: &mut [u8], o: usize, v: u32) { b[o..o + 4].copy_from_slice(&v.to_le_bytes()); }
 
     /// Pack a v3 manifest (128-byte records, u64 image_len + rootfs blob).
     pub fn build_v3(out: &mut [u8], services: &[ServiceSpec], generation: u64) -> Option<usize> {
@@ -355,12 +290,10 @@ pub mod manifest {
     }
 
     /// Append an image for record `i`; sets img_off/img_len and returns the new
-    /// end offset. Works for both v1 and v2 records (same first 28 bytes).
+    /// end offset.
     pub fn place_image(out: &mut [u8], end: usize, i: usize, image: &[u8]) -> Option<usize> {
-        let hdr = if out.len() >= 8 && &out[0..8] == b"EASYSVM3" { HEADER_BYTES }
-                  else if out.len() >= 8 && &out[0..8] == b"EASYSVM2" { HEADER_BYTES } else { 16 };
-        let rb = if out.len() >= 8 && &out[0..8] == b"EASYSVM3" { RECORD_BYTES_V3 }
-                 else if hdr == HEADER_BYTES { RECORD_BYTES } else { RECORD_BYTES_V1 };
+        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM3" { return None; }
+        let (hdr, rb) = (HEADER_BYTES, RECORD_BYTES_V3);
         if hdr + (i + 1) * rb > out.len() { return None; }
         let off = (end + 7) & !7;
         if off + image.len() > out.len() { return None; }
@@ -372,93 +305,12 @@ pub mod manifest {
         Some(off + image.len())
     }
 
-    /// Decode record `i` of a v2 manifest.
-    pub fn decode_v2(out: &[u8], i: usize) -> Option<ServiceRecord> {
-        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM2" { return None; }
-        let n = u64::from_le_bytes(out[8..16].try_into().unwrap()) as usize;
-        if i >= n { return None; }
-        let b = HEADER_BYTES + i * RECORD_BYTES;
-        if b + RECORD_BYTES > out.len() { return None; }
-        let g32 = |o: usize| u32::from_le_bytes([out[o], out[o + 1], out[o + 2], out[o + 3]]);
-        let g64 = |o: usize| u64::from_le_bytes(out[o..o + 8].try_into().unwrap());
-        Some(ServiceRecord {
-            name_off: g32(b), name_len: g32(b + 4), flags: g32(b + 8), argc: g32(b + 12),
-            entry: g64(b + 16), img_off: g32(b + 24), img_len: g32(b + 28), argv_off: g32(b + 32),
-            cap_off: g32(b + 36), cap_n: g32(b + 40), provides: g32(b + 44),
-            ver_off: g32(b + 48), ver_len: g32(b + 52), deps_off: g32(b + 56), deps_len: g32(b + 60),
-            sc_budget: g64(b + 64), sc_period: g64(b + 72),
-            priority: g32(b + 80) as u8, restart: g32(b + 84) as u8,
-            image_hash: g64(b + 88),
-            env_off: g32(b + 96), env_len: g32(b + 100),
-            image_len: g32(b + 28) as u64,
-            rootfs_hash: 0,
-            rootfs_len: 0,
-        })
-    }
-
-    /// Generation id of a v2 manifest.
+    /// Generation id of the manifest.
     pub fn generation(out: &[u8]) -> u64 {
-        if out.len() < HEADER_BYTES || (&out[0..8] != b"EASYSVM2" && &out[0..8] != b"EASYSVM3") { return 0; }
+        if out.len() < HEADER_BYTES || &out[0..8] != b"EASYSVM3" { return 0; }
         u64::from_le_bytes(out[16..24].try_into().unwrap())
     }
 
-    /// Pack a v1 manifest into `out`; returns its total length or None.
-    pub fn build(out: &mut [u8], services: &[(&[u8], u32, u64, &[u8], &[u64])]) -> Option<usize> {
-        let mut v: [(&[u8], u32, u64, &[u8], &[u64], u32); 64] =
-            [(&[], 0, 0, &[], &[], 0); 64];
-        if services.len() > 64 { return None; }
-        for i in 0..services.len() {
-            let s = services[i];
-            v[i] = (s.0, s.1, s.2, s.3, s.4, 0);
-        }
-        build_full(out, &v[..services.len()])
-    }
-    /// Version-1 manifest (kept for compatibility / tests).
-    pub fn build_full(out: &mut [u8], services: &[(&[u8], u32, u64, &[u8], &[u64], u32)]) -> Option<usize> {
-        let n = services.len();
-        if out.len() < 16 + n * RECORD_BYTES_V1 { return None; }
-        out[0..8].copy_from_slice(b"EASYSVM1");
-        out[8..16].copy_from_slice(&(n as u64).to_le_bytes());
-        let mut pos = 16 + n * RECORD_BYTES_V1;
-        for (i, (name, flags, entry, argv, caps, provides)) in services.iter().enumerate() {
-            let base = 16 + i * RECORD_BYTES_V1;
-            let name_off = pos as u32;
-            if pos + name.len() > out.len() { return None; }
-            out[pos..pos + name.len()].copy_from_slice(name);
-            pos += name.len();
-            let argv_off = pos as u32;
-            if pos + argv.len() > out.len() { return None; }
-            out[pos..pos + argv.len()].copy_from_slice(argv);
-            pos += argv.len();
-            let cap_off = (pos + 7) & !7;
-            if cap_off + caps.len() * 8 > out.len() { return None; }
-            for b in &mut out[pos..cap_off] { *b = 0; }
-            for (k, &c) in caps.iter().enumerate() {
-                out[cap_off + k * 8..cap_off + k * 8 + 8].copy_from_slice(&c.to_le_bytes());
-            }
-            pos = cap_off + caps.len() * 8;
-            let img_off = (pos + 7) & !7;
-            if img_off > out.len() { return None; }
-            for b in &mut out[pos..img_off] { *b = 0; }
-            pos = img_off;
-            put32(out, base, name_off); put32(out, base + 4, name.len() as u32);
-            put32(out, base + 8, *flags); put32(out, base + 12, 1);
-            out[base + 16..base + 24].copy_from_slice(&entry.to_le_bytes());
-            put32(out, base + 24, img_off as u32); put32(out, base + 28, 0);
-            put32(out, base + 32, argv_off as u32); put32(out, base + 36, cap_off as u32);
-            put32(out, base + 40, caps.len() as u32); put32(out, base + 44, *provides);
-        }
-        Some(pos)
-    }
-    fn put32(b: &mut [u8], o: usize, v: u32) { b[o..o + 4].copy_from_slice(&v.to_le_bytes()); }
-
-    /// Decoded v1 record (kept for tools/tests).
-    pub fn decode(out: &[u8]) -> Option<(u32, u32, u64, u32, u32, u32, u32, u32, u32, u32)> {
-        if out.len() < 16 + RECORD_BYTES_V1 || &out[0..8] != b"EASYSVM1" { return None; }
-        let g32 = |o: usize| u32::from_le_bytes([out[o], out[o + 1], out[o + 2], out[o + 3]]);
-        let entry = u64::from_le_bytes([out[32], out[33], out[34], out[35], out[36], out[37], out[38], out[39]]);
-        Some((g32(16), g32(20), entry, g32(40), g32(44), g32(48), g32(52), g32(56), g32(60), g32(64)))
-    }
 }
 
 pub mod loader {
@@ -507,38 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_build_and_decode() {
-        let mut buf = [0u8; 4096];
-        let caps = [16u64, 17, startup::CAP_DEV_UNTYPED | 2, startup::CAP_ALLOC_FRAME | 21];
-        let mut end = manifest::build(&mut buf, &[
-            (b"init", 0, 0x8000000000, b"arg0\0", &caps),
-            (b"virtio-blk", manifest::FLAG_PERSIST, 0x8000001000, b"", &[]),
-        ]).unwrap();
-        let img = b"\x7fELF-test-image";
-        end = manifest::place_image(&mut buf, end, 0, img).unwrap();
-        let (name_off, name_len, entry, img_off, img_len, argv_off, cap_off, cap_n, ..) = manifest::decode(&buf).unwrap();
-        assert_eq!(&buf[name_off as usize..name_off as usize + name_len as usize], b"init");
-        assert_eq!(entry, 0x8000000000);
-        assert_eq!(&buf[img_off as usize..img_off as usize + img_len as usize], img);
-        assert_eq!(cap_n, 4);
-        let c0 = u64::from_le_bytes(buf[cap_off as usize..cap_off as usize + 8].try_into().unwrap());
-        let c2 = u64::from_le_bytes(buf[cap_off as usize + 16..cap_off as usize + 24].try_into().unwrap());
-        assert_eq!(c0, 16);
-        assert_eq!(c2, startup::CAP_DEV_UNTYPED | 2);
-        let _ = argv_off;
-        // second record name is at offset 16 + 48
-        let b1 = 16 + manifest::RECORD_BYTES_V1;
-        let n1o = u32::from_le_bytes(buf[b1..b1 + 4].try_into().unwrap()) as usize;
-        let n1l = u32::from_le_bytes(buf[b1 + 4..b1 + 8].try_into().unwrap()) as usize;
-        assert_eq!(&buf[n1o..n1o + n1l], b"virtio-blk");
-        // too small buffer is rejected
-        let mut tiny = [0u8; 8];
-        assert!(manifest::build(&mut tiny, &[(b"x", 0, 0, b"", &[])]).is_none());
-        let _ = &mut end;
-    }
-
-    #[test]
-    fn manifest_v2_roundtrip() {
+    fn manifest_v3_roundtrip() {
         let mut buf = [0u8; 8192];
         let caps = [service::CAP_OWN_EP, service::CAP_ALLOC_FRAME | 21];
         let specs = [
@@ -555,12 +376,12 @@ mod tests {
                 image_hash: 0x1111, image_len: 10, rootfs_hash: 0, rootfs_len: 0,
             },
         ];
-        let mut end = manifest::build_v2(&mut buf, &specs, 7).unwrap();
+        let mut end = manifest::build_v3(&mut buf, &specs, 7).unwrap();
         end = manifest::place_image(&mut buf, end, 0, b"\x7fELFgpu").unwrap();
         end = manifest::place_image(&mut buf, end, 1, b"\x7fELFdisp").unwrap();
-        assert_eq!(&buf[0..8], b"EASYSVM2");
+        assert_eq!(&buf[0..8], b"EASYSVM3");
         assert_eq!(manifest::generation(&buf), 7);
-        let r0 = manifest::decode_v2(&buf, 0).unwrap();
+        let r0 = manifest::decode_v3(&buf, 0).unwrap();
         assert_eq!(&buf[r0.name_off as usize..r0.name_off as usize + r0.name_len as usize], b"virtio-gpu");
         assert_eq!(&buf[r0.ver_off as usize..r0.ver_off as usize + r0.ver_len as usize], b"0.1.0");
         assert_eq!(r0.provides, 0x100);
@@ -569,13 +390,17 @@ mod tests {
         assert_eq!(r0.image_hash, 0xdead_beef_cafe_1234);
         assert_eq!(&buf[r0.env_off as usize..r0.env_off as usize + r0.env_len as usize], b"A=1\0");
         assert_eq!(&buf[r0.img_off as usize..r0.img_off as usize + r0.img_len as usize], b"\x7fELFgpu");
-        let r1 = manifest::decode_v2(&buf, 1).unwrap();
+        let r1 = manifest::decode_v3(&buf, 1).unwrap();
         assert_eq!(&buf[r1.deps_off as usize..r1.deps_off as usize + r1.deps_len as usize], b"virtio-gpu");
         assert_eq!(r1.flags, manifest::FLAG_PERSIST);
         assert_eq!(r1.sc_budget, 50);
         assert_eq!(r1.sc_period, 100);
         assert_eq!(&buf[r1.img_off as usize..r1.img_off as usize + r1.img_len as usize], b"\x7fELFdisp");
-        assert!(manifest::decode_v2(&buf, 2).is_none());
+        assert!(manifest::decode_v3(&buf, 2).is_none());
+        // A v2/v1 manifest is rejected (the old formats are retired).
+        buf[0..8].copy_from_slice(b"EASYSVM2");
+        assert!(manifest::decode_v3(&buf, 0).is_none());
+        assert_eq!(manifest::generation(&buf), 0);
         let _ = end;
     }
 

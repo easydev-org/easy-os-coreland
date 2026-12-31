@@ -28,9 +28,10 @@
 //!                 -> reply value = bytes allocated (0 on OOM), cap installed
 //!                    at the caller's RECV_SLOT is a RAM untyped cap of that
 //!                    size (level of the pool's untyped chain).
-//!   OP_FREE  (2): word0 = size_bits of the untyped to return
+//!   OP_FREE  (2): word0 = size_bits, word1 = lease token (from OP_ALLOC)
 //!                 -> reply value = 1 on success (caller must first delete
-//!                    its local untyped cap / revoke it).
+//!                    its local untyped cap / revoke it). The token is
+//!                    required: it selects the exact lease to free.
 //!   OP_STATS (3): -> reply value = (used_pages << 32) | quota_pages (0 quota
 //!                    = unlimited).
 //!   OP_SET_QUOTA (4): word0 = quota_pages -> reply 1 (admin only).
@@ -68,16 +69,10 @@ impl MemClient {
 
     /// Allocate `pages` pages (rounded up to a power of two) of RAM from the
     /// manager. The child untyped capability is installed into this thread's
-    /// `ipc::RECV_SLOT`. Returns `(cap_slot, size_bits)`; callers must
-    /// release the slot (or keep the untyped in their CSpace, which is the
-    /// normal case for a long-lived service) and `OP_FREE` it when done.
-    pub unsafe fn alloc_pages(&mut self, pages: u64) -> Option<(u64, u64)> {
-        self.alloc_pages_token(pages).map(|(s, b, _)| (s, b))
-    }
-
-    /// Same as [`alloc_pages`](Self::alloc_pages) but also returns the lease
-    /// token (reply word 1), which `free_token` accepts to free this exact
-    /// lease when several same-size leases are held.
+    /// `ipc::RECV_SLOT`. Returns `(cap_slot, size_bits, lease_token)`; the
+    /// token is required by [`free_token`](Self::free_token) to return this
+    /// exact lease. Callers may keep the untyped in their CSpace (the normal
+    /// case for a long-lived service) or `OP_FREE` it when done.
     pub unsafe fn alloc_pages_token(&mut self, pages: u64) -> Option<(u64, u64, u64)> {
         let want = pages.max(1);
         let bits = (want - 1).next_power_of_two().trailing_zeros();
@@ -93,19 +88,11 @@ impl MemClient {
         Some((m.caps[0], size_bits, m.get(1)))
     }
 
-    /// Return a previously allocated untyped. The caller must delete/revoke
-    /// its local capability first so the kernel has no remaining child caps.
-    pub unsafe fn free_bits(&mut self, size_bits: u64) -> bool {
-        let info = e::mi_new(OP_FREE as u64, 0, 0, 1);
-        let _ = e::call(self.ep, info, &[size_bits], &[]);
-        let m = ipc::collect();
-        let r = session::Reply(m.get(0));
-        !r.is_err() && r.value() != 0
-    }
-
     /// Return the specific lease identified by `token` (from
-    /// [`alloc_pages_token`](Self::alloc_pages_token)). The size word is sent
-    /// for wire compatibility; the token selects the lease.
+    /// [`alloc_pages_token`](Self::alloc_pages_token)). The caller must
+    /// delete/revoke its local capability first so the kernel has no
+    /// remaining child caps. `size_bits` is the lease's size (word0); the
+    /// token (word1) selects the exact lease.
     pub unsafe fn free_token(&mut self, size_bits: u64, token: u64) -> bool {
         let info = e::mi_new(OP_FREE as u64, 0, 0, 2);
         let _ = e::call(self.ep, info, &[size_bits, token], &[]);

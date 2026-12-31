@@ -26,7 +26,7 @@
 
 use easyrt as e;
 use easy_svc::{caps, initctl, loader, manifest, startup};
-use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_UNTYPED, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK, CAP_UNTYPED, CAP_DMA_UNTYPED, CAP_IO_SPACE, RESTART_ALWAYS, RESTART_ON_FAULT};
+use easy_svc::service::{CAP_OWN_EP, CAP_OWN_REPLY, CAP_IF_KIND, CAP_DEV_BASE, CAP_DEV_BASE_MASK, CAP_DEV_VIRTIO, CAP_DEV_VIRTIO_ID_MASK, CAP_UNTYPED, CAP_DMA_UNTYPED, CAP_IO_SPACE, RESTART_ALWAYS, RESTART_ON_FAULT};
 use easy_svc::proto::IF_INIT_CTL;
 use easy_svc::initctl::{SPAWN_FROM_MANIFEST, SPAWN_HAS_STARTUP};
 
@@ -72,7 +72,6 @@ const WORK_TMP_VA: u64 = 0x8B_0000_0000;
 static mut MANIFEST_VA: u64 = 0;
 /// Manifest parameters of the active generation (for supervised restarts).
 static mut MANIFEST_N: usize = 0;
-static mut MANIFEST_V2: bool = false;
 /// First transient (per-service, arena-reclaimable) slot in init's CNode.
 static mut INIT_SLOT_BASE: u64 = 0;
 
@@ -250,23 +249,6 @@ impl DynSvc {
 const IMG_LOAD_VA: u64 = 0x32_0000_0000;
 #[cfg(not(target_arch = "riscv64"))]
 const IMG_LOAD_VA: u64 = 0x89_0000_0000;
-
-/// Slot of the n-th device untyped in BootInfo (isDevice=1), if any.
-fn device_untyped_slot(n: u64) -> Option<u64> {
-    unsafe {
-        let (start, end) = e::bootinfo_region(e::BI_UNTYPED);
-        let cnt = end.saturating_sub(start).min(e::MAX_NUM_BOOTINFO_UNTYPED_CAPS as u64);
-        let mut k = 0u64;
-        for i in 0..cnt {
-            let (_, _, dev) = e::bootinfo_untyped_desc(i as usize);
-            if dev {
-                if k == n { return Some(start + i); }
-                k += 1;
-            }
-        }
-        None
-    }
-}
 
 /// Slot of the seL4 device untyped from BootInfo whose physical range covers
 /// `paddr` (BootInfo descriptor: paddr, sizeBits, isDevice). Selecting by
@@ -968,13 +950,11 @@ struct Svc<'a> {
     restart: u8,
 }
 
-/// Parse the manifest header. Returns (service_count, generation, is_v2).
+/// Parse the manifest header. Only the single current format (`EASYSVM3`)
+/// is accepted; the old v1/v2 formats are retired.
 fn parse(va: usize) -> Option<(usize, u64, bool)> {
-    let magic = rd64(va, 0);
-    if magic == manifest::MAGIC || magic == manifest::MAGIC_V3 {
+    if rd64(va, 0) == manifest::MAGIC {
         Some((rd64(va, 8) as usize, rd64(va, 16), true))
-    } else if magic == manifest::MAGIC_V1 {
-        Some((rd64(va, 8) as usize, 0, false))
     } else {
         None
     }
@@ -989,7 +969,7 @@ fn put_num(mut v: u64) {
     while n > 0 { n -= 1; e::console_put(buf[n]); }
 }
 
-fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
+fn service(va: usize, i: usize) -> (Svc<'static>, u32) {
     let mn = unsafe { MANIFEST_N.min(MAX_SVC) };
     if i >= mn {
         let di = i - mn;
@@ -997,10 +977,7 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
             return unsafe { (dyn_svc(di), 0) };
         }
     }
-    let v3 = v2 && rd64(va, 0) == manifest::MAGIC_V3;
-    let (base, rb) = if v3 { (manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3, manifest::RECORD_BYTES_V3) }
-                     else if v2 { (manifest::HEADER_BYTES + i * manifest::RECORD_BYTES, manifest::RECORD_BYTES) }
-                     else { (16 + i * manifest::RECORD_BYTES_V1, manifest::RECORD_BYTES_V1) };
+    let (base, rb) = (manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3, manifest::RECORD_BYTES_V3);
     let _ = rb;
     let name_off = rd32(va, base) as usize;
     let name_len = rd32(va, base + 4) as usize;
@@ -1012,7 +989,7 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
     let provides = rd32(va, base + 44);
     let p = va as *const u8;
     let s = unsafe {
-        if v2 {
+        {
             let ver_off = rd32(va, base + 48) as usize;
             let ver_len = rd32(va, base + 52) as usize;
             let deps_off = rd32(va, base + 56) as usize;
@@ -1021,7 +998,7 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
             let _deps = core::slice::from_raw_parts(p.add(deps_off), deps_len);
             let env_off = rd32(va, base + 96) as usize;
             let env_len = rd32(va, base + 100) as usize;
-            // argv and env are laid out consecutively in build_v2 (argv then env)
+            // argv and env are laid out consecutively in build_v3 (argv then env)
             let argv_len = if env_off > argv_off { env_off - argv_off } else { 0 };
             Svc {
                 name: core::slice::from_raw_parts(p.add(name_off), name_len),
@@ -1036,24 +1013,10 @@ fn service(va: usize, i: usize, v2: bool) -> (Svc<'static>, u32) {
                 sc_period: rd64(va, base + 72),
                 priority: rd32(va, base + 80) as u8,
                 image_hash: rd64(va, base + 88),
-                image_len64: if v3 { rd64(va, base + 104) } else { img_len as u64 },
-                rootfs_hash: if v3 { rd64(va, base + 112) } else { 0 },
-                rootfs_len: if v3 { rd64(va, base + 120) } else { 0 },
+                image_len64: rd64(va, base + 104),
+                rootfs_hash: rd64(va, base + 112),
+                rootfs_len: rd64(va, base + 120),
                 restart: rd32(va, base + 84) as u8,
-            }
-        } else {
-            Svc {
-                name: core::slice::from_raw_parts(p.add(name_off), name_len),
-                entry,
-                image_len: img_len,
-                argv: core::slice::from_raw_parts(p.add(argv_off), 64),
-                argv_len: 64,
-                env: &[],
-                env_len: 0,
-                caps: core::slice::from_raw_parts(p.add(cap_off) as *const u64, cap_n),
-                sc_budget: 0, sc_period: 0, priority: 0, image_hash: 0,
-                image_len64: img_len as u64, rootfs_hash: 0, rootfs_len: 0,
-                restart: 0,
             }
         }
     };
@@ -1669,8 +1632,6 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                 } }
             } else if cap & CAP_DEV_BASE != 0 {
                 match device_untyped_slot_at(cap & CAP_DEV_BASE_MASK) { Some(s) => s, None => continue }
-            } else if cap & CAP_DEV_UNTYPED != 0 {
-                match device_untyped_slot(cap & 0xffff_ffff) { Some(s) => s, None => continue }
             } else if cap & startup::CAP_ALLOC_FRAME != 0 {
                 let bits = cap & 0xff;
                 match alloc_init_frame(bits) { Some(s) => s, None => continue }
@@ -2203,7 +2164,7 @@ fn spawn_svc(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) -> O
 /// and the same permanent endpoint/Reply/interface caps.
 unsafe fn restart_service(idx: usize) -> bool {
     if idx >= MANIFEST_N.min(MAX_SVC) { return false; }
-    let (svc, _prov) = service(MANIFEST_VA as usize, idx, MANIFEST_V2);
+    let (svc, _prov) = service(MANIFEST_VA as usize, idx);
     reclaim_service(idx);
     SVC_ST[idx].restarts = SVC_ST[idx].restarts.wrapping_add(1);
     e::console_write(b"[init] restarting "); e::console_write(svc.name);
@@ -2281,14 +2242,14 @@ unsafe fn dyn_spawn(words: &[u64], caps_in: &[u64], out: &mut [u64]) -> usize {
         // Find a manifest service by name hash.
         let mut found = usize::MAX;
         for i in 0..MANIFEST_N.min(MAX_SVC) {
-            let (svc, _p) = service(MANIFEST_VA as usize, i, MANIFEST_V2);
+            let (svc, _p) = service(MANIFEST_VA as usize, i);
             if initctl::name_hash(svc.name) == name_hash_or_entry as u32 { found = i; break; }
         }
         if found == usize::MAX {
             out[0] = reply_err(ENOENT_ERR);
             return 1;
         }
-        let (svc, _p) = service(MANIFEST_VA as usize, found, MANIFEST_V2);
+        let (svc, _p) = service(MANIFEST_VA as usize, found);
         d.image_hash = svc.image_hash;
         d.image_len = svc.image_len64;
         d.entry = svc.entry;
@@ -2597,7 +2558,7 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
         initctl::OP_SERVICE_INFO => {
             let idx = arg as usize;
             if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
-            let (svc, _prov) = service(MANIFEST_VA as usize, idx, MANIFEST_V2);
+            let (svc, _prov) = service(MANIFEST_VA as usize, idx);
             out[0] = reply_result(Ok(initctl::pack_service_info(
                 SVC_ST[idx].restarts as u64, svc.restart)));
             1
@@ -2605,7 +2566,7 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
         initctl::OP_SERVICE_NAME => {
             let idx = arg as usize;
             if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
-            let (svc, _prov) = service(MANIFEST_VA as usize, idx, MANIFEST_V2);
+            let (svc, _prov) = service(MANIFEST_VA as usize, idx);
             let n = svc.name.len().min(24);
             out[0] = reply_result(Ok(n as u64));
             let mut w = [0u8; 16];
@@ -2707,9 +2668,11 @@ fn main() -> ! {
             }
         }
         scan_virtio_devices();
-        let dma = match alloc_init_frame(21) {
+        // DMA arena for the boot block device: a RAM untyped (the single
+        // standard transport; the old direct 2 MiB Frame path was removed).
+        let dma = match alloc_init_untyped(20) {
             Some(f) => f,
-            None => { e::console_write(b"[init] no DMA frame\n"); e::exit(1); }
+            None => { e::console_write(b"[init] no DMA untyped\n"); e::exit(1); }
         };
         if virtio_device_frame(2).is_none() {
             // No virtio-mmio block device (q35): bring up the PCI transport.
@@ -2803,11 +2766,10 @@ fn main() -> ! {
         e::console_write(b"\n");
         let va = DISK_MANIFEST_VA as usize;
         MANIFEST_VA = va as u64;
-        let (n, generation, v2) = match parse(va) {
+        let (n, generation, _is_v3) = match parse(va) {
             Some(v) => v, None => { e::console_write(b"[init] bad manifest\n"); e::exit(1); }
         };
         MANIFEST_N = n;
-        MANIFEST_V2 = v2;
         let mflags = manifest::boot_flags(&mbuf[..mlen]);
         if (mflags & manifest::PFLAG_SWITCH) != 0 {
             let other = cur_slot ^ 1;
@@ -2823,7 +2785,7 @@ fn main() -> ! {
         put_num(generation);
         e::console_write(b" services=");
         put_num(n as u64);
-        e::console_write(if v2 { b" (v2)\n" } else { b" (v1)\n" });
+        e::console_write(b" (v3)\n");
 
         // Permanent boot objects: the supervisor fault endpoint, the init
         // control endpoint (`IF_INIT_CTL`), their Reply objects, and per
@@ -2850,7 +2812,7 @@ fn main() -> ! {
         // Per-service permanent caps + interface endpoints.
         let mut svc_ok = [false; MAX_SVC];
         for i in 0..n.min(MAX_SVC) {
-            let (svc, provides) = service(va, i, v2);
+            let (svc, provides) = service(va, i);
             let ep = match caps::create_endpoint_perm() { Ok(v) => v, Err(_) => { e::console_write(b"[init] ep alloc failed\n"); e::exit(1) } };
             let rep = match caps::create_reply_perm() { Ok(v) => v, Err(_) => e::exit(1) };
             let fc = caps::alloc_slot();
@@ -2882,7 +2844,7 @@ fn main() -> ! {
 
         let mut store_idx: Option<usize> = None;
         for i in 0..n.min(MAX_SVC) {
-            let (svc, _provides) = service(va, i, v2);
+            let (svc, _provides) = service(va, i);
             if svc.name == b"stored" { store_idx = Some(i); continue; }
             if !svc_ok[i] { continue; }
             if spawn_svc(&svc, &ifaces, nifaces, i).is_none() {
@@ -2892,7 +2854,7 @@ fn main() -> ! {
             }
         }
         if let Some(i) = store_idx {
-            let (svc, _provides) = service(va, i, v2);
+            let (svc, _provides) = service(va, i);
             if svc_ok[i] {
                 if spawn_svc(&svc, &ifaces, nifaces, i).is_none() {
                     e::console_write(b"[init] spawn failed\n");
@@ -2982,7 +2944,7 @@ fn main() -> ! {
                 }
                 e::console_write(b"\n");
                 if idx < n.min(MAX_SVC) {
-                    let (svc, _p) = service(va, idx, v2);
+                    let (svc, _p) = service(va, idx);
                     let policy = svc.restart;
                     if policy == RESTART_ON_FAULT || policy == RESTART_ALWAYS {
                         let _ = restart_service(idx);

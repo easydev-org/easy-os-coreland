@@ -31,16 +31,17 @@ use easyrt::safe::{Endpoint, Frame, ReceivedCap};
 /// displayd protocol constants (kept in sync with `displayd/src/lib.rs`;
 /// easy-svc cannot depend on the server crate without a cycle).
 pub const OP_INFO: u32 = 1;
-pub const OP_ACQUIRE: u32 = 2;
-pub const OP_RELEASE: u32 = 3;
-pub const OP_PRESENT: u32 = 4;
-pub const OP_PRESENTED: u32 = 5;
-pub const OP_DAMAGE: u32 = 6;
-pub const OP_DAMAGE_TAKE: u32 = 7;
 pub const OP_STRIDE: u32 = 8;
 pub const OP_ARENA: u32 = 9;
 pub const OP_GET_FRAME: u32 = 10;
 pub const OP_FRAME_COUNT: u32 = 11;
+pub const OP_HEAD_COUNT: u32 = 12;
+pub const OP_ACQUIRE_HEAD: u32 = 13;
+pub const OP_RELEASE_HEAD: u32 = 14;
+pub const OP_PRESENT_HEAD: u32 = 15;
+pub const OP_PRESENTED_HEAD: u32 = 16;
+pub const OP_DAMAGE_HEAD: u32 = 17;
+pub const OP_DAMAGE_TAKE_HEAD: u32 = 18;
 /// Maximum number of scanout buffers in the displayd arena.
 pub const MAX_BUFFERS: usize = 3;
 /// Maximum damage rectangles per buffer.
@@ -117,39 +118,28 @@ impl DisplayClient {
         self.call(OP_INFO, &[]).map(DisplayInfo::from_word)
     }
 
-    /// Acquire a free buffer owned by this session; returns its buffer id.
+    /// Acquire a free buffer on head 0; shorthand for [`acquire_head`].
     pub fn acquire(&self) -> Result<u8, u32> {
-        self.call(OP_ACQUIRE, &[0]).map(|v| v as u8)
+        self.acquire_head(0)
     }
 
     /// Release buffer `id`.
     pub fn release(&self, id: u8) -> Result<(), u32> {
-        self.call(OP_RELEASE, &[id as u64]).map(|_| ())
-    }
-
-    /// Present buffer `id` on screen.
-    pub fn present(&self, id: u8) -> Result<(), u32> {
-        self.call(OP_PRESENT, &[id as u64]).map(|_| ())
-    }
-
-    /// Currently presented buffer id, or `ENOENT` when none.
-    pub fn presented(&self) -> Result<u8, u32> {
-        self.call(OP_PRESENTED, &[]).map(|v| v as u8)
+        self.call(OP_RELEASE_HEAD, &[id as u64]).map(|_| ())
     }
 
     /// Add a damage rectangle to buffer `id`.
     pub fn damage(&self, id: u8, r: DamageRect) -> Result<(), u32> {
         let w = r.x as u64 | ((r.y as u64) << 16) | ((r.w as u64) << 32) | ((r.h as u64) << 48);
-        self.call(OP_DAMAGE, &[id as u64, w]).map(|_| ())
+        self.call(OP_DAMAGE_HEAD, &[id as u64, w]).map(|_| ())
     }
 
-    /// Drain up to `rects.len()` damage rectangles of buffer `id` through a
-    /// caller-owned Frame (mapped at `va` with at least `rects.len()*8`
-    /// bytes). Returns the number of rectangles written.
+    /// Drain up to `MAX_DAMAGE` damage rectangles of buffer `id` through a
+    /// caller-owned Frame. Returns the number of rectangles written.
     pub fn damage_take(&self, id: u8, frame: &Frame) -> Result<u64, u32> {
-        // word0 = op arg (buffer id), word1 = word0 of dispatch, word2 = len.
+        // word0 = op arg (buffer id), word1 = word0 of dispatch (rect), word2 = len.
         let len = 8u64 * MAX_DAMAGE as u64;
-        let m = self.ep.call_with_caps(OP_DAMAGE_TAKE as u64, &[id as u64, 0, len], &[frame.slot()]);
+        let m = self.ep.call_with_caps(OP_DAMAGE_TAKE_HEAD as u64, &[id as u64, 0, len], &[frame.slot()]);
         decode(m)
     }
 
@@ -190,36 +180,35 @@ impl DisplayClient {
     /// Acquire a buffer on `head`; returns its global buffer id
     /// (`head * MAX_BUFFERS + local`).
     pub fn acquire_head(&self, head: u64) -> Result<u8, u32> {
-        self.call(OP_ACQUIRE_HEAD, &[0, head]).map(|v| v as u8)
+        self.call(OP_ACQUIRE_HEAD, &[head]).map(|v| v as u8)
     }
 
-    /// Release a buffer (global buffer id) on `head`.
-    pub fn release_head(&self, head: u64, id: u8) -> Result<(), u32> {
-        self.call(OP_RELEASE_HEAD, &[id as u64, head]).map(|_| ())
+    /// Release a buffer (global buffer id; the head is `id / MAX_BUFFERS`).
+    pub fn release_head(&self, _head: u64, id: u8) -> Result<(), u32> {
+        self.call(OP_RELEASE_HEAD, &[id as u64]).map(|_| ())
     }
 
-    /// Present a buffer (global id) on `head`.
-    pub fn present_head(&self, head: u64, id: u8) -> Result<(), u32> {
-        self.call(OP_PRESENT_HEAD, &[id as u64, head]).map(|_| ())
+    /// Present a buffer (global id) and flush its scanout.
+    pub fn present_head(&self, _head: u64, id: u8) -> Result<(), u32> {
+        self.call(OP_PRESENT_HEAD, &[id as u64]).map(|_| ())
     }
 
     /// Buffer currently presented on `head` (`ENOENT` when none).
     pub fn presented_head(&self, head: u64) -> Result<u8, u32> {
         self.call(OP_PRESENTED_HEAD, &[head]).map(|v| v as u8)
     }
+
+    /// Present a buffer (head 0 shorthand).
+    pub fn present(&self, id: u8) -> Result<(), u32> {
+        self.present_head(0, id)
+    }
+
+    /// Currently presented buffer on head 0, or `ENOENT` when none.
+    pub fn presented(&self) -> Result<u8, u32> {
+        self.presented_head(0)
+    }
 }
 
-/// Receive-slot used by the legacy raw client helpers below.
-pub const CLIENT_RECV_SLOT: u64 = RECV_SLOT;
-
-// Multi-head protocol opcodes (kept in sync with displayd/src/lib.rs).
-pub const OP_HEAD_COUNT: u32 = 12;
-pub const OP_ACQUIRE_HEAD: u32 = 13;
-pub const OP_RELEASE_HEAD: u32 = 14;
-pub const OP_PRESENT_HEAD: u32 = 15;
-pub const OP_PRESENTED_HEAD: u32 = 16;
-pub const OP_DAMAGE_HEAD: u32 = 17;
-pub const OP_GET_FRAME_HEAD: u32 = 18;
 /// Maximum number of scanout heads (multi-head desktops).
 pub const MAX_HEADS: usize = 4;
 

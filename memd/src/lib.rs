@@ -221,19 +221,14 @@ impl MemMgrSrv {
         None
     }
 
-    /// Free a lease. When `token != 0` the lease must match that handle;
-    /// otherwise the first matching lease (by owner + size_bits) is freed
-    /// (legacy OP_FREE form). Returns the freed lease's size_bits.
-    fn free_lease(&mut self, owner: u32, size_bits: u8, token: u32) -> Option<u8> {
+    /// Free the lease identified by `token` (from OP_ALLOC's reply word 1).
+    /// The token is required; a zero/missing token frees nothing. Returns the
+    /// freed lease's size_bits.
+    fn free_lease(&mut self, _owner: u32, size_bits: u8, token: u32) -> Option<u8> {
+        if token == 0 { return None; }
         for i in 0..self.leases.len() {
             let l = self.leases[i];
-            if !l.used { continue; }
-            if token != 0 {
-                if l.token != token { continue; }
-            } else {
-                if l.size_bits != size_bits { continue; }
-                if l.owner != owner && owner != 0 && l.owner != 0 { continue; }
-            }
+            if !l.used || l.token != token || l.size_bits != size_bits { continue; }
             unsafe { let _ = e::cnode_delete(l.cap_slot, e::ROOT_DEPTH as u64); }
             let ai = l.arena as usize;
             self.leases[i] = EMPTY_LEASE;
@@ -298,7 +293,7 @@ impl Server for MemMgrSrv {
             OP_FREE => {
                 let bits = req.word(0) as u8;
                 let token = req.word(1) as u32;
-                if bits < e::MIN_UNTYPED_BITS as u8 && token == 0 {
+                if token == 0 || bits < e::MIN_UNTYPED_BITS as u8 {
                     Err(easy_svc::errno::EINVAL)
                 } else {
                     let owner = self.owner_id(badge);
@@ -439,12 +434,15 @@ mod tests {
         assert!(!s.leases[1].used);
         assert!(s.leases[0].used);
         assert_eq!(s.arenas[0].active, 1);
-        // Size-only fallback still frees the remaining lease.
-        assert_eq!(s.free_lease(1, 15, 0), Some(15));
-        assert_eq!(s.arenas[0].active, 0);
-        assert_eq!(s.arenas[0].next_bytes, 0);
+        // A missing/zero token frees nothing (the old size-only form is gone).
+        assert_eq!(s.free_lease(1, 15, 0), None);
+        assert!(s.leases[0].used);
         // Unknown token -> None.
         assert_eq!(s.free_lease(1, 15, 99), None);
+        // The remaining lease frees by its own token.
+        assert_eq!(s.free_lease(1, 15, 7), Some(15));
+        assert_eq!(s.arenas[0].active, 0);
+        assert_eq!(s.arenas[0].next_bytes, 0);
     }
 
     #[test]

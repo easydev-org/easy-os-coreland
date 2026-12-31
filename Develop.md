@@ -41,7 +41,7 @@ Design constraints:
 | `init/` | Root task / service manager. Reads the manifest from the disk store, spawns services, supervises faults/restarts, implements `IF_INIT_CTL` (`OP_PING/STAT/SERVICE_INFO/NAME/RESTART/SPAWN/WAIT/KILL/EXIT/IRQ_ISSUE`), grants capabilities from `service.ncl` declarations. |
 | `platformd/` | Platform mechanism service (`IF_PLATFORM = 22`): virtio-mmio device inventory (`OP_DEVICE_COUNT/INFO/LIST/DEVICE_BY_ID`), IRQ issue (`OP_IRQ_ISSUE`), PCI/ECAM config read/enum (`OP_PCI_READ/OP_PCI_ENUM`). |
 | `stored/`, `virtio-blkd`, `virtio-gpud`, `virtio-netd`, `virtio-*` | Device drivers; all virtio drivers now get their MMIO Frame from `platformd` (`IF_PLATFORM`) at startup via `easy-virtio::init`. |
-| `displayd/` | Display server: 3-buffer pools per head (multi-head up to `MAX_HEADS = 4`), damage tracking, `OP_ACQUIRE/RELEASE/PRESENT/PRESENTED/GET_FRAME`, head variants `OP_HEAD_COUNT/ACQUIRE_HEAD/...`; `DISPLAY_HEADS` env. |
+| `displayd/` | Display server: 3-buffer pools per head (multi-head up to `MAX_HEADS = 4`), damage tracking, single head-scoped protocol `OP_HEAD_COUNT/OP_ACQUIRE_HEAD/OP_RELEASE_HEAD/OP_PRESENT_HEAD/OP_PRESENTED_HEAD/OP_DAMAGE_HEAD/OP_DAMAGE_TAKE_HEAD` + `OP_GET_FRAME`; `DISPLAY_HEADS` env; legacy single-head op codes removed. |
 | `netd/` | smoltcp-based TCP/ICMP stack over `virtio-netd`; per-badge ACL/quota policy (`netd/src/policy.rs`, `OP_POLICY_SET/GET`), `NetClient`/`NetPolicyClient`. |
 | `vfsd/` | Writable copy-on-write overlay over a lower fs server. `MAX_ENTRIES = 1024`, 2 MiB path storage, 4 x 2 MiB arena, path/data free-lists, `dump_upper` (`CUBELAYER1`), `OP_DUMP_OVERLAY`, `OP_SYMLINK`, directory rename, 2 MiB shared lower-forwarding frame (`SHM_LEN`). |
 | `imagefsd/`, `minixfsd/`, `sqfsd/` | Read-only/disk filesystem servers implementing `Lower`. |
@@ -103,7 +103,7 @@ QEMU_TIMEOUT=60 bash tests/run_qemu_arch.sh riscv64   # -> QEMU_ARCH_PASS riscv6
 | coreland | #11 | init arena sizing for declared untyped caps |
 | coreland | #12 | interface resolution excludes own endpoint (imagefsd -> vfsd -> probe) |
 | coreland | #13 | `FsSession` monotonic 2 MiB private mapping window (`FRAME_WIN_BASE`), never reused |
-| coreland | #14 | virtio-gpud scanout resource creation, displayd arena -> scanout via `OP_PRESENT` |
+| coreland | #14 | virtio-gpud scanout resource creation, displayd arena -> scanout via `OP_PRESENT_HEAD` |
 | coreland | #15 | `OP_SPAWN` single-cap `SPAWN_BLOB` + manifest+`SPAWN_HAS_STARTUP` fallback + dynchild regression |
 | coreland | #16 | vfsd overlay limits (1024 entries, 2 MiB paths, 4 x 2 MiB arena, reclaim) + `OP_DUMP_OVERLAY` (`CUBELAYER1`) |
 | coreland | #17 | platformd PCI/ECAM config read/enum (`OP_PCI_READ/ENUM`), init ECAM frame grant |

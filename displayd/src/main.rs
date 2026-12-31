@@ -69,7 +69,7 @@ fn gpu_present_chunk(frame_cap: u64, dst_off: u64, src_off: u64, len: u64) -> bo
 
 struct DisplaySrv {
     d: displayd::Display,
-    /// Scratch frame for OP_DAMAGE_TAKE (the caller data buffer).
+    /// Scratch frame for OP_DAMAGE_TAKE_HEAD (the caller data buffer).
     data: [u8; 128],
     /// Startup framebuffer arena Frame caps (granted by init/manifest). The
     /// frame selected by OP_GET_FRAME's arg is transferred by capability
@@ -83,7 +83,7 @@ impl Server for DisplaySrv {
         let owner = req.badge;
         let len = req.word(2) as usize;
         let cap = req.cap(0);
-        let r = if cap != 0 && len > 0 && len <= self.data.len() && req.op == displayd::OP_DAMAGE_TAKE {
+        let r = if cap != 0 && len > 0 && len <= self.data.len() && req.op == displayd::OP_DAMAGE_TAKE_HEAD {
             // The data buffer arrived as a Frame capability: map it in our
             // VSpace and hand our VA to the dispatcher.
             unsafe {
@@ -98,7 +98,7 @@ impl Server for DisplaySrv {
             displayd::dispatch(&mut self.d, req.op, req.arg, req.word(0), owner,
                                self.data.as_mut_ptr(), self.data.len())
         };
-        if req.op == displayd::OP_PRESENT && !r.is_err() {
+        if req.op == displayd::OP_PRESENT_HEAD && !r.is_err() {
             // Forward the presented buffer's arena bytes to the scanout. A
             // buffer can be larger than one 2 MiB Frame (1024x768x32 = 3 MiB),
             // so copy it segment by segment from each backing Frame, then

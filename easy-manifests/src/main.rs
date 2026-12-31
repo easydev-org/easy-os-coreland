@@ -79,10 +79,9 @@ struct RequireDecl {
     kind: String,
     #[serde(default)]
     kind_id: Option<u16>,
-    #[serde(default)]
-    index: Option<u32>,
-    /// Physical base address of a device untyped (MMIO window). Preferred over
-    /// `index`: seL4 BootInfo device untyped order is not an ABI guarantee.
+    /// Physical base address of a device untyped (MMIO window); seL4 BootInfo
+    /// device untyped order is not an ABI guarantee, so selection is always
+    /// by physical address (never by ordinal).
     #[serde(default)]
     base: Option<u64>,
     /// Virtio device id: select the virtio-mmio device untyped by scanning
@@ -115,7 +114,7 @@ fn require_word(d: &RequireDecl) -> Result<u64, String> {
             } else if let Some(base) = d.base {
                 Ok(CAP_DEV_BASE | (base & CAP_DEV_BASE_MASK))
             } else {
-                Ok(CAP_DEV_UNTYPED | d.index.unwrap_or(0) as u64)
+                Err("require 'device_untyped' needs device_id or base (index selection was removed)".to_string())
             }
         }
         "alloc_frame" => d.bits.map(|b| CAP_ALLOC_FRAME | b as u64)

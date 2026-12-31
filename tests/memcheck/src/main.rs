@@ -94,9 +94,9 @@ fn main() -> ! {
         if q1 != 64 { fail(b"memmgr quota not applied"); }
         let _ = u1;
         // Allocate 8 pages (32 KiB) -> power-of-two child untyped.
-        let (cap, bits) = match mc.alloc_pages(8) {
+        let (cap, bits, tok) = match mc.alloc_pages_token(8) {
             Some(v) => v,
-            None => fail(b"memmgr alloc_pages(8) failed"),
+            None => fail(b"memmgr alloc_pages_token(8) failed"),
         };
         if bits != 15 { fail(b"memmgr child untyped size bits"); } // 8 pages = 32 KiB
         if e::debug_cap_identify(cap) != 2 { fail(b"memmgr delivered cap is not an untyped"); }
@@ -120,24 +120,24 @@ fn main() -> ! {
         // block once no child caps remain).
         for k in 0..2usize { let _ = e::cnode_delete(frames[k], e::ROOT_DEPTH as u64); }
         let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64);
-        if !mc.free_bits(bits) { fail(b"memmgr free"); }
+        if !mc.free_token(bits, tok) { fail(b"memmgr free"); }
         let (u_freed, _) = mc.stats();
         if u_freed != used0 { fail(b"memmgr accounting after free"); }
 
         // Quota enforcement: ask for 128 pages (> 64 quota) -> ENOSPC.
-        if mc.alloc_pages(128).is_some() { fail(b"memmgr quota not enforced"); }
+        if mc.alloc_pages_token(128).is_some() { fail(b"memmgr quota not enforced"); }
         // Exercise the kernel's MDB/empty_slot state across the free above:
         // a second quota set/clear round must still succeed.
         if !mc.set_quota_pages(64) { fail(b"memmgr quota reset"); }
         let (u_r, q_r) = mc.stats();
         if u_r != used0 || q_r != 64 { fail(b"memmgr stats after free"); }
         // Within quota: 16 pages OK.
-        let (c2, b2) = match mc.alloc_pages(16) {
+        let (c2, b2, t2) = match mc.alloc_pages_token(16) {
             Some(v) => v,
-            None => fail(b"memmgr alloc_pages(16) within quota"),
+            None => fail(b"memmgr alloc_pages_token(16) within quota"),
         };
         let _ = e::cnode_delete(c2, e::ROOT_DEPTH as u64);
-        if !mc.free_bits(b2) { fail(b"memmgr free #2"); }
+        if !mc.free_token(b2, t2) { fail(b"memmgr free #2"); }
         // Restore unlimited quota: unbadged callers share one memmgr client
         // (seL4 servers cannot distinguish unbadged senders), so other probes
         // must not inherit the 64-page test quota.

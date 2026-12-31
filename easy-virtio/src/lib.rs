@@ -135,23 +135,18 @@ pub unsafe fn init(did: u32) -> u64 {
     let cap0 = startup::cap_slot(0).unwrap_or(0);
     let cap1 = startup::cap_slot(1).unwrap_or(0);
     // cap[0] is the IF_PLATFORM endpoint (kind 22): the platform service owns
-    // the device inventory and returns the MMIO Frame cap for our DeviceID.
-    // Fall back to the legacy direct device cap/frame when cap[0] is not an
-    // endpoint.
-    if cap0 != 0 && e::debug_cap_identify(cap0) == 4 {
-        if let Some(frame) = platform_device_frame(cap0, did) {
-            // virtio-mmio transport: pass the DMA arena as cap1 (the untyped
-            // or 2 MiB Frame granted at startup slot 1).
-            return init_caps(frame, cap1, did);
-        }
-        // No virtio-mmio device of this type: try the PCI transport
-        // (q35/i440fx has no virtio-mmio; virtio-pci devices are found via
-        // the ECAM config-space page granted by init at startup cap slot 4).
-        MMIO_BASE.store(0, Ordering::Relaxed);
-        if pci::init_pci_from_caps(cap1, did) { return MMIO_BASE.load(Ordering::Relaxed); }
-        return 0;
+    // the device inventory and returns the MMIO Frame cap (or a PCI device's
+    // RID) for our DeviceID. This is the only transport setup path.
+    if cap0 == 0 || e::debug_cap_identify(cap0) != 4 { return 0; }
+    if let Some(frame) = platform_device_frame(cap0, did) {
+        return init_caps(frame, cap1, did);
     }
-    init_caps(cap0, cap1, did)
+    // No virtio-mmio device of this type: try the PCI transport
+    // (q35/i440fx has no virtio-mmio; virtio-pci devices are found via
+    // the ECAM config-space page granted by init at startup cap slot 4).
+    MMIO_BASE.store(0, Ordering::Relaxed);
+    if pci::init_pci_from_caps(cap1, did) { return MMIO_BASE.load(Ordering::Relaxed); }
+    0
 }
 
 /// Ask the `platform` service (endpoint cap `ep`) for the MMIO Frame of the
@@ -263,12 +258,13 @@ pub unsafe fn init_dma(cap1: u64, did: u32, plat_ep: u64) -> bool {
         easy_svc::caps::ensure_leaf_tables(e::SELF_VSPACE, DMA_VA_FIXED);
         let mut uts = [0u64; 8];
         let mut nut = 0usize;
-        uts[nut] = cap1; nut += 1;
-        for i in 4..12u64 {
+        if cap1 != 0 && e::debug_cap_identify(cap1) == 2 { uts[nut] = cap1; nut += 1; }
+        for i in 2..12u64 {
             let c = match startup::cap_slot(i as usize) { Some(v) => v, None => break };
             if c == 0 || e::debug_cap_identify(c) != 2 { break; }
             if nut < uts.len() { uts[nut] = c; nut += 1; }
         }
+        if nut == 0 { e::console_write(b"[virtio] no DMA untyped\n"); return false; }
         // Pre-create the leaf page tables for the whole DMA VA window range
         // (up to 4 x 2 MiB = 16 MiB) BEFORE retyping frames: the page tables
         // come from the same untyped, and they must not sit in the middle of
@@ -351,30 +347,6 @@ pub unsafe fn init_dma(cap1: u64, did: u32, plat_ep: u64) -> bool {
     true
 }
 
-/// Root-task DMA init: `dma_cap` is a 2 MiB Frame (init's direct-disk path).
-pub unsafe fn init_dma_root(dma_cap: u64) -> bool {
-    if dma_cap == 0 { return false; }
-    let va = DMA_VA_FIXED;
-    let pa = e::frame_get_address(dma_cap).unwrap_or(0);
-    let total = 2u64 << 20;
-    if easy_svc::caps::frame_map(dma_cap, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
-        let cap2 = easy_svc::caps::alloc_slot();
-        let _ = e::cnode_copy(cap2, e::ROOT_DEPTH as u64, e::SELF_CNODE, dma_cap,
-                              e::ROOT_DEPTH as u64, e::CAP_READ, e::SELF_CNODE);
-        let _ = easy_svc::caps::frame_map(cap2, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
-    }
-    if pa != 0 {
-        DMA_CHUNKS[0] = (0, pa, total / 4096);
-        DMA_NCHUNKS = 1;
-    }
-    DMA_VA.store(va, Ordering::Relaxed);
-    DMA_PA.store(pa, Ordering::Relaxed);
-    DMA_LEN.store(total, Ordering::Relaxed);
-    DMA_OFF.store(0, Ordering::Relaxed);
-    DMA_FRAME.store(dma_cap, Ordering::Relaxed);
-    pa != 0
-}
-
 pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
     let mut page_va = 0u64;
     if cap0 != 0 {
@@ -419,53 +391,11 @@ pub unsafe fn init_caps(cap0: u64, cap1: u64, did: u32) -> u64 {
     // Page tables for our VSpace are carved from the same untyped (create()
     // uses the BootInfo untyped), so allocate the leaf page tables FIRST and
     // only then retype the remaining pages as DMA Frames.
+    // The DMA arena is a RAM untyped (or several copies of it); the old
+    // direct 2 MiB Frame DMA path was removed.
     if cap1 != 0 && e::debug_cap_identify(cap1) == 2 {
         let pe = if cap0 != 0 && e::debug_cap_identify(cap0) == 4 { cap0 } else { 0 };
         if !init_dma(cap1, did, pe) { return 0; }
-    } else if cap1 != 0 {
-        // Legacy path (root task init / direct-driver glue): a 2 MiB DMA Frame
-        // cap (plus optional physically contiguous follow-on Frames).
-        let va = DMA_VA_FIXED;
-        // NOTE: frame_map() creates missing leaf page tables itself (from the
-        // caller's BootInfo untyped); do NOT pre-create them from the DMA
-        // untyped here (that is only needed in the untyped-DMA branch above,
-        // where the BootInfo untyped IS the DMA untyped).
-        let pa = e::frame_get_address(cap1).unwrap_or(0);
-        let mut total = 2u64 << 20;
-        if easy_svc::caps::frame_map(cap1, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0).is_err() {
-            // The root task's direct-disk path: the DMA frame may already be
-            // mapped/reset; map a derived copy at the same VA.
-            let cap2 = easy_svc::caps::alloc_slot();
-            let _ = e::cnode_copy(cap2, e::ROOT_DEPTH as u64, e::SELF_CNODE, cap1,
-                                  e::ROOT_DEPTH as u64, e::CAP_READ, e::SELF_CNODE);
-            let _ = easy_svc::caps::frame_map(cap2, e::SELF_VSPACE, va, e::CAP_READ_WRITE, 0);
-        }
-        if pa != 0 {
-            let mut last_pa = pa;
-            for i in 4..8u64 {
-                let c = match startup::cap_slot(i as usize) { Some(v) => v, None => break };
-                if c == 0 || e::debug_cap_identify(c) != 1 { break; }
-                let next_pa = match e::frame_get_address(c) { Ok(v) => v, Err(_) => break };
-                if next_pa != last_pa + (2 << 20) { break; }
-                let next_va = va + total;
-                if easy_svc::caps::frame_map(c, e::SELF_VSPACE, next_va, e::CAP_READ_WRITE, 0).is_err() {
-                    break;
-                }
-                total += 2 << 20;
-                last_pa = next_pa;
-            }
-        }
-        // One contiguous chunk for the legacy 2 MiB Frame arena (+ contiguous
-        // follow-on Frames merged above): device DMA addresses are linear.
-        if pa != 0 {
-            DMA_CHUNKS[0] = (0, pa, total / 4096);
-            DMA_NCHUNKS = 1;
-        }
-        DMA_VA.store(va, Ordering::Relaxed);
-        DMA_PA.store(pa, Ordering::Relaxed);
-        DMA_LEN.store(total, Ordering::Relaxed);
-        DMA_OFF.store(0, Ordering::Relaxed);
-        DMA_FRAME.store(cap1, Ordering::Relaxed);
     }
     mmio_va
 }

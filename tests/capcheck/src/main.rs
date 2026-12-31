@@ -24,7 +24,9 @@ use easy_svc::{ipc, session, startup};
 
 const TIMER_NOW_NS: u32 = 1;
 const DISPLAY_INFO: u32 = 1;
-const DISPLAY_ACQUIRE: u32 = 2;
+const DISPLAY_ACQUIRE_HEAD: u32 = 13;
+const DISPLAY_RELEASE_HEAD: u32 = 14;
+const DISPLAY_PRESENT_HEAD: u32 = 15;
 const DISPLAY_GET_FRAME: u32 = 10;
 const DISPLAY_FRAME_COUNT: u32 = 11;
 const FRAME_BYTES: u64 = 2 << 20;
@@ -94,8 +96,8 @@ fn main() -> ! {
         e::console_write(b"[capcheck] display arena frames="); put_num(cr.value());
         e::console_write(b"\n");
 
-        // Acquire a buffer.
-        let am = ipc::call(display_ep, DISPLAY_ACQUIRE as u64, &[0], &[]);
+        // Acquire a buffer on head 0 (the single head-scoped protocol).
+        let am = ipc::call(display_ep, DISPLAY_ACQUIRE_HEAD as u64, &[0], &[]);
         let ar = session::Reply(am.get(0));
         if ar.is_err() { fail(b"display ACQUIRE"); }
 
@@ -184,7 +186,7 @@ fn main() -> ! {
                     // Small geometry (one frame): paint the first pixel of the
                     // texture so the host check sees a non-black pixel too.
                 }
-                let pm = ipc::call(display_ep, 4, &[bid], &[]); // OP_PRESENT
+                let pm = ipc::call(display_ep, DISPLAY_PRESENT_HEAD as u64, &[bid], &[]); // OP_PRESENT_HEAD
                 let pr = session::Reply(pm.get(0));
                 if pr.is_err() { fail(b"display PRESENT"); }
                 e::console_write(b"[capcheck] present ok\n");
@@ -192,7 +194,7 @@ fn main() -> ! {
             }
         }
         // Release the buffer and present one.
-        let _ = ipc::call(display_ep, 3, &[ar.value() as u64], &[]); // OP_RELEASE
+        let _ = ipc::call(display_ep, DISPLAY_RELEASE_HEAD as u64, &[ar.value() as u64], &[]); // OP_RELEASE_HEAD
 
         // Dynamic object creation from the service's own RAM untyped: retype
         // a 4 KiB Frame, map it into our VSpace, write/read, unmap, delete.
