@@ -318,6 +318,7 @@ fn main() {
     let mut rootfs_service: String = "imagefsd".to_string();
     let mut extra_ncl: Vec<String> = Vec::new();
     let mut check_only = false;
+    let mut zone_env: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -326,6 +327,17 @@ fn main() {
             i += 2;
         } else if args[i] == "--next-nickel" && i + 1 < args.len() {
             next_nickel = Some(args[i + 1].clone());
+            i += 2;
+        } else if args[i] == "--zone-env" && i + 1 < args.len() {
+            // ZONE_PLAN for the `zoned` service: either the literal line
+            // (as printed by `easy-os-zone zone-plan --zone-env`) or
+            // `@FILE` with that line in a file.
+            let v = args[i + 1].clone();
+            let line = if let Some(path) = v.strip_prefix('@') {
+                std::fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("easy-manifests: --zone-env {}: {}", path, e); std::process::exit(1); })
+            } else { v };
+            let line = line.trim();
+            zone_env = Some(if line.starts_with("ZONE_PLAN=") { line.to_string() } else { format!("ZONE_PLAN={}", line) });
             i += 2;
         } else if args[i] == "--disk" && i + 1 < args.len() {
             disk_path = Some(args[i + 1].clone());
@@ -592,6 +604,29 @@ fn main() {
                 if check_only { std::process::exit(1); }
             }
         }
+    }
+    // `--zone-env`: inject the ZONE_PLAN startup env into the `zoned`
+    // service (the easy-os-zone zone plan, applied by zoned at boot) before
+    // the manifest records are built.
+    if let Some(line) = &zone_env {
+        let mut hit = false;
+        for o in owned.iter_mut() {
+            if o.name == b"zoned" {
+                // Drop an existing ZONE_PLAN= entry (ncl env) so the CLI
+                // value is the single source; keep the other env entries.
+                let mut v: Vec<u8> = Vec::new();
+                for e in o.env.split(|&c| c == 0) {
+                    if e.is_empty() || e.starts_with(b"ZONE_PLAN=") { continue; }
+                    v.extend_from_slice(e);
+                    v.push(0);
+                }
+                v.extend_from_slice(line.as_bytes());
+                v.push(0);
+                o.env = v;
+                hit = true;
+            }
+        }
+        if !hit { eprintln!("easy-manifests: warning: --zone-env given but no 'zoned' service in the manifest"); }
     }
     let specs: Vec<easy_svc::manifest::ServiceSpec> = owned.iter().map(|o| {
         easy_svc::manifest::ServiceSpec {
