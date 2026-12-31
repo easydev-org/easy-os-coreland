@@ -55,6 +55,14 @@ pub const OP_BIND_DOMAIN: u32 = 1022;
 /// Destroy a zone: kill its pids and tear down every DMA domain bound to it
 /// (P1.2 IOMMU domain x zone). Admin only.
 pub const OP_DESTROY_ZONE: u32 = 1023;
+/// P3.1 zone VM backend: create a VM for a zone (word0 = zone, word1 = guest
+/// RAM pages) via the optional IF_VMM (vmmd) cap; returns the VM index or
+/// u64::MAX when no VMM is attached. Admin only.
+pub const OP_ZONE_VM_CREATE: u32 = 1024;
+/// Run the zone's VM (word0 = zone, word1 = entry RIP) -> exit reason.
+pub const OP_ZONE_VM_RUN: u32 = 1025;
+/// Destroy the zone's VM (word0 = zone) -> 0; called on zone exit too.
+pub const OP_ZONE_VM_DESTROY: u32 = 1026;
 
 /// Maximum zones and dynamic instances per zone (matches docs/zone.md).
 pub const MAX_ZONES: usize = 8;
@@ -89,6 +97,9 @@ pub struct ZoneMgr {
     /// the zone is destroyed (P1.2).
     domains: [(u8, u16); MAX_EDGES],
     ndomains: u8,
+    /// Zone VM backend (P3.1): per-zone VM index (u64::MAX = none) in the
+    /// attached vmmd; destroyed on zone exit.
+    zone_vms: [u64; MAX_ZONES],
 }
 
 /// Delegated task creation (implemented over `IF_INIT_CTL` in `main.rs`,
@@ -105,7 +116,8 @@ pub trait SpawnOps {
 impl ZoneMgr {
     pub const fn new() -> ZoneMgr {
         ZoneMgr { zones: [EMPTY_ZONE; MAX_ZONES], edges: [(0, 0); MAX_EDGES], nedges: 0,
-                  domains: [(0, 0); MAX_EDGES], ndomains: 0 }
+                  domains: [(0, 0); MAX_EDGES], ndomains: 0,
+                  zone_vms: [u64::MAX; MAX_ZONES] }
     }
 
     /// Declare a cross-zone edge `from -> to` (manifest-declared; policy).
@@ -155,6 +167,18 @@ impl ZoneMgr {
         }
     }
 
+    /// Bind a VM index to a zone (P3.1; u64::MAX = none).
+    pub fn set_zone_vm(&mut self, zone: usize, vm: u64) -> Result<(), u32> {
+        if zone >= MAX_ZONES { return Err(errno::EINVAL); }
+        let _ = self.find_or_create(zone);
+        self.zone_vms[zone] = vm;
+        Ok(())
+    }
+    /// The VM index bound to `zone` (u64::MAX = none).
+    pub fn zone_vm(&self, zone: usize) -> u64 {
+        if zone >= MAX_ZONES { u64::MAX } else { self.zone_vms[zone] }
+    }
+
     /// Destroy `zone`: kill every live pid owned by it. Returns the number of
     /// pids killed; the caller tears down the bound DMA domains.
     pub fn destroy_zone(&mut self, zone: usize, ops: &mut dyn SpawnOps) -> Result<u32, u32> {
@@ -174,6 +198,7 @@ impl ZoneMgr {
             }
         }
         self.zones[zone].used = false;
+        self.zone_vms[zone] = u64::MAX;
         Ok(killed)
     }
 
@@ -267,7 +292,8 @@ impl ZoneMgr {
 pub fn is_admin_op(op: u32) -> bool {
     matches!(op, OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG
         | OP_ROLLBACK_FRAG | OP_GEN | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_DECLARE
-        | OP_BIND_DOMAIN | OP_DESTROY_ZONE)
+        | OP_BIND_DOMAIN | OP_DESTROY_ZONE | OP_ZONE_VM_CREATE | OP_ZONE_VM_RUN
+        | OP_ZONE_VM_DESTROY)
 }
 
 #[cfg(test)]
@@ -312,6 +338,19 @@ mod tests {
         z.set_quota(1, 0).unwrap();
         for i in 0..5 { z.spawn(1, 10 + i, &mut ops).unwrap(); }
         assert_eq!(z.quota(1).unwrap(), 0);
+    }
+
+    #[test]
+    fn zone_vm_backend_binding() {
+        let mut z = ZoneMgr::new();
+        assert_eq!(z.zone_vm(0), u64::MAX);
+        assert_eq!(z.set_zone_vm(0, 3), Ok(()));
+        assert_eq!(z.zone_vm(0), 3);
+        assert_eq!(z.set_zone_vm(9, 1), Err(errno::EINVAL));
+        let mut ops = MockOps::new();
+        let _ = z.spawn(0, 1, &mut ops).unwrap();
+        let _ = z.destroy_zone(0, &mut ops);
+        assert_eq!(z.zone_vm(0), u64::MAX);
     }
 
     #[test]

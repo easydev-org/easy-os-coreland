@@ -127,6 +127,28 @@ fn main() -> ! {
         // A destroyed zone can be re-created by a later bind; clean it up.
         let _ = call(admin, zone::OP_BIND_DOMAIN, 2, &[0x7f8]);
         let _ = call(admin, zone::OP_DESTROY_ZONE, 2, &[]);
+        // P3.1 zone VM backend: zoned proxies the optional IF_VMM cap (vmmd).
+        // On x86_64 (vmmd guest = cpuid at RIP 0 -> exit 10, hlt at RIP 2 ->
+        // exit 12) create a VM for zone 3, run it twice, destroy it. On
+        // non-x86_64 (or a build without IF_VMM) the call returns ENOSYS.
+        let r = call(admin, zone::OP_ZONE_VM_CREATE, 3, &[1]);
+        if r.is_err() {
+            if r.errno() != easy_svc::errno::ENOSYS { fail(b"zone vm create"); }
+            e::console_write(b"[zoneprobe] no VMM backend (ENOSYS); zone VM skipped\n");
+        } else {
+            let vm = r.value();
+            if call(admin, zone::OP_ZONE_VM_RUN, 3, &[0]).value() != 10 { fail(b"zone vm run cpuid"); }
+            if call(admin, zone::OP_ZONE_VM_RUN, 3, &[2]).value() != 12 { fail(b"zone vm run hlt"); }
+            if call(ctl, zone::OP_ZONE_VM_CREATE, 3, &[1]).errno() != easy_svc::errno::EACCES {
+                fail(b"non-admin zone vm create allowed");
+            }
+            if call(admin, zone::OP_ZONE_VM_DESTROY, 3, &[]).is_err() { fail(b"zone vm destroy"); }
+            if call(admin, zone::OP_ZONE_VM_RUN, 3, &[0]).errno() != easy_svc::errno::ENOENT {
+                fail(b"zone vm run after destroy");
+            }
+            let _ = vm;
+            e::console_write(b"[zoneprobe] zone vm backend ok\n");
+        }
         e::console_write(b"[zoneprobe] zone spawn/kill/quota/gen ok\n");
         e::console_write(b"ZONEPROBE_OK\n");
     }

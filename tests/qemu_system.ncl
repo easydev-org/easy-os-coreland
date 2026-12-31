@@ -56,6 +56,10 @@ let dynchild = import "../tests/dynchild/service.ncl" in
     # (issue #6/#36: the old 4096-slot table capped growth at ~16 MiB).
     memd.apply { options = { pool_bits = 25 } },
     capcheck.apply { deps = ["displayd", "timerd", "imagefsd"] },
+    # ring-3 VMM over the seL4 VCPU ABI (minimal guest: CPUID + HLT exits).
+    # Listed before zoned so zoned's optional IF_VMM cap resolves to vmmd
+    # (P3.1 zone VM backend).
+    vmmd.apply {},
     # coreland zone manager (mechanism): zone-ctl/zone-admin-ctl over init.
     zoned.apply {},
     # issue #10 probe: IF_INIT_CTL dynamic OP_SPAWN / OP_WAIT / OP_KILL.
@@ -72,8 +76,6 @@ let dynchild = import "../tests/dynchild/service.ncl" in
     # zone manager probe (last: it spawns/kills dynamic instances): zone-ctl /
     # zone-admin-ctl spawn/kill/quota/gen.
     zoneprobe.apply { deps = ["zoned"] },
-    # ring-3 VMM over the seL4 VCPU ABI (minimal guest: CPUID + HLT exits).
-    vmmd.apply {},
     # vmmd protocol probe: ping / vm_create / vcpu_run (cpuid+hlt) / exitinfo / destroy.
     vmmprobe.apply { deps = ["vmmd"] },
   ],

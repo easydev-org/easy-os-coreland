@@ -56,8 +56,10 @@ fn main() -> ! {
             loop { e::yield_now(); }
         }
         // VM 0: 1 page, run cpuid at RIP 0, then hlt at RIP 2.
+        // The first index may be > 0 when another service (zoned's P3.1 zone
+        // VM backend) already created a VM in vmmd; the protocol only
+        // requires distinct, increasing indices.
         let idx0 = match ok(call(vmm, OP_VM_CREATE, &[1])) { Ok(v) => v, Err(_) => fail(b"vm_create 0") };
-        if idx0 != 0 { fail(b"vm index 0"); }
         let r1 = ok(call(vmm, OP_VCPU_RUN, &[idx0, 0]));
         if r1 != Ok(10) { fail(b"run cpuid"); }
         if ok(call(vmm, OP_VCPU_EXITINFO, &[idx0, 0])) != Ok(0) { fail(b"exitinfo rip"); }
@@ -67,11 +69,11 @@ fn main() -> ! {
         if ok(call(vmm, OP_VCPU_EXITINFO, &[idx0, 3])) != Ok(12) { fail(b"exitinfo reason 2"); }
         // VM 1: a second VM coexists; run its cpuid.
         let idx1 = match ok(call(vmm, OP_VM_CREATE, &[2])) { Ok(v) => v, Err(_) => fail(b"vm_create 1") };
-        if idx1 != 1 { fail(b"vm index 1"); }
+        if idx1 == idx0 { fail(b"vm index distinct"); }
         if ok(call(vmm, OP_VCPU_RUN, &[idx1, 0])) != Ok(10) { fail(b"run vm1 cpuid"); }
-        // Destroy VM 0: its VCPU is gone.
-        if ok(call(vmm, OP_VM_DESTROY, &[0])) != Ok(0) { fail(b"destroy"); }
-        if ok(call(vmm, OP_VCPU_RUN, &[0, 0])) != Ok(u64::MAX & 0x7fff_ffff_ffff_ffff) { fail(b"run destroyed"); }
+        // Destroy VM idx0: its VCPU is gone.
+        if ok(call(vmm, OP_VM_DESTROY, &[idx0])) != Ok(0) { fail(b"destroy"); }
+        if ok(call(vmm, OP_VCPU_RUN, &[idx0, 0])) != Ok(u64::MAX & 0x7fff_ffff_ffff_ffff) { fail(b"run destroyed"); }
         // Unknown op -> ENOSYS.
         if call(vmm, 999, &[]).errno() != easy_svc::errno::ENOSYS { fail(b"unknown op"); }
         e::console_write(b"[vmmprobe] vmmd protocol ok\n");

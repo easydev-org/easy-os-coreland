@@ -60,7 +60,31 @@ impl PlatOps {
     }
 }
 
-struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, admin: bool }
+/// Optional vmmd client (IF_VMM cap, slot 4): zone VM backend (P3.1).
+/// Protocol (easyos-vmm / vmmd): PING 1, VM_CREATE 2 (word0 = guest RAM
+/// pages -> vm index), VCPU_RUN 3 (word0 = vm, word1 = entry RIP -> exit
+/// reason), VM_DESTROY 5 (word0 = vm -> 0).
+struct VmmOps { ep: u64 }
+impl VmmOps {
+    fn call(&self, op: u32, words: &[u64]) -> Result<u64, u32> {
+        if self.ep == 0 { return Err(errno::ENOSYS); }
+        let m = unsafe { ipc::call(self.ep, op as u64, words, &[]) };
+        let r = session::Reply(m.get(0));
+        if r.is_err() { Err(r.errno()) } else { Ok(r.value()) }
+    }
+    fn ping(&self) -> bool { self.call(1, &[]) == Ok(0x564d_4d31) }
+    fn create(&self, pages: u64) -> Result<u64, u32> {
+        match self.call(2, &[pages.max(1)]) {
+            Ok(v) if v != u64::MAX => Ok(v),
+            Ok(_) => Err(errno::ENOSPC),
+            Err(er) => Err(er),
+        }
+    }
+    fn run(&self, vm: u64, rip: u64) -> Result<u64, u32> { self.call(3, &[vm, rip]) }
+    fn destroy(&self, vm: u64) -> Result<u64, u32> { self.call(5, &[vm]) }
+}
+
+struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, vmm: VmmOps, admin: bool }
 
 fn reply(r: Result<u64, u32>) -> session::Action {
     session::Action::Reply(session::reply_result(r))
@@ -125,6 +149,12 @@ impl Server for ZoneSrv {
                     Ok(k) => k,
                     Err(er) => return reply(Err(er)),
                 };
+                // P3.1: the zone's VM (if any) is destroyed with the zone.
+                let vm = self.mgr.zone_vm(zone as usize);
+                if vm != u64::MAX {
+                    let _ = self.vmm.destroy(vm);
+                    let _ = self.mgr.set_zone_vm(zone as usize, u64::MAX);
+                }
                 let rids = self.mgr.zone_domains(zone);
                 let mut torn = 0u64;
                 for i in 0..rids.len() {
@@ -135,6 +165,37 @@ impl Server for ZoneSrv {
                 }
                 self.mgr.clear_zone_domains(zone);
                 reply(Ok((killed as u64) | (torn << 32)))
+            }
+            zone::OP_ZONE_VM_CREATE => {
+                // word0 = zone, word1 = guest RAM pages -> vm index.
+                if !admin { return reply(Err(errno::EACCES)); }
+                let zone = req.word(0) as usize;
+                if zone >= easy_svc::zone::MAX_ZONES { return reply(Err(errno::EINVAL)); }
+                if !self.vmm.ping() { return reply(Err(errno::ENOSYS)); }
+                match self.vmm.create(req.word(1).max(1)) {
+                    Ok(vm) => match self.mgr.set_zone_vm(zone, vm) {
+                        Ok(()) => reply(Ok(vm)),
+                        Err(er) => reply(Err(er)),
+                    },
+                    Err(er) => reply(Err(er)),
+                }
+            }
+            zone::OP_ZONE_VM_RUN => {
+                // word0 = zone, word1 = entry RIP -> exit reason (0 = no VM).
+                let zone = req.word(0) as usize;
+                let vm = self.mgr.zone_vm(zone);
+                if vm == u64::MAX { return reply(Err(errno::ENOENT)); }
+                reply(self.vmm.run(vm, req.word(1)))
+            }
+            zone::OP_ZONE_VM_DESTROY => {
+                // word0 = zone: destroy its VM and clear the binding.
+                if !admin { return reply(Err(errno::EACCES)); }
+                let zone = req.word(0) as usize;
+                let vm = self.mgr.zone_vm(zone);
+                if vm == u64::MAX { return reply(Err(errno::ENOENT)); }
+                let r = self.vmm.destroy(vm);
+                let _ = self.mgr.set_zone_vm(zone, u64::MAX);
+                reply(r)
             }
             zone::OP_DECLARE => {
                 // word0 = from_zone, word1 = to_zone (cross-zone edge).
@@ -163,12 +224,15 @@ fn main() -> ! {
         let ctl_ep = startup::cap_slot(2).unwrap_or(0);
         // Optional IF_PLATFORM cap (slot 3): DMA-domain teardown on zone exit.
         let plat_ep = startup::cap_slot(3).unwrap_or(0);
+        // Optional IF_VMM cap (slot 4): vmmd zone VM backend (P3.1).
+        let vmm_ep = startup::cap_slot(4).unwrap_or(0);
         if ep == 0 || reply_cap == 0 || ctl_ep == 0 {
             e::console_write(b"[zoned] missing caps\n");
             e::exit(1);
         }
         let srv = ZoneSrv { mgr: ZoneMgr::new(), ops: InitOps { ep: ctl_ep },
-                            plat: PlatOps { ep: plat_ep }, admin: false };
+                            plat: PlatOps { ep: plat_ep }, vmm: VmmOps { ep: vmm_ep },
+                            admin: false };
         session::serve(ep, reply_cap, srv);
     }
 }
