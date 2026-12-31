@@ -30,6 +30,25 @@ pub fn name_hash(name: &[u8]) -> u32 {
     h
 }
 
+/// Zone-qualified name hash: `zone::name` (POSIX gap 10.5: cross-zone
+/// signal / SCM_RIGHTS resolution). A name registered in the root zone is
+/// reachable from a zone only as `zone::name`; the zone manager declares the
+/// cross-zone edge explicitly (see docs/zone.md).
+pub fn zone_name_hash(zone: &[u8], name: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in zone {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h ^= b':' as u32;
+    h = h.wrapping_mul(0x0100_0193);
+    for &b in name {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
 /// Typed client over a `nameserver` request endpoint capability.
 pub struct NameClient {
     ep: Endpoint,
@@ -54,6 +73,23 @@ impl NameClient {
     pub fn register(&self, name: &[u8], cap_slot: u64) -> Result<(), u32> {
         let h = name_hash(name) as u64;
         self.call(OP_REGISTER, &[h, name.len() as u64, cap_slot]).map(|_| ())
+    }
+
+    /// Register `name` in `zone` (`zone::name` cross-zone addressing, POSIX
+    /// gap 10.5: the zone manager declares the edge; the registry stores the
+    /// zone-qualified hash).
+    pub fn register_in_zone(&self, zone: &[u8], name: &[u8], cap_slot: u64) -> Result<(), u32> {
+        self.register_hash(zone_name_hash(zone, name), zone.len() + 1 + name.len(), cap_slot)
+    }
+
+    /// Resolve `name` in `zone` (`zone::name`).
+    pub fn resolve_in_zone(&self, zone: &[u8], name: &[u8]) -> Result<bool, u32> {
+        self.resolve_hash(zone_name_hash(zone, name))
+    }
+
+    /// Remove `name` in `zone` from the registry.
+    pub fn unregister_in_zone(&self, zone: &[u8], name: &[u8]) -> Result<(), u32> {
+        self.call(OP_UNREGISTER, &[zone_name_hash(zone, name) as u64]).map(|_| ())
     }
 
     /// Register a precomputed name hash.
@@ -115,5 +151,16 @@ mod tests {
     #[test]
     fn opcodes_stable() {
         assert_eq!((OP_REGISTER, OP_RESOLVE, OP_UNREGISTER, OP_LIST), (1, 2, 3, 4));
+    }
+
+    #[test]
+    fn zone_qualified_names_are_distinct() {
+        assert_eq!(zone_name_hash(b"zone-a", b"timer"), zone_name_hash(b"zone-a", b"timer"));
+        assert_ne!(zone_name_hash(b"zone-a", b"timer"), zone_name_hash(b"zone-b", b"timer"));
+        assert_ne!(zone_name_hash(b"zone-a", b"timer"), name_hash(b"timer"));
+        // `zone::name` is the concatenation with a ':' separator.
+        let mut full = b"zone-a:timer".to_vec();
+        assert_eq!(zone_name_hash(b"zone-a", b"timer"), name_hash(&full));
+        full.clear();
     }
 }
