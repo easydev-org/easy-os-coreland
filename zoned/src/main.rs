@@ -17,6 +17,7 @@
 mod service;
 
 use easyrt as e;
+use easy_svc::platform;
 use easy_svc::service::CAP_OWN_EP;
 use easy_svc::zone::{self, SpawnOps, ZoneMgr, IF_ZONE_ADMIN_CTL, IF_ZONE_CTL};
 use easy_svc::{errno, initctl, ipc, session, startup, Request, Server};
@@ -47,7 +48,19 @@ impl SpawnOps for InitOps {
     }
 }
 
-struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, admin: bool }
+/// Platform client for DMA-domain teardown on zone exit (IF_PLATFORM cap,
+/// optional: absent on platforms without an IOMMU).
+struct PlatOps { ep: u64 }
+impl PlatOps {
+    fn destroy_domain(&self, rid: u16) -> Result<(), u32> {
+        if self.ep == 0 { return Ok(()); } // no IOMMU: nothing to tear down
+        let m = unsafe { ipc::call(self.ep, platform::OP_DOMAIN_DESTROY as u64, &[rid as u64], &[]) };
+        let r = session::Reply(m.get(0));
+        if r.is_err() { Err(r.errno()) } else { Ok(()) }
+    }
+}
+
+struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, admin: bool }
 
 fn reply(r: Result<u64, u32>) -> session::Action {
     session::Action::Reply(session::reply_result(r))
@@ -93,6 +106,36 @@ impl Server for ZoneSrv {
                 if !admin { return reply(Err(errno::EACCES)); }
                 reply(self.mgr.gen(req.word(0) as usize).map(|g| g as u64))
             }
+            zone::OP_BIND_DOMAIN => {
+                // word0 = zone, word1 = pci requester id (DMA domain bound to
+                // the zone; torn down on zone exit).
+                if !admin { return reply(Err(errno::EACCES)); }
+                let zone = req.word(0) as u8;
+                let rid = req.word(1) as u16;
+                reply(self.mgr.bind_domain(zone, rid).map(|_| 1))
+            }
+            zone::OP_DESTROY_ZONE => {
+                // word0 = zone: kill its pids, then tear down every DMA domain
+                // bound to it (platformd OP_DOMAIN_DESTROY -> the final
+                // IOSpace cap deletion clears the device's context entry and
+                // invalidates the IOTLB).
+                if !admin { return reply(Err(errno::EACCES)); }
+                let zone = req.word(0) as u8;
+                let killed = match self.mgr.destroy_zone(zone as usize, &mut self.ops) {
+                    Ok(k) => k,
+                    Err(er) => return reply(Err(er)),
+                };
+                let rids = self.mgr.zone_domains(zone);
+                let mut torn = 0u64;
+                for i in 0..rids.len() {
+                    if rids[i] != 0 {
+                        let _ = self.plat.destroy_domain(rids[i]);
+                        torn += 1;
+                    }
+                }
+                self.mgr.clear_zone_domains(zone);
+                reply(Ok((killed as u64) | (torn << 32)))
+            }
             zone::OP_DECLARE => {
                 // word0 = from_zone, word1 = to_zone (cross-zone edge).
                 if !admin { return reply(Err(errno::EACCES)); }
@@ -118,11 +161,14 @@ fn main() -> ! {
         let ep = startup::cap_slot(0).unwrap_or(0);
         let reply_cap = startup::cap_slot(1).unwrap_or(0);
         let ctl_ep = startup::cap_slot(2).unwrap_or(0);
+        // Optional IF_PLATFORM cap (slot 3): DMA-domain teardown on zone exit.
+        let plat_ep = startup::cap_slot(3).unwrap_or(0);
         if ep == 0 || reply_cap == 0 || ctl_ep == 0 {
             e::console_write(b"[zoned] missing caps\n");
             e::exit(1);
         }
-        let srv = ZoneSrv { mgr: ZoneMgr::new(), ops: InitOps { ep: ctl_ep }, admin: false };
+        let srv = ZoneSrv { mgr: ZoneMgr::new(), ops: InitOps { ep: ctl_ep },
+                            plat: PlatOps { ep: plat_ep }, admin: false };
         session::serve(ep, reply_cap, srv);
     }
 }

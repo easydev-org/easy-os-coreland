@@ -18,7 +18,7 @@ mod acpi;
 use easyrt as e;
 use easy_svc::{session, startup, Request, Server};
 use platformd::{Inventory, OP_ACPI_FIND, OP_ACPI_READ, OP_ACPI_RSDP, OP_DEVICE_BY_ID,
-               OP_DEVICE_COUNT, OP_DOMAIN_CREATE, OP_DOMAIN_FAULT, OP_DOMAIN_INFO,
+               OP_DEVICE_COUNT, OP_DOMAIN_CREATE, OP_DOMAIN_DESTROY, OP_DOMAIN_FAULT, OP_DOMAIN_INFO,
                OP_DOMAIN_MAP, OP_DOMAIN_UNMAP, OP_DEVICE_RID, OP_INFO, OP_IRQ_ISSUE, OP_LIST,
                OP_PCI_ENUM, OP_PCI_READ, OP_POWER_OFF, OP_RESET};
 use acpi::AcpiState;
@@ -74,6 +74,29 @@ struct PlatformSrv {
     pci_rid_n: usize,
     /// DMA domains (issue #18).
     domains: [Option<Domain>; 8],
+}
+
+/// Tear down one DMA domain: unmap/delete every leaf, unmap/delete the
+/// IOPageTable tree, then delete the IOSpace cap (seL4 unmapVTDContextEntry
+/// clears the device's context entry and invalidates the IOTLB).
+unsafe fn teardown_domain(dom: &Domain) {
+    for li in 0..dom.n_leaves {
+        let cap = dom.leaves[li].1;
+        let _ = e::frame_unmap(cap);
+        let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64);
+    }
+    // Only the final capability may unmap an IOPageTable (seL4 RevokeFirst):
+    // the cap re-mapped the table into the parent as a derived child, so drop
+    // it first (its mapping is removed by the final delete), then unmap the
+    // original (detaches the tree slot, clears the table page) and delete it.
+    for ti in (0..dom.n_tables).rev() {
+        let (base, cap, lvl) = dom.tables[ti];
+        let _ = (base, lvl);
+        let _ = e::iopt_unmap(cap);
+        let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64);
+    }
+    let _ = e::cnode_delete(dom.root_cap, e::ROOT_DEPTH as u64);
+    let _ = e::cnode_delete(dom.ios_cap, e::ROOT_DEPTH as u64);
 }
 
 impl Server for PlatformSrv {
@@ -169,7 +192,8 @@ impl Server for PlatformSrv {
             OP_DOMAIN_INFO => {
                 if self.ios_space == 0 { Ok(0) } else { Ok(platformd::domain_info_word()) }
             }
-            OP_DOMAIN_CREATE | OP_DOMAIN_MAP | OP_DOMAIN_UNMAP | OP_DOMAIN_FAULT | OP_DEVICE_RID => {
+            OP_DOMAIN_CREATE | OP_DOMAIN_MAP | OP_DOMAIN_UNMAP | OP_DOMAIN_FAULT | OP_DEVICE_RID
+            | OP_DOMAIN_DESTROY => {
                 self.handle_domain(req)
             }
             OP_ACPI_RSDP => Ok(self.acpi.rsdp_pa),
@@ -312,25 +336,7 @@ impl PlatformSrv {
                     }
                     if let Some(di) = self.domains.iter().position(|d| matches!(d, Some(x) if x.rid == rid && x.domain == domain)) {
                         let dom = self.domains[di].take().unwrap();
-                        for li in 0..dom.n_leaves {
-                            let cap = dom.leaves[li].1;
-                            let _ = e::frame_unmap(cap);
-                            let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64);
-                        }
-                        // Only the final capability may unmap an IOPageTable
-                        // (seL4 RevokeFirst): the cap re-mapped the table
-                        // into the parent as a derived child, so drop it
-                        // first (its mapping is removed by the final delete),
-                        // then unmap the original (detaches the tree slot,
-                        // clears the table page) and delete it.
-                        for ti in (0..dom.n_tables).rev() {
-                            let (base, cap, lvl) = dom.tables[ti];
-                            let _ = (base, lvl);
-                            let _ = e::iopt_unmap(cap);
-                            let _ = e::cnode_delete(cap, e::ROOT_DEPTH as u64);
-                        }
-                        let _ = e::cnode_delete(dom.root_cap, e::ROOT_DEPTH as u64);
-                        let _ = e::cnode_delete(dom.ios_cap, e::ROOT_DEPTH as u64);
+                        teardown_domain(&dom);
                     }
                     let mut ok = false;
                     let mut ios_cap = 0u64;
@@ -438,6 +444,18 @@ impl PlatformSrv {
                     }
                 }
                 if done { Ok(0) } else { Err(easy_svc::errno::ENOENT) }
+            }
+            OP_DOMAIN_DESTROY => {
+                // Zone exit (P1.2): tear down the DMA domain bound to `rid`.
+                let rid = req.word(0) as u16;
+                match self.domains.iter().position(|d| matches!(d, Some(x) if x.rid == rid)) {
+                    Some(di) => {
+                        let dom = self.domains[di].take().unwrap();
+                        unsafe { teardown_domain(&dom); }
+                        Ok(0)
+                    }
+                    None => Err(easy_svc::errno::ENOENT),
+                }
             }
             OP_DOMAIN_FAULT => {
                 let mut n = 0u64;

@@ -90,6 +90,8 @@ pub const OP_DOMAIN_CREATE: u32 = 14;
 pub const OP_DOMAIN_MAP: u32 = 15;
 pub const OP_DOMAIN_UNMAP: u32 = 16;
 pub const OP_DOMAIN_FAULT: u32 = 17;
+/// Tear down the DMA domain bound to a PCI requester id (zone exit).
+pub const OP_DOMAIN_DESTROY: u32 = 19;
 pub const PROTOCOL_VERSION: u64 = 1;
 
 /// One discovered platform device.
@@ -263,6 +265,13 @@ impl PlatformClient {
         if r.is_err() { Err(r.errno()) } else { Ok(()) }
     }
 
+    /// Tear down the DMA domain bound to `rid` (zone exit: the kernel clears
+    /// the device's context entry and invalidates the IOTLB when the final
+    /// IOSpace cap is deleted).
+    pub fn domain_destroy(&self, rid: u16) -> Result<(), u32> {
+        self.call(OP_DOMAIN_DESTROY, &[rid as u64]).map(|_| ())
+    }
+
     /// Last DMA-domain fault counter (diagnostics only; seL4 reports IOMMU
     /// faults from the kernel).
     pub fn domain_faults(&self) -> Result<u64, u32> {
@@ -312,5 +321,6 @@ mod tests {
                    (8, 9, 10, 11, 12));
         assert_eq!((OP_DOMAIN_INFO, OP_DOMAIN_CREATE, OP_DOMAIN_MAP, OP_DOMAIN_UNMAP),
                    (13, 14, 15, 16));
+        assert_eq!(OP_DOMAIN_DESTROY, 19);
     }
 }

@@ -72,6 +72,11 @@ pub const OP_DOMAIN_FAULT: u32 = 17;
 /// with virtio DeviceID `word0` (needed for OP_DOMAIN_CREATE on q35/PCI).
 /// Returns the rid, or ENOENT when not found (no PCI ECAM / not a PCI device).
 pub const OP_DEVICE_RID: u32 = 18;
+/// Tear down the DMA domain of `rid` (unmap all leaves, unmap/delete the
+/// IOPageTable tree, delete the IOSpace cap -> the kernel clears the device's
+/// context entry and issues the IOTLB invalidation). Used by `zoned` when a
+/// zone exits (P1.2: IOMMU domain x zone).
+pub const OP_DOMAIN_DESTROY: u32 = 19;
 /// virtio PCI vendor id (transitional 0x1000 + device id, modern 0x1040 + did).
 pub const VIRTIO_PCI_VENDOR: u16 = 0x1af4;
 pub const PROTOCOL_VERSION: u64 = 1;

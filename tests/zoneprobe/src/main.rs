@@ -105,6 +105,28 @@ fn main() -> ! {
         // dynamic table in init is free for the later dynprobe spawns.
         let _ = call(admin, zone::OP_KILL, 0, &[p2]);
         let _ = call(admin, zone::OP_KILL, 0, &[p3]);
+        // P1.2 IOMMU domain x zone: bind a DMA domain (rid) to zone 2, then
+        // destroy the zone. On a platform with an IOMMU the platformd
+        // OP_DOMAIN_DESTROY for an unbound rid returns ENOENT (zoned ignores
+        // it and reports torn=1); without an IOMMU there is no platform cap
+        // and torn=1 as well. The zone is gone afterwards (status EINVAL).
+        // Use a rid not in the platform inventory (0x7f8) so the probe never
+        // tears down a live virtio device's DMA domain on q35.
+        if call(ctl, zone::OP_BIND_DOMAIN, 2, &[0x7f8]).errno() != easy_svc::errno::EACCES {
+            fail(b"non-admin bind domain allowed");
+        }
+        if call(admin, zone::OP_BIND_DOMAIN, 2, &[0x7f8]).is_err() { fail(b"bind domain"); }
+        if call(admin, zone::OP_BIND_DOMAIN, 9, &[0x7f8]).errno() != easy_svc::errno::EINVAL {
+            fail(b"bind domain bad zone");
+        }
+        let dr = match ok(call(admin, zone::OP_DESTROY_ZONE, 2, &[])) { Ok(v) => v, Err(_) => fail(b"destroy zone") };
+        if (dr >> 32) != 1 { fail(b"zone domain not torn down"); }
+        if call(admin, zone::OP_STATUS, 2, &[]).errno() != easy_svc::errno::EINVAL {
+            fail(b"zone still alive after destroy");
+        }
+        // A destroyed zone can be re-created by a later bind; clean it up.
+        let _ = call(admin, zone::OP_BIND_DOMAIN, 2, &[0x7f8]);
+        let _ = call(admin, zone::OP_DESTROY_ZONE, 2, &[]);
         e::console_write(b"[zoneprobe] zone spawn/kill/quota/gen ok\n");
         e::console_write(b"ZONEPROBE_OK\n");
     }

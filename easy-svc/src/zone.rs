@@ -49,6 +49,12 @@ pub const OP_SPAWN: u32 = 1010;
 pub const OP_KILL: u32 = 1011;
 pub const OP_MEM_QUOTA: u32 = 1020;
 pub const OP_SET_MEM_QUOTA: u32 = 1021;
+/// Bind a PCI requester id's DMA domain to a zone (admin): when the zone is
+/// destroyed its bound domains are torn down (platformd OP_DOMAIN_DESTROY).
+pub const OP_BIND_DOMAIN: u32 = 1022;
+/// Destroy a zone: kill its pids and tear down every DMA domain bound to it
+/// (P1.2 IOMMU domain x zone). Admin only.
+pub const OP_DESTROY_ZONE: u32 = 1023;
 
 /// Maximum zones and dynamic instances per zone (matches docs/zone.md).
 pub const MAX_ZONES: usize = 8;
@@ -79,6 +85,10 @@ pub struct ZoneMgr {
     /// resolution (`zone::name`) is only permitted when the edge exists.
     edges: [(u8, u8); MAX_EDGES],
     nedges: u8,
+    /// DMA domains bound to zones: (zone, pci_requester_id). TORN DOWN when
+    /// the zone is destroyed (P1.2).
+    domains: [(u8, u16); MAX_EDGES],
+    ndomains: u8,
 }
 
 /// Delegated task creation (implemented over `IF_INIT_CTL` in `main.rs`,
@@ -94,7 +104,8 @@ pub trait SpawnOps {
 
 impl ZoneMgr {
     pub const fn new() -> ZoneMgr {
-        ZoneMgr { zones: [EMPTY_ZONE; MAX_ZONES], edges: [(0, 0); MAX_EDGES], nedges: 0 }
+        ZoneMgr { zones: [EMPTY_ZONE; MAX_ZONES], edges: [(0, 0); MAX_EDGES], nedges: 0,
+                  domains: [(0, 0); MAX_EDGES], ndomains: 0 }
     }
 
     /// Declare a cross-zone edge `from -> to` (manifest-declared; policy).
@@ -107,6 +118,63 @@ impl ZoneMgr {
         self.edges[self.nedges as usize] = (from, to);
         self.nedges += 1;
         Ok(())
+    }
+
+    /// Bind a DMA domain (PCI rid) to a zone (manifest-declared; policy).
+    pub fn bind_domain(&mut self, zone: u8, rid: u16) -> Result<(), u32> {
+        if zone as usize >= MAX_ZONES || rid == 0 { return Err(errno::EINVAL); }
+        // Binding a DMA domain makes the zone exist (a zone may have a
+        // domain before its first spawn).
+        let _ = self.find_or_create(zone as usize);
+        for i in 0..self.ndomains as usize {
+            if self.domains[i] == (zone, rid) { return Ok(()); }
+        }
+        if self.ndomains as usize >= MAX_EDGES { return Err(errno::ENOSPC); }
+        self.domains[self.ndomains as usize] = (zone, rid);
+        self.ndomains += 1;
+        Ok(())
+    }
+
+    /// Rids of the DMA domains bound to `zone` (to tear down on zone exit).
+    pub fn zone_domains(&self, zone: u8) -> [u16; MAX_EDGES] {
+        let mut out = [0u16; MAX_EDGES];
+        let mut n = 0usize;
+        for i in 0..self.ndomains as usize {
+            if self.domains[i].0 == zone && n < out.len() {
+                out[n] = self.domains[i].1;
+                n += 1;
+            }
+        }
+        out
+    }
+
+    /// Forget a zone's bound domains after they were torn down.
+    pub fn clear_zone_domains(&mut self, zone: u8) {
+        for i in 0..self.ndomains as usize {
+            if self.domains[i].0 == zone { self.domains[i] = (0, 0); }
+        }
+    }
+
+    /// Destroy `zone`: kill every live pid owned by it. Returns the number of
+    /// pids killed; the caller tears down the bound DMA domains.
+    pub fn destroy_zone(&mut self, zone: usize, ops: &mut dyn SpawnOps) -> Result<u32, u32> {
+        if zone >= MAX_ZONES || !self.zones[zone].used { return Err(errno::EINVAL); }
+        let mut killed = 0u32;
+        let mut pids = [0u64; MAX_DYN];
+        {
+            let z = &mut self.zones[zone];
+            pids[..z.npids as usize].copy_from_slice(&z.pids[..z.npids as usize]);
+            z.npids = 0;
+            z.live = 0;
+        }
+        for i in 0..pids.len() {
+            if pids[i] != 0 {
+                let _ = ops.kill(pids[i]);
+                killed += 1;
+            }
+        }
+        self.zones[zone].used = false;
+        Ok(killed)
     }
 
     /// True when a cross-zone edge `from -> to` is declared (or same zone).
@@ -198,7 +266,8 @@ impl ZoneMgr {
 /// True when `op` is a privileged admin op (only on `zone-admin-ctl`).
 pub fn is_admin_op(op: u32) -> bool {
     matches!(op, OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG
-        | OP_ROLLBACK_FRAG | OP_GEN | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_DECLARE)
+        | OP_ROLLBACK_FRAG | OP_GEN | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_DECLARE
+        | OP_BIND_DOMAIN | OP_DESTROY_ZONE)
 }
 
 #[cfg(test)]
@@ -243,6 +312,25 @@ mod tests {
         z.set_quota(1, 0).unwrap();
         for i in 0..5 { z.spawn(1, 10 + i, &mut ops).unwrap(); }
         assert_eq!(z.quota(1).unwrap(), 0);
+    }
+
+    #[test]
+    fn zone_domains_are_bound_and_cleared() {
+        let mut z = ZoneMgr::new();
+        assert_eq!(z.bind_domain(0, 0x18), Ok(()));
+        assert_eq!(z.bind_domain(0, 0x19), Ok(()));
+        assert_eq!(z.bind_domain(0, 0x18), Ok(())); // idempotent
+        assert_eq!(z.bind_domain(9, 0x18), Err(errno::EINVAL));
+        assert_eq!(z.bind_domain(0, 0), Err(errno::EINVAL));
+        let d = z.zone_domains(0);
+        assert_eq!(d[0], 0x18);
+        assert_eq!(d[1], 0x19);
+        assert_eq!(d[2], 0);
+        let mut ops = MockOps::new();
+        let _ = z.spawn(0, 1, &mut ops).unwrap();
+        assert_eq!(z.destroy_zone(0, &mut ops), Ok(1));
+        z.clear_zone_domains(0);
+        assert_eq!(z.zone_domains(0)[0], 0);
     }
 
     #[test]
