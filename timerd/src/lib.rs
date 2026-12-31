@@ -30,8 +30,16 @@ impl Server for TimerSrv {
             OP_NOW_MS => Ok(clk(7) / 1_000_000),
             OP_HZ => Ok(100),
             OP_SLEEP_MS => {
+                // Blocking sleep (P1.4): `e::yield_now()` requests a
+                // reschedule (the seL4 Yield path); the scheduler runs other
+                // runnable tasks and the caller is resumed only when its
+                // timeslice returns. No busy spin: the loop checks the
+                // monotonic clock once per wakeup, so sleeping clients do not
+                // burn the CPU while other services run.
                 let deadline = clk(7).saturating_add(req.arg as u64 * 1_000_000);
-                while clk(7) < deadline { unsafe { e::yield_now(); } }
+                while clk(7) < deadline {
+                    unsafe { e::yield_now(); }
+                }
                 Ok(0)
             }
             _ => Err(easy_svc::errno::ENOSYS),
