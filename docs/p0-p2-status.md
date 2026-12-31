@@ -31,3 +31,33 @@
 
 - ktest：x86_64 744/0、aarch64 607/0、riscv64 603/0（aarch64 当前用 `virt,secure=on`，EL1，无 VCPU）
 - coreland：easy-svc 48/0、vfsd 8/0、named 2/0；microvm/q35/arch×2/minix/poweroff/persist QEMU PASS
+
+## P0–P2 完成记录（2026-12-31 续，P0.1–P2.4）
+
+### P0（kernel）
+| 项 | 提交 | 内容 |
+|---|---|---|
+| P0.1 stage-2 对象模型 | `37c026a` | `OT_ARM_STAGE2`(13) → stage-2 root（ObjKind::EptPml4）；`ARM_PAGE_MAP` 带 EptPml4 extra cap 映射 IPA（`stage2::map_attr`）、`ARM_PAGE_UNMAP`/finalise 走 stage2::unmap；`ASIDPoolAssign` 接受 EptPml4；`TCB_SetEPTRoot`(65, aarch64 扩展) + `VCPU_SetTCB` 应用 root；删除 `stage2_auto` 临时映射（未映射 guest 访问触发 VMFault）。a64guest：显式 stage-2 + guest `hvc` → VCPUFault(8, EC 0x16)；第二段 `movz x1,#0x3000; ldr x0,[x1]` + unmap IPA 0x3000 → VMFault(6, FSR EC 0x24)；`vmm::run` 入口前 `dc cvau` + `ic ialluis`（seL4 arch_clean_invalidate_caches） |
+| P0.2 VCPUReg 对齐 | `37c026a` | `CNTKCTL_EL1` 改 `S3_4_C14_C1_0`；`VDISR_EL2` 仅 FEAT_RAS 读写（seL4 readVDISR_EL2/writeVDISR_EL2）；FAR_EL2 存独立 `Vcpu.far`；handleVMFault：EC 0x20 用 guest PC、0x24 用 FAR（seL4 vspace.c） |
+| P0.3 KTEST_EL2 CI | `37c026a` | `.github/workflows/ktest.yml` aarch64-tcg 增加 `KTEST_EL2=1` 步骤（virt,virtualization=on -cpu max），断言 KTEST_SUITE_PASS + a64guest VCPUFault/VMFault；`ktest/build.sh` 支持 `KTEST_LOG` |
+
+### P1
+| 项 | 仓库 | 提交 | 内容 |
+|---|---|---|---|
+| P1.1 vGICv3 | kernel | `e169479` | `ICH_HCR/VTR/VMCR/AP0R/AP1R/LR/EISR` 系统寄存器保存/恢复（seL4 gic_v3.h），GICv2 路径保留；`vgic_maintenance_idx` GICv3 用 ICH_EISR；`vcpu_init` vgic_hcr=EN\|TALL0；`KTEST_GICV3=1` 跑 GICv3（648/0） |
+| P1.2 IOMMU 域×zone | coreland | `2388136` | `platformd` `OP_DOMAIN_DESTROY`(19)+`teardown_domain`（unmap/delete leaves、IOPageTable、最后 IOSpace cap → 内核清 context entry + IOTLB）；`easy-svc::platform::domain_destroy`；`ZoneMgr::bind_domain/zone_domains/destroy_zone` + `OP_BIND_DOMAIN`(1022)/`OP_DESTROY_ZONE`(1023)（admin）；`zoned` 接 IF_PLATFORM(22) cap；zoneprobe 用例（非 admin EACCES、destroy 杀 pid + 拆 1 个域、zone 消失） |
+| P1.3 futex MCS 超时 | coreland | `4ba1b9d` | `FutexWaiter::wait_mcs(notif, timeout_ep, timeout_ns)`：`tcb_set_timeout_endpoint(SELF_TCB, timeout_ep)` + `nb_wait(notif)`/`nb_recv(timeout_ep)` 判定 `FAULT_TIMEOUT`(5)；wake 优先于超时；host test `mcs_timeout_classification`。注：ktest 里 Timeout fault 投递用例在 KVM 下未触发（MCS_DO_IF_BUDGET syscall 循环路径），已移除 |
+| P1.4 timerd 阻塞 sleep | coreland | `76ba275` | `OP_SLEEP_MS` 改为 `yield_now` 循环（调度器等待，不 busy-spin）；timerd lib 3/0 |
+| P1.5 minixfsd 默认持久 lower | coreland | 已有 | `tests/persist_smoke.sh`（minixfsd → vfsd → persistprobe）`PERSIST_SMOKE_PASS`；`coreland-persist` CI job。注：`qemu_persist.ncl` 里 minixfsd 的 cap[2] 是 alloc_frame 2 MiB 内存镜像（FrameDev），**不跨重启**；要跨重启需把 minixfsd 的块设备接 virtio-blkd 磁盘（后续） |
+
+### P2
+| 项 | 仓库 | 状态 |
+|---|---|---|
+| P2.1 SMMU SID/CB | kernel | 偏差已记录 `docs/sel4-vs-easyos-comparison.md §7.1`；easyos 用 SMMUv3 域 + IOSpace（`SMMU_SMOKE_PASS`/`SMMU_E2E_PASS`），不实现 seL4 SMMUv2 SID/CB cap（明确不做） |
+| P2.2 vmmd/easyos-vmm aarch64 | coreland+easy-hypervisor | vmmd 目前 x86-only（cpuid/hlt guest）；aarch64 的 stage-2 + VCPU + VCPUFault 路径已由 ktest `a64guest` 验证；vmmd aarch64 协议扩展待后续 |
+| P2.3 下游旧名只读核对 | — | cube/unixulator 不在工作区；coreland 内无旧服务名残留（仅 service.ncl 文件头注释） |
+| P2.4 重启持久化回归 | coreland | 同一次启动的 sync/restore 回归通过；跨重启受 minixfsd 内存 Frame 限制（见 P1.5） |
+
+### 验证（本轮）
+- kernel：`KTEST_EL2=1` aarch64 **648/0**（3 连跑）；GICv3 **648/0**；默认 ktest x86_64 **744/0**、aarch64 **616/0**、riscv64 **603/0**
+- coreland：easy-svc **50/0**、vfsd 8/0、named 2/0；microvm `QEMU_INTEGRATION_PASS`、q35 `QEMU_Q35_PASS`（domain active=3、ZONEPROBE_OK）、`PERSIST_SMOKE_PASS`

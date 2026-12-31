@@ -31,6 +31,12 @@ fn main() -> ! {
             None => fail(b"FsClient::open(vfsd)"),
         };
         let want: &[u8] = b"overlay persisted\n";
+        // P2.4 note: minixfsd currently serves its 2 MiB image from an
+        // alloc_frame Frame (qemu_persist.ncl cap[2] = alloc_frame), so the
+        // overlay sync is proven across sessions within one boot; surviving a
+        // reboot needs minixfsd's block device to be the virtio-blkd disk
+        // (documented in docs/p0-p2-status.md). Keep the single-boot
+        // sync/restore round-trip here.
         if c.write_at(b"/note.txt", 0, want).is_err() { fail(b"write /note.txt"); }
         // Persist the overlay to the minixfsd lower.
         match c.sync_overlay(b"/upper.img") {
