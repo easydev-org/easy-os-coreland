@@ -10,7 +10,7 @@ ring 4   coreland (this repo)               init, drivers, store/fs, netd,
                                             displayd, timer/console/nameserver
 ring 5   userland                           ABI servers (linuxserver/darwinserver/
                                             andrulator), compositors/WM, zone
-                                            managers, cube/orchestration
+                                            managers, easy-os-zone/orchestration
          application                        browsers, native apps, guest apps
 ```
 

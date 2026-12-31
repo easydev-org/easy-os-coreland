@@ -30,7 +30,7 @@ ABI. The plan for every other repository:
    seL4 only writes unwrapped endpoint badges there, and the kernel must not
    be changed to accommodate a server protocol.
 6. **Spawning/startup** — `init` is the single root task and service manager.
-   Every other server (including andrulator, unixulator, compositors, cube
+   Every other server (including andrulator, unixulator, compositors, zone
    components) is an **ordinary user-space task** started by `init` from the
    manifest with the shared startup page; none of them is loaded by the kernel
    as a root task. The kernel only loads `init` (the root task ELF, via the
@@ -96,10 +96,10 @@ ABI. The plan for every other repository:
 * Use `consoled`/`timerd` servers instead of direct `clock_millis`/`sleep`.
 * Share font/raster with darwulator.
 
-### easy-os-cube
+### easy-os-zone
 * `imagefs_rs` → retire in favour of `imagefsd` (same CUBEIMG1 format,
   shared FsSession protocol) or contribute CUBEIMG1 support to `imagefsd`.
-* `cube_rs` runtime/orchestration should spawn via `init`/`easy-svc::manifest`
+* `easy-os-zone` (zone policy/orchestration) should spawn via `init`/`easy-svc::manifest`
   instead of its own `build_startup_page`/`spawn_suspended` sequence.
 * `desktop_rs/gpud` → use `virtio-gpud` server + `virtual display` client
   library; `rngd` → use `virtio-rngd` server.

@@ -1,7 +1,7 @@
 //! easy-svc — shared user-space service framework for easyos seL4-ABI servers.
 //!
 //! Everything every core server (and every compatibility layer: unixulator,
-//! darwulator, andrulator, cube) shares and must not duplicate:
+//! darwulator, andrulator, zone) shares and must not duplicate:
 //!
 //!   * [`caps`]     — slot allocation + object creation over seL4 `Untyped_Retype`/`CNode_*`;
 //!   * [`ipc`]      — message helpers over `easyrt` (Call/ReplyRecv/extra caps);
@@ -115,7 +115,7 @@ pub mod proto {
 
 /// Service manifest (archive of ELF images + launch descriptors) consumed by
 /// `init`. This is the single boot-config format; the old userland `manifest`
-/// crate and cube zone fragments should produce it.
+/// crate and zone fragments should produce it.
 ///
 /// Layout (little-endian, u64 words unless noted):
 ///   magic  = "EASYSVM1"

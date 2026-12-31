@@ -238,7 +238,7 @@ fn blobfs_reads_rootfs_on_demand() {
     // A blob length shorter than the entry table is rejected.
     assert!(BlobFs::new(SliceBlob { img: &img, reads: 0 }, 32).is_none());
     // Garbage header is rejected.
-    assert!(BlobFs::new(SliceBlob { img: b"not a cube image", reads: 0 }, 16).is_none());
+    assert!(BlobFs::new(SliceBlob { img: b"not a valid image", reads: 0 }, 16).is_none());
 }
 
 /// Build a synthetic CUBEIMG1 image with `n` files under `/dirNNNN/fNNNN`.

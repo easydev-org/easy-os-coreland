@@ -1,7 +1,7 @@
 //! fs-image — read-only filesystem backend and server for CUBEIMG1 images.
 //!
 //! `ImageFs` implements [`easy_svc::fs::Lower`] over an in-memory CUBEIMG1
-//! image (produced by `easy-os-cube/tools/cubepack.py` or `cube_rs`), so the
+//! image (produced by `easy-os-zone` or the image builder), so the
 //! exact same code runs in the ring-3 server (`main.rs`) and in host tests.
 //!
 //! CUBEIMG1 layout (little-endian):

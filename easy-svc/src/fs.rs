@@ -2,7 +2,7 @@
 //!
 //! Used by `vfsd`, the filesystem servers (`fs-image`, `fs-minix`, `fs-sqfs`)
 //! and by clients such as `linuxserver` (unixulator), the image loader in
-//! `init`, and `cube_rs`. One protocol, one set of opcodes; implementations
+//! `init`, and `easy-os-zone`. One protocol, one set of opcodes; implementations
 //! only differ in their backing store.
 //!
 //! Requests are `Call(ep)` with a session-request message:

@@ -47,7 +47,7 @@
 
 ## 2b. 机制层交付清单（P3.2，linuxserver 接入前的“统一机制”）
 
-> 只改 coreland/kernel；linuxserver（unixulator）与 cube 不在本仓库，接入是后续。
+> 只改 coreland/kernel；linuxserver（unixulator）与 easy-os-zone 不在本仓库，接入是后续。
 > 每一项都有 host 单测（`easy-svc` lib tests 51/0）或 QEMU 回归。
 
 | Linux 语义 | easyos 机制（coreland） | 位置 | 测试 |

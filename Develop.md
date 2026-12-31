@@ -22,7 +22,7 @@ Design constraints:
 - No compromise fixes or structural deviations. Performance must not come
   from incomplete implementations or bugs.
 - Only modify `easy-os-coreland` and `easy-os-kernel`. Do not modify
-  `easy-os-cube` or `easy-os-userland`.
+  `easy-os-zone` or `easy-os-userland`.
 - Benchmark runs only on GitHub Actions (same-runner A/B for performance
   changes); local QEMU is for correctness regression.
 - Commit identity: `easyos <easyos@localhost>`; push with
@@ -61,7 +61,7 @@ Design constraints:
 ### Verification commands and last observed results
 
 ```sh
-cd /root/cube3/easy-os-coreland
+cd /home/easy-os-kernel/easy-os-coreland
 export PATH=$HOME/.cargo/bin:$PATH
 bash scripts/test.sh                 # -> IDL_SAFE_CODECS_OK / SERVERS_TESTS_PASS
 KVM_HOST=kubectl:sandbox:ehypdev-fork6 QEMU_TIMEOUT=90 bash tests/run_qemu.sh
@@ -239,7 +239,7 @@ q35 machine / `-device intel-iommu`; microvm has no DMAR).
 
 ```sh
 # coreland host tests
-cd /root/cube3/easy-os-coreland && PATH=$HOME/.cargo/bin:$PATH bash scripts/test.sh
+cd /home/easy-os-kernel/easy-os-coreland && PATH=$HOME/.cargo/bin:$PATH bash scripts/test.sh
 
 # x86 QEMU integration (KVM pod)
 KVM_HOST=kubectl:sandbox:ehypdev-fork6 QEMU_TIMEOUT=90 bash tests/run_qemu.sh
@@ -253,7 +253,7 @@ export https_proxy=http://mihomo.infra.svc.cluster.local:7890
 gh workflow run regress.yml --ref main && gh run list --workflow regress.yml --limit 1
 
 # kernel tests
-cd /root/cube3/easy-os-kernel
+cd /home/easy-os-kernel/easy-os-kernel
 PATH=$HOME/.cargo/bin:$PATH bash ktest/build.sh aarch64
 PATH=$HOME/.cargo/bin:$PATH bash ktest/build.sh riscv64
 # x86 ktest needs KVM (run inside kubectl -n sandbox exec ehypdev-fork6)

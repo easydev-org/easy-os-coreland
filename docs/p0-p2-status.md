@@ -1,6 +1,6 @@
 # P0–P2 机制改动记录（kernel + coreland，2026-12-31）
 
-> 范围：只改 easy-os-kernel / easy-os-coreland（不动 cube / unixulator）。
+> 范围：只改 easy-os-kernel / easy-os-coreland（不动 easy-os-zone / unixulator）。
 > kernel 改动均对照 `ref/sel4` 源码。
 
 ## P0
@@ -23,7 +23,7 @@
 ## P2（进行中 / 已核对）
 
 - **IOMMU 域×zone**：`platformd` 的 `OP_DOMAIN_*` 已存在；q35 intel-iommu（`domain active=3`）与 arm smmuv3（`SMMU_SMOKE_PASS`/`SMMU_E2E_PASS`）已有回归；"zone 退出销毁域"用例待补。
-- **下游只读核对**：`easy-os-cube` / `unixulator` 不在本工作区，未改；coreland 内已无旧服务名残留（仅 service.ncl 文件头注释仍写旧名，属注释）。
+- **下游只读核对**：`easy-os-zone` / `unixulator` 不在本工作区，未改；coreland 内已无旧服务名残留（仅 service.ncl 文件头注释仍写旧名，属注释）。
 - **形式化/审计清单**：`docs/sel4-align.md` 继续维护。
 - **真实硬件**：待硬件提供。
 
@@ -55,7 +55,7 @@
 |---|---|---|
 | P2.1 SMMU SID/CB | kernel | 偏差已记录 `docs/sel4-vs-easyos-comparison.md §7.1`；easyos 用 SMMUv3 域 + IOSpace（`SMMU_SMOKE_PASS`/`SMMU_E2E_PASS`），不实现 seL4 SMMUv2 SID/CB cap（明确不做） |
 | P2.2 vmmd/easyos-vmm aarch64 | coreland+easy-hypervisor | **完成**：`vmmd` aarch64 smoke（`smoke_a64`）：OT_ARM_STAGE2(13) stage-2 root + ASIDPoolAssign + ARM_PAGE_MAP(46) 代码页到 IPA 0x1000 + guest TCB（TCB_SetEPTRoot 65 + VCPU_SetTCB + `hvc #0`）→ VCPUFault label 8 / HSR EC 0x16 → `EASYOS_VMM_OK`；无 EL2（EL1 配置）时打印 skipped。`tests/vmm_a64_smoke.sh`（virt,virtualization=on -cpu max）`VMM_A64_SMOKE_PASS`；`vmmprobe` 在 aarch64 只做 PING（VMM exit-reason 协议是 x86_64 ABI）|
-| P2.3 下游旧名只读核对 | — | cube/unixulator 不在工作区；coreland 内无旧服务名残留（仅 service.ncl 文件头注释） |
+| P2.3 下游旧名只读核对 | — | easy-os-zone/unixulator 不在工作区；coreland 内无旧服务名残留（仅 service.ncl 文件头注释） |
 | P2.4 重启持久化回归 | coreland | 同一次启动的 sync/restore 回归通过；跨重启受 minixfsd 内存 Frame 限制（见 P1.5）。`persist_smoke.sh` 已还原为单次启动断言 |
 
 ### 验证（本轮）

@@ -2,7 +2,7 @@
 //!
 //! A child service cannot receive `argc/argv` in registers (the seL4 initial
 //! register state is only PC/SP/bootinfo). The shared convention across
-//! init, cube, unixulator, darwulator and andrulator is a read-only
+//! init, zone, unixulator, darwulator and andrulator is a read-only
 //! **startup page** mapped at `STARTUP_VA` containing argc/argv/env and the
 //! list of interface capability slots granted by the parent:
 //!

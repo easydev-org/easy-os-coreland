@@ -247,7 +247,7 @@ fn overlay_scales_to_desktop_workload_and_dumps() {
     }
     // Whiteout of a lower file is recorded and exported in the dump.
     ov.unlink(b"/etc/hosts").unwrap();
-    // Dump as CUBELAYER1 and parse the same way easy-os-cube builder does.
+    // Dump as CUBELAYER1 and parse the same way the easy-os-zone image builder does.
     let mut out = vec![0u8; 64 * 1024];
     let n = ov.dump_upper(&mut out);
     assert!(n > 14);

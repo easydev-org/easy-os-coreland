@@ -239,7 +239,7 @@ impl<L: Lower> Overlay<L> {
     }
 
     /// Serialize the overlay into `out` as `CUBELAYER1` (same record layout
-    /// as linuxserver's upper overlay dump, see easy-os-cube builder):
+    /// as linuxserver's upper overlay dump, see the easy-os-zone image builder):
     /// `[u8 magic[10]="CUBELAYER1"][u32 count]` then per entry
     /// `[u16 path_len][path][u8 kind][u32 mode][u32 data_len][data]`.
     /// Whiteouts are exported as `kind = KIND_WHITEOUT` with empty data so a

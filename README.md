@@ -9,7 +9,7 @@ filesystem servers, the TCP/IP stack, display buffer management and base
 mechanisms (`timerd`, `consoled`, `named`). Everything here is policy-free
 mechanism; ABI compatibility servers, desktop/window policy, zone managers,
 orchestration and applications live in userland (`easy-os-userland`,
-`unixulator`, `darwulator`, `andrulator`, `easy-os-cube`) and reach coreland
+`unixulator`, `darwulator`, `andrulator`, `easy-os-zone`) and reach coreland
 only through declared interface endpoints and Frame capabilities.
 
 This repository replaces the retired `easy-os-servers` repository on branch
@@ -45,7 +45,7 @@ This repository replaces the retired `easy-os-servers` repository on branch
 kernel   ring 0: seL4 mechanisms only (caps, VSpace, TCB, IPC, Untyped, Page_Map)
 coreland ring 4: init + drivers + stored/imagefsd + netd + displayd + timerd/consoled/named
 userland ring 5: ABI servers (linuxserver/darwinserver/andrulator), compositors/WM,
-                 zone managers, cube/orchestration, registry/updater
+                 zone managers, easy-os-zone (policy/orchestration), registry/updater
 application   : browsers, native apps, guest apps (least-privilege capability profile)
 ```
 
@@ -110,4 +110,4 @@ cargo build --workspace --target x86_64-unknown-none   # or aarch64-unknown-none
 
 See [`docs/migration.md`](docs/migration.md). Issues were filed on
 `easy-os-userland`, `unixulator`, `easy-os-darwulator`, `easy-os-andrulator`
-and `easy-os-cube` to migrate to these shared servers.
+and `easy-os-zone` to migrate to these shared servers.

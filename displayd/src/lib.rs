@@ -2,7 +2,7 @@
 //!
 //! Core servers keep **mechanism**: `virtio-gpu` owns the device/scanout,
 //! `displayd` owns the buffer lifecycle shared by every display client
-//! (unixulator's `/dev/fb0`, andrulator, darwulator, cube's compositor):
+//! (unixulator's `/dev/fb0`, andrulator, darwulator, zone's compositor):
 //!
 //!   * a framebuffer arena made of one or more 2 MiB Frames granted at
 //!     startup (seL4 has only 4 KiB / 2 MiB / 1 GiB Frames), split into

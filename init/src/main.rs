@@ -12,7 +12,7 @@
 //!     write initial registers and resume it;
 //!   * supervise: poll fault endpoints, restart crashed persistent services.
 //!
-//! This is the single service-spawning implementation: zone/cube/launcher
+//! This is the single service-spawning implementation: zone/launcher
 //! should call into the same manifest + startup conventions rather than
 //! duplicating TCB/VSpace setup.
 //!
