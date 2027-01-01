@@ -1,0 +1,9 @@
+// name.idl — named service registry (IF_NAME = 7).
+// Opcodes per easy-svc/src/name.rs (register/resolve/unregister/list).
+interface name {
+    register(name_len: u64, w0: u64, w1: u64) -> u64 @1;
+    resolve(name_len: u64, w0: u64, w1: u64) -> u64 @2;
+    unregister(name_len: u64, w0: u64, w1: u64) -> u64 @3;
+    list(index: u64) -> u64 @4;
+    stop;
+}

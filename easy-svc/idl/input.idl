@@ -1,0 +1,8 @@
+// input.idl — virtio-inputd protocol (IF_INPUT = 9): OP_INFO=0x30,
+// OP_READ=0x31, OP_WAIT=0x32.
+interface input {
+    info() -> u64 @48;
+    read() -> u64 @49;
+    wait(timeout_us: u64) -> u64 @50;
+    stop;
+}

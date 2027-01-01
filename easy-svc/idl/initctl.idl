@@ -1,0 +1,17 @@
+// initctl.idl — init control endpoint (IF_INIT_CTL = 12).
+interface initctl {
+    ping() -> u64 @1;
+    stat() -> u64 @2;
+    service_info(index: u64) -> u64 @3;
+    restart(index: u64) -> u64 @4;
+    service_name(index: u64) -> u64 @5;
+    spawn(flags: u64, image_len: u64, name_or_entry: u64) -> u64 @6;
+    wait(pid: u64) -> u64 @7;
+    kill(pid: u64) -> u64 @8;
+    exit(pid: u64) -> u64 @9;
+    irq_issue(irq: u64, flags: u64) -> u64 @10;
+    set_policy(idx: u64, policy: u64, max_restarts: u64) -> u64 @11;
+    health(idx: u64) -> u64 @12;
+    ioport_issue(first: u64, last: u64) -> u64 @13;
+    stop;
+}

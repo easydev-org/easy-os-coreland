@@ -1,0 +1,26 @@
+// platform.idl — platformd protocol (IF_PLATFORM = 22), explicit opcodes
+// matching platformd/src/lib.rs.
+interface platform {
+    device_count() -> u64 @1;
+    device_by_id(did: u64) -> u64 @2;
+    list(index: u64) -> u64 @3;
+    info() -> u64 @4;
+    irq_issue(irq: u64, flags: u64) -> u64 @5;
+    pci_read(addr: u64, width: u64) -> u64 @6;
+    pci_enum(addr: u64) -> u64 @7;
+    acpi_rsdp() -> u64 @8;
+    acpi_find(sig: u64) -> u64 @9;
+    acpi_read(pa: u64, off: u64, width: u64) -> u64 @10;
+    power_off() -> u64 @11;
+    reset() -> u64 @12;
+    domain_info() -> u64 @13;
+    domain_create(rid: u64, domain: u64) -> u64 @14;
+    domain_map(rid: u64, iova: u64, rights: u64) -> u64 @15;
+    domain_unmap(rid: u64, iova: u64) -> u64 @16;
+    domain_fault() -> u64 @17;
+    device_rid(did: u64) -> u64 @18;
+    domain_destroy(rid: u64) -> u64 @19;
+    ioport_issue(first: u64, last: u64) -> u64 @20;
+    hotplug() -> u64 @21;
+    stop;
+}

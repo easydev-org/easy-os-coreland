@@ -1,0 +1,19 @@
+// display.idl — displayd protocol (IF_DISPLAY_MGR = 14), explicit opcodes
+// matching displayd/src/lib.rs (OP_INFO=1, STRIDE=8, ARENA=9, GET_FRAME=10,
+// FRAME_COUNT=11, HEAD_COUNT=12, ACQUIRE_HEAD=13, RELEASE_HEAD=14,
+// PRESENT_HEAD=15, PRESENTED_HEAD=16, DAMAGE_HEAD=17, DAMAGE_TAKE_HEAD=18).
+interface display {
+    info() -> u64 @1;
+    stride() -> u64 @8;
+    arena() -> u64 @9;
+    get_frame(index: u64) -> u64 @10;
+    frame_count() -> u64 @11;
+    head_count() -> u64 @12;
+    acquire_head(head: u64) -> u64 @13;
+    release_head(id: u64) -> u64 @14;
+    present_head(id: u64) -> u64 @15;
+    presented_head(head: u64) -> u64 @16;
+    damage_head(id: u64, rect: u64) -> u64 @17;
+    damage_take_head(id: u64, len: u64) -> u64 @18;
+    stop;
+}

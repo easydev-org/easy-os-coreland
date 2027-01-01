@@ -1,0 +1,26 @@
+// net.idl — netd protocol (IF_NET_REQ = 4), explicit opcodes matching
+// easy-svc/src/net.rs (OP_CONNECT=1, LISTEN=2, STATE=3, READ=4, WRITE=5,
+// CLOSE=6, SHUTDOWN=7, IDLE=8, POLICY_SET=9, POLICY_GET=10, DHCP=11,
+// NETINFO=12, RESOLVE=13, UDP_BIND=14, UDP_SEND=15, UDP_RECV=16,
+// IPV6_ADD=17, GWINFO=18).
+interface net {
+    connect(port: u64, ip: u64) -> u64 @1;
+    listen(port: u64) -> u64 @2;
+    state(handle: u64) -> u64 @3;
+    read(handle: u64, len: u64) -> u64 @4;
+    write(handle: u64, len: u64) -> u64 @5;
+    close(handle: u64) -> u64 @6;
+    shutdown(handle: u64) -> u64 @7;
+    idle() -> u64 @8;
+    policy_set(badge: u64, flags: u64, quota: u64) -> u64 @9;
+    policy_get(badge: u64) -> u64 @10;
+    dhcp(timeout_ms: u64) -> u64 @11;
+    netinfo() -> u64 @12;
+    resolve(len: u64, w0: u64) -> u64 @13;
+    udp_bind(port: u64) -> u64 @14;
+    udp_send(handle: u64, port: u64, ip: u64, len: u64) -> u64 @15;
+    udp_recv(handle: u64, len: u64) -> u64 @16;
+    ipv6_add(w0: u64, w1: u64, prefix: u64) -> u64 @17;
+    gwinfo() -> u64 @18;
+    stop;
+}

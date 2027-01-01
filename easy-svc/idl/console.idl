@@ -1,0 +1,11 @@
+// console.idl — consoled protocol (IF_CONSOLE = 5): OP_WRITE=1, PUTSTR=2,
+// FLUSH=3, LOG=4, LOG_READ=5, LOG_GET=6.
+interface console {
+    write(va: u64, len: u64) -> u64 @1;
+    putstr(len: u64, w0: u64) -> u64 @2;
+    flush() -> u64 @3;
+    log(hdr: u64, w0: u64, w1: u64, w2: u64) -> u64 @4;
+    log_read(idx: u64) -> u64 @5;
+    log_get(idx_word: u64) -> u64 @6;
+    stop;
+}
