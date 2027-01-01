@@ -15,6 +15,6 @@ lib.mkService {
     { kind = "own_reply" },
     { kind = "interface", kind_id = 12 }, # IF_INIT_CTL (delegated spawn/kill)
     { kind = "interface", kind_id = 22 }, # IF_PLATFORM (DMA-domain teardown on zone exit)
-    { kind = "interface", kind_id = 24 }, # IF_VMM (vmmd zone VM backend, P3.1)
+    { kind = "interface", kind_id = 24, optional = true }, # IF_VMM (vmmd zone VM backend, optional: issue #27)
   ],
 }

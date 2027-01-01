@@ -1622,7 +1622,16 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                         found = ifaces[j].ep_slot;
                     }
                 }
-                if found == 0 { continue; }
+                if found == 0 {
+                    // An optional interface requirement (CAP_IF_OPTIONAL, issue
+                    // #27) keeps its startup slot with a null cap (0) when no
+                    // provider exists, so later declared slots keep their
+                    // indices. A required interface is skipped as before.
+                    if cap & easy_svc::service::CAP_IF_OPTIONAL != 0 {
+                        if ngranted < granted.len() { granted[ngranted] = 0; ngranted += 1; }
+                    }
+                    continue;
+                }
                 found
             } else if cap & CAP_DEV_VIRTIO != 0 {
                 let did = ((cap >> 48) & CAP_DEV_VIRTIO_ID_MASK) as u8;

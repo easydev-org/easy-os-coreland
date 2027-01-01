@@ -22,6 +22,13 @@
 pub const CAP_OWN_EP: u64 = 1 << 60;
 pub const CAP_OWN_REPLY: u64 = 1 << 59;
 pub const CAP_IF_KIND: u64 = 1 << 61;
+/// Marks an interface requirement as optional: when no service provides the
+/// interface, init still installs the startup slot (with the null cap 0) so
+/// the following declared slots keep their indices. Used e.g. by `zoned`'s
+/// optional IF_VMM backend (issue #27).
+pub const CAP_IF_OPTIONAL: u64 = 1 << 51;
+/// Mask of the interface kind payload in an interface cap word.
+pub const CAP_IF_KIND_MASK: u64 = 0xffff;
 pub const CAP_ALLOC_FRAME: u64 = 1 << 62;
 /// A RAM untyped capability (`Untyped_Retype` source) carved from init's boot
 /// untyped by init and installed in the child's CNode; the child's BootInfo
@@ -66,6 +73,9 @@ pub enum CapDecl {
     OwnReply,
     /// Endpoint of the server providing this interface kind (`IF_*`).
     Interface(u16),
+    /// Optional interface: the provider may be absent; init installs cap 0
+    /// in the startup slot (issue #27).
+    OptionalInterface(u16),
     /// The platform device untyped covering this physical address (MMIO base),
     /// selected by init from BootInfo's `{paddr, sizeBits, isDevice}` list.
     DeviceUntypedAt(u64),
@@ -96,6 +106,7 @@ impl CapDecl {
             CapDecl::OwnEndpoint => CAP_OWN_EP,
             CapDecl::OwnReply => CAP_OWN_REPLY,
             CapDecl::Interface(k) => CAP_IF_KIND | k as u64,
+            CapDecl::OptionalInterface(k) => CAP_IF_KIND | CAP_IF_OPTIONAL | k as u64,
             CapDecl::DeviceUntypedAt(base) => CAP_DEV_BASE | (base & CAP_DEV_BASE_MASK),
             CapDecl::VirtioDevice { device_id, base } =>
                 CAP_DEV_VIRTIO | (((device_id as u64) & CAP_DEV_VIRTIO_ID_MASK) << 48)
@@ -110,7 +121,10 @@ impl CapDecl {
     pub const fn decode(w: u64) -> CapDecl {
         if w & CAP_OWN_EP != 0 { CapDecl::OwnEndpoint }
         else if w & CAP_OWN_REPLY != 0 { CapDecl::OwnReply }
-        else if w & CAP_IF_KIND != 0 { CapDecl::Interface((w & 0xffff) as u16) }
+        else if w & CAP_IF_KIND != 0 {
+            let k = (w & 0xffff) as u16;
+            if w & CAP_IF_OPTIONAL != 0 { CapDecl::OptionalInterface(k) } else { CapDecl::Interface(k) }
+        }
         else if w & CAP_DEV_BASE != 0 { CapDecl::DeviceUntypedAt(w & CAP_DEV_BASE_MASK) }
         else if w & CAP_DEV_VIRTIO != 0 {
             CapDecl::VirtioDevice {

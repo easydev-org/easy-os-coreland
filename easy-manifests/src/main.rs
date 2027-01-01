@@ -79,6 +79,10 @@ struct RequireDecl {
     kind: String,
     #[serde(default)]
     kind_id: Option<u16>,
+    /// Optional interface requirement: no error when no provider exists, and
+    /// init installs a null cap (0) in the startup slot (issue #27).
+    #[serde(default)]
+    optional: bool,
     /// Physical base address of a device untyped (MMIO window); seL4 BootInfo
     /// device untyped order is not an ABI guarantee, so selection is always
     /// by physical address (never by ordinal).
@@ -105,8 +109,10 @@ fn require_word(d: &RequireDecl) -> Result<u64, String> {
     match d.kind.as_str() {
         "own_ep" | "own_endpoint" => Ok(CAP_OWN_EP),
         "own_reply" => Ok(CAP_OWN_REPLY),
-        "interface" => d.kind_id.map(|k| CAP_IF_KIND | k as u64)
-            .ok_or_else(|| "require 'interface' needs kind_id".to_string()),
+        "interface" => d.kind_id.map(|k| {
+            let w = CAP_IF_KIND | k as u64;
+            if d.optional { w | CAP_IF_OPTIONAL } else { w }
+        }).ok_or_else(|| "require 'interface' needs kind_id".to_string()),
         "device_untyped" => {
             if let Some(id) = d.device_id {
                 let base = d.base.unwrap_or(0xfeb0_0000) & CAP_DEV_VIRTIO_BASE_MASK;
@@ -662,7 +668,9 @@ fn main() {
             // IF_INIT_CTL (12) is always provided by the root task `init`
             // (its control endpoint, see easy_svc::initctl).
             for &c in &o.caps {
-                if c & easy_svc::service::CAP_IF_KIND != 0 {
+                if c & easy_svc::service::CAP_IF_KIND != 0
+                    && c & easy_svc::service::CAP_IF_OPTIONAL == 0
+                {
                     let kind = (c & 0xffff) as usize;
                     let root_provided = kind == easy_svc::proto::IF_INIT_CTL as usize;
                     if kind < 32 && !provided[kind] && !root_provided {

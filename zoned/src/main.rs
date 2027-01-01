@@ -292,6 +292,9 @@ impl Server for ZoneSrv {
             }
             zone::OP_ZONE_VM_RUN => {
                 // word0 = zone, word1 = entry RIP -> exit reason (0 = no VM).
+                // No vmmd attached (optional IF_VMM absent, issue #27): the VM
+                // backend is ENOSYS, not ENOENT.
+                if self.vmm.ep == 0 { return reply(Err(errno::ENOSYS)); }
                 let zone = req.word(0) as usize;
                 let vm = self.mgr.zone_vm(zone);
                 if vm == u64::MAX { return reply(Err(errno::ENOENT)); }
@@ -300,6 +303,7 @@ impl Server for ZoneSrv {
             zone::OP_ZONE_VM_DESTROY => {
                 // word0 = zone: destroy its VM and clear the binding.
                 if !admin { return reply(Err(errno::EACCES)); }
+                if self.vmm.ep == 0 { return reply(Err(errno::ENOSYS)); }
                 let zone = req.word(0) as usize;
                 let vm = self.mgr.zone_vm(zone);
                 if vm == u64::MAX { return reply(Err(errno::ENOENT)); }
