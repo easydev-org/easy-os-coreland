@@ -21,8 +21,12 @@ use netd::policy::NetPolicy;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet, SocketStorage};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{Socket as TcpSocket, SocketBuffer as TcpBuffer, State as TcpState};
-use smoltcp::time::Instant;
-use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
+use smoltcp::socket::dhcpv4::{Event as DhcpEvent, Socket as DhcpSocket};
+use smoltcp::socket::dns::{Socket as DnsSocket, DnsQuery};
+use smoltcp::socket::udp::{Socket as UdpSocket, PacketBuffer as UdpBuffer};
+use smoltcp::time::{Duration, Instant};
+use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr, Ipv6Address, DnsQueryType};
+use smoltcp::storage::PacketMetadata;
 
 const OP_INFO: u32 = 0x10;
 const OP_TX: u32 = 0x11;
@@ -36,8 +40,21 @@ const SCRATCH_VA: u64 = 0x7000_5000_0000;
 const SBUF: usize = 8192;
 const MAX_SOCKETS: usize = net::MAX_SOCKETS;
 
-static mut SOCK_STORAGE: [SocketStorage<'static>; MAX_SOCKETS] =
-    [const { SocketStorage::EMPTY }; MAX_SOCKETS];
+/// Total sockets in the single SocketSet: TCP (MAX_SOCKETS), UDP
+/// (MAX_SOCKETS), one DHCPv4 client, one DNS resolver.
+const MAX_SOCKS: usize = MAX_SOCKETS * 2 + 2;
+static mut SOCK_STORAGE: [SocketStorage<'static>; MAX_SOCKS] =
+    [const { SocketStorage::EMPTY }; MAX_SOCKS];
+static mut UDP_RX_BUFS: [[u8; 2048]; MAX_SOCKETS] = [[0; 2048]; MAX_SOCKETS];
+static mut UDP_TX_BUFS: [[u8; 2048]; MAX_SOCKETS] = [[0; 2048]; MAX_SOCKETS];
+static mut UDP_RX_META: [[PacketMetadata<smoltcp::socket::udp::UdpMetadata>; 4]; MAX_SOCKETS] =
+    [[const { PacketMetadata::EMPTY }; 4]; MAX_SOCKETS];
+static mut UDP_TX_META: [[PacketMetadata<smoltcp::socket::udp::UdpMetadata>; 4]; MAX_SOCKETS] =
+    [[const { PacketMetadata::EMPTY }; 4]; MAX_SOCKETS];
+/// DNS query slots (4 concurrent queries).
+static mut DNS_QUERIES: [Option<DnsQuery>; 4] = [None, None, None, None];
+/// DHCPv4 receive packet buffer.
+static mut DHCP_RX: [u8; 1024] = [0; 1024];
 static mut RX_BUFS: [[u8; SBUF]; MAX_SOCKETS] = [[0; SBUF]; MAX_SOCKETS];
 static mut TX_BUFS: [[u8; SBUF]; MAX_SOCKETS] = [[0; SBUF]; MAX_SOCKETS];
 
@@ -101,6 +118,16 @@ struct Stack {
     sockets: SocketSet<'static>,
     handles: [SocketHandle; MAX_SOCKETS],
     used: [bool; MAX_SOCKETS],
+    /// UDP sockets (same handle indices as TCP, separate handle table).
+    udp_handles: [SocketHandle; MAX_SOCKETS],
+    udp_used: [bool; MAX_SOCKETS],
+    /// DHCPv4 client + DNS resolver sockets.
+    dhcp: SocketHandle,
+    dns: SocketHandle,
+    /// Interface IPv4 address / prefix (None = unconfigured / 0.0.0.0).
+    ipv4: Option<Ipv4Cidr>,
+    gateway: Option<Ipv4Address>,
+    dns_server: Option<Ipv4Address>,
     /// Per-client (badge) ACL + concurrent-socket quota. Default allow-all.
     policy: NetPolicy,
 }
@@ -108,6 +135,28 @@ struct Stack {
 impl Stack {
     fn poll(&mut self) {
         let t = now();
+        self.iface.poll(t, &mut self.dev, &mut self.sockets);
+        // DHCPv4: apply a newly acquired/renewed lease to the interface.
+        let dhcp_ev = self.sockets.get_mut::<DhcpSocket>(self.dhcp).poll();
+        if let Some(DhcpEvent::Configured(cfg)) = dhcp_ev {
+            let addr = cfg.address;
+            self.ipv4 = Some(addr);
+            self.gateway = cfg.router;
+            self.dns_server = cfg.dns_servers.first().copied();
+            self.iface.update_ip_addrs(|addrs| {
+                addrs.clear();
+                let _ = addrs.push(IpCidr::Ipv4(addr));
+            });
+            if let Some(router) = cfg.router {
+                self.iface.routes_mut().add_default_ipv4_route(router).ok();
+            }
+            if let Some(dns) = self.dns_server {
+                self.sockets.get_mut::<DnsSocket>(self.dns).update_servers(&[IpAddress::Ipv4(dns)]);
+            }
+        } else if let Some(DhcpEvent::Deconfigured) = dhcp_ev {
+            self.ipv4 = None;
+        }
+        // Re-poll so DHCP/DNS packets queued during this tick are processed.
         self.iface.poll(t, &mut self.dev, &mut self.sockets);
     }
     fn idx(h: u64) -> Option<usize> {
@@ -265,8 +314,140 @@ impl Stack {
                     | ((quota as u64 & 0xffff) << 16)
                     | ((denied & 0xffff_ffff) << 32))
             }
+            net::OP_DHCP => {
+                // Run the DHCPv4 client for up to timeout_ms, polling the
+                // stack until a lease is configured (or the timeout elapses).
+                let timeout_ms = req.word(0).min(30_000);
+                let start = now_ms();
+                loop {
+                    self.poll();
+                    if let Some(cidr) = self.ipv4 {
+                        let ip = u32::from_le_bytes(cidr.address().0);
+                        let mask = u32::from_be_bytes([0xff, 0xff, 0xff, 0xff]) << (32 - cidr.prefix_len() as u32);
+                        return session::Reply::ok(ip as u64 | ((mask as u64) << 32));
+                    }
+                    if now_ms().saturating_sub(start) >= timeout_ms as i64 { break; }
+                    unsafe { e::yield_now(); }
+                }
+                session::Reply::ok(0)
+            }
+            net::OP_NETINFO => {
+                // Single-word reply: ipv4 (LE bytes) | prefix_len << 32.
+                let ip = self.ipv4.map(|c| u32::from_le_bytes(c.address().0)).unwrap_or(0);
+                let prefix = self.ipv4.map(|c| c.prefix_len() as u64).unwrap_or(0);
+                session::Reply::ok(ip as u64 | (prefix << 32))
+            }
+            net::OP_GWINFO => {
+                // Single-word reply: gateway ipv4 (LE) | dns ipv4 (LE) << 32.
+                let gw = self.gateway.map(|g| u32::from_le_bytes(g.0)).unwrap_or(0);
+                let dns = self.dns_server.map(|d| u32::from_le_bytes(d.0)).unwrap_or(0);
+                session::Reply::ok(gw as u64 | ((dns as u64) << 32))
+            }
+            net::OP_RESOLVE => {
+                // DNS query: word0 = name length, words1.. = packed name.
+                let n = req.word(0).min(48) as usize;
+                let mut name = [0u8; 48];
+                for i in 0..n {
+                    let w = req.word(1 + i / 8).to_le_bytes();
+                    name[i] = w[i % 8];
+                }
+                let name = match core::str::from_utf8(&name[..n]) { Ok(s) => s, Err(_) => return session::Reply::err(errno::EINVAL) };
+                let dns = self.sockets.get_mut::<DnsSocket>(self.dns);
+                let handle = match dns.start_query(self.iface.context(), name, DnsQueryType::A) {
+                    Ok(h) => h,
+                    Err(_) => return session::Reply::ok(0),
+                };
+                let start = now_ms();
+                loop {
+                    self.poll();
+                    match self.sockets.get_mut::<DnsSocket>(self.dns).get_query_result(handle) {
+                        Ok(addrs) => {
+                            for a in addrs.iter() {
+                                if let IpAddress::Ipv4(v4) = a {
+                                    return session::Reply::ok(u32::from_le_bytes(v4.0) as u64);
+                                }
+                            }
+                            return session::Reply::ok(0);
+                        }
+                        Err(smoltcp::socket::dns::GetQueryResultError::Pending) => {}
+                        Err(_) => return session::Reply::ok(0),
+                    }
+                    if now_ms().saturating_sub(start) >= 3000 { break; }
+                    unsafe { e::yield_now(); }
+                }
+                let _ = self.sockets.get_mut::<DnsSocket>(self.dns).cancel_query(handle);
+                session::Reply::ok(0)
+            }
+            net::OP_UDP_BIND => {
+                let port = req.word(0) as u16;
+                let h = match self.udp_alloc() { Some(h) => h, None => return session::Reply::err(errno::ENOSPC) };
+                let i = (h - 1) as usize;
+                let s = self.sockets.get_mut::<UdpSocket>(self.udp_handles[i]);
+                if s.bind(port).is_err() {
+                    self.udp_used[i] = false;
+                    return session::Reply::err(errno::EINVAL);
+                }
+                session::Reply::ok(h)
+            }
+            net::OP_UDP_SEND => {
+                let h = req.word(0);
+                let port = req.word(1) as u16;
+                let ipw = req.word(2) as u32;
+                let len = req.word(3) as usize;
+                let b = ipw.to_le_bytes();
+                let i = match Self::idx(h) { Some(i) if self.udp_used[i] => i, _ => return session::Reply::err(errno::EINVAL) };
+                let n = unsafe {
+                    match ipc::with_recv_frame(req, false, |va| {
+                        let s = self.sockets.get_mut::<UdpSocket>(self.udp_handles[i]);
+                        let data = core::slice::from_raw_parts(va, len);
+                        match s.send_slice(data, smoltcp::wire::IpEndpoint::new(
+                            IpAddress::v4(b[0], b[1], b[2], b[3]), port)) {
+                            Ok(()) => len as u64,
+                            Err(_) => 0,
+                        }
+                    }) { Some(n) => n, None => 0 }
+                };
+                self.poll();
+                session::Reply::ok(n)
+            }
+            net::OP_UDP_RECV => {
+                let h = req.word(0);
+                let len = req.word(1) as usize;
+                let i = match Self::idx(h) { Some(i) if self.udp_used[i] => i, _ => return session::Reply::err(errno::EINVAL) };
+                self.poll();
+                let n = unsafe {
+                    match ipc::with_recv_frame(req, true, |va| {
+                        let s = self.sockets.get_mut::<UdpSocket>(self.udp_handles[i]);
+                        let out = core::slice::from_raw_parts_mut(va, len);
+                        match s.recv_slice(out) { Ok((n, _)) => n as u64, Err(_) => 0 }
+                    }) { Some(n) => n, None => 0 }
+                };
+                session::Reply::ok(n)
+            }
+            net::OP_IPV6_ADD => {
+                let mut a = [0u8; 16];
+                a[..8].copy_from_slice(&req.word(0).to_le_bytes());
+                a[8..].copy_from_slice(&req.word(1).to_le_bytes());
+                let prefix = req.word(2) as u8;
+                let addr = Ipv6Address(a);
+                self.iface.update_ip_addrs(|addrs| {
+                    let _ = addrs.push(IpCidr::new(IpAddress::Ipv6(addr), prefix));
+                });
+                session::Reply::ok(0)
+            }
             _ => session::Reply::err(errno::ENOSYS),
         }
+    }
+
+    /// Allocate a free UDP handle (1..=MAX_SOCKETS).
+    fn udp_alloc(&mut self) -> Option<u64> {
+        for i in 0..MAX_SOCKETS {
+            if !self.udp_used[i] {
+                self.udp_used[i] = true;
+                return Some((i + 1) as u64);
+            }
+        }
+        None
     }
 }
 
@@ -341,10 +522,13 @@ fn main() -> ! {
         let _ = iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(10, 0, 2, 2));
 
         let mut handles = [SocketHandle::default(); MAX_SOCKETS];
+        let mut udp_handles = [SocketHandle::default(); MAX_SOCKETS];
+        let mut dhcp = SocketHandle::default();
+        let mut dns = SocketHandle::default();
         let sockets = {
-            let storage: *mut [SocketStorage<'static>; MAX_SOCKETS] =
+            let storage: *mut [SocketStorage<'static>; MAX_SOCKS] =
                 core::ptr::addr_of_mut!(SOCK_STORAGE);
-            let storage: &'static mut [SocketStorage<'static>; MAX_SOCKETS] = &mut *storage;
+            let storage: &'static mut [SocketStorage<'static>; MAX_SOCKS] = &mut *storage;
             let mut set = SocketSet::new(&mut storage[..]);
             for i in 0..MAX_SOCKETS {
                 let rx: *mut [u8; SBUF] = core::ptr::addr_of_mut!(RX_BUFS[i]);
@@ -357,10 +541,38 @@ fn main() -> ! {
                 );
                 handles[i] = set.add(sock);
             }
+            for i in 0..MAX_SOCKETS {
+                let rx: *mut [u8; 2048] = core::ptr::addr_of_mut!(UDP_RX_BUFS[i]);
+                let tx: *mut [u8; 2048] = core::ptr::addr_of_mut!(UDP_TX_BUFS[i]);
+                let rxm: *mut [PacketMetadata<smoltcp::socket::udp::UdpMetadata>; 4] = core::ptr::addr_of_mut!(UDP_RX_META[i]);
+                let txm: *mut [PacketMetadata<smoltcp::socket::udp::UdpMetadata>; 4] = core::ptr::addr_of_mut!(UDP_TX_META[i]);
+                let rx: &'static mut [u8; 2048] = &mut *rx;
+                let tx: &'static mut [u8; 2048] = &mut *tx;
+                let rxm: &'static mut [PacketMetadata<smoltcp::socket::udp::UdpMetadata>; 4] = &mut *rxm;
+                let txm: &'static mut [PacketMetadata<smoltcp::socket::udp::UdpMetadata>; 4] = &mut *txm;
+                let sock = UdpSocket::new(
+                    UdpBuffer::new(&mut rxm[..], &mut rx[..]),
+                    UdpBuffer::new(&mut txm[..], &mut tx[..]),
+                );
+                udp_handles[i] = set.add(sock);
+            }
+            // DHCPv4 client (applies leases to the interface in poll()).
+            let mut dhcp_sock = DhcpSocket::new();
+            let rx: *mut [u8; 1024] = core::ptr::addr_of_mut!(DHCP_RX);
+            let rx: &'static mut [u8; 1024] = &mut *rx;
+            dhcp_sock.set_receive_packet_buffer(rx);
+            dhcp = set.add(dhcp_sock);
+            // DNS resolver (servers updated when a DHCP lease provides one).
+            let qs: *mut [Option<DnsQuery>; 4] = core::ptr::addr_of_mut!(DNS_QUERIES);
+            let qs: &'static mut [Option<DnsQuery>; 4] = &mut *qs;
+            dns = set.add(DnsSocket::new(&[], &mut qs[..]));
             set
         };
         let mut stack = Stack {
             iface, dev, sockets, handles, used: [false; MAX_SOCKETS],
+            udp_handles, udp_used: [false; MAX_SOCKETS],
+            dhcp, dns,
+            ipv4: None, gateway: None, dns_server: None,
             policy: NetPolicy::new(),
         };
 

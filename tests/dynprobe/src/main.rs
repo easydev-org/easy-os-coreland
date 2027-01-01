@@ -254,6 +254,23 @@ fn main() -> ! {
             let _ = c2.close(lh);
             let _ = admin.clear(0);
             e::console_write(b"[dynprobe] netstack policy ok\n");
+            // P1-2 protocol breadth: netinfo (static 10.0.2.15/24), UDP bind,
+            // and DNS resolve path (no DHCP server on QEMU user net here, so a
+            // short DHCP attempt returns 0 without hanging).
+            let (ip, prefix, gw, dns) = match net.netinfo() {
+                Ok(v) => v,
+                Err(_) => fail(b"netinfo"),
+            };
+            if ip == 0 || prefix == 0 { fail(b"netinfo static"); }
+            let _ = (gw, dns);
+            let uh = match net.udp_bind(19000) {
+                Ok(h) if h != 0 => h,
+                _ => fail(b"udp_bind"),
+            };
+            if uh == 0 { fail(b"udp_bind handle"); }
+            let _ = net.resolve(b"nonexistent.invalid");
+            let _ = net.dhcp(1);
+            e::console_write(b"[dynprobe] net protocol breadth ok\n");
         }
         // Issue #1: platform device-inventory client (IF_PLATFORM = 22).
         {

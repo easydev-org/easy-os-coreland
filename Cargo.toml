@@ -65,4 +65,4 @@ strip = true
 easyrt = { git = "https://github.com/easydev-org/easy-os-kernel.git", branch = "main", default-features = false }
 virtio-core = { git = "https://github.com/easydev-org/easy-vm-virtio.git", rev = "8256023313bec47ee431e151489d1516d69deef8", package = "virtio-core", default-features = false }
 miniz_oxide = { version = "0.9.1", default-features = false }
-smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","medium-ip","proto-ipv4","socket-udp","socket-tcp","socket-icmp"] }
+smoltcp = { git = "https://github.com/smoltcp-rs/smoltcp.git", tag = "v0.11.0", default-features = false, features = ["medium-ethernet","medium-ip","proto-ipv4","proto-ipv6","proto-dhcpv4","proto-dns","socket-udp","socket-tcp","socket-icmp","socket-dhcpv4","socket-dns"] }

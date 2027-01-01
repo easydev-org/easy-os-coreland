@@ -34,6 +34,29 @@ pub const OP_IDLE: u32 = 8;
 pub const OP_POLICY_SET: u32 = 9;
 /// Query policy stats: word0 = badge -> active | quota<<32 | denied<<48.
 pub const OP_POLICY_GET: u32 = 10;
+/// Run the DHCPv4 client for up to `timeout_ms` (word0) and return the
+/// network config word: `ip | mask<<32`; 0 when no lease was obtained.
+pub const OP_DHCP: u32 = 11;
+/// Query the current network config: word0 = ipv4 (LE bytes), word1 =
+/// prefix_len<<32 | (gateway ipv4), word2 = dns ipv4.
+pub const OP_NETINFO: u32 = 12;
+/// DNS resolve: word0 = packed name bytes (up to 8 bytes per word, first
+/// word = length), up to 6 words total. Returns the first IPv4 address (LE)
+/// or 0 on failure.
+pub const OP_RESOLVE: u32 = 13;
+/// UDP socket: word0 = local port -> handle (same handle space as TCP).
+pub const OP_UDP_BIND: u32 = 14;
+/// UDP send: word0 = handle, word1 = dst port, word2 = dst ipv4 (LE),
+/// word3 = len, extra cap 0 = data Frame -> bytes sent.
+pub const OP_UDP_SEND: u32 = 15;
+/// UDP recv: word0 = handle, word1 = len, extra cap 0 = data Frame ->
+/// bytes received (0 = none).
+pub const OP_UDP_RECV: u32 = 16;
+/// IPv6 address configuration: word0/word1 = 16-byte address (LE), word2 =
+/// prefix length -> 0 on success.
+pub const OP_IPV6_ADD: u32 = 17;
+/// Gateway + DNS: -> gateway ipv4 (LE) | dns ipv4 (LE) << 32.
+pub const OP_GWINFO: u32 = 18;
 
 /// Maximum number of concurrent TCP terminal sockets in one netstack server.
 pub const MAX_SOCKETS: usize = 16;
@@ -114,6 +137,63 @@ impl NetClient {
     /// Drive stack/socket timers without a socket op.
     pub fn idle(&self) -> Result<(), u32> {
         self.call(OP_IDLE, &[]).map(|_| ())
+    }
+
+    /// Run the DHCPv4 client for `timeout_ms`; returns `(ip, mask)` when a
+    /// lease was obtained (both 0 otherwise).
+    pub fn dhcp(&self, timeout_ms: u64) -> Result<(u32, u32), u32> {
+        let w = self.call(OP_DHCP, &[timeout_ms])?;
+        Ok((w as u32, (w >> 32) as u32))
+    }
+
+    /// Current IPv4 config: `(ip, prefix_len, gateway, dns)`.
+    pub fn netinfo(&self) -> Result<(u32, u32, u32, u32), u32> {
+        let w = self.call(OP_NETINFO, &[])?;
+        let ip = w as u32;
+        let prefix = (w >> 32) as u32;
+        let g = self.call(OP_GWINFO, &[])?;
+        let gw = g as u32;
+        let dns = (g >> 32) as u32;
+        Ok((ip, prefix, gw, dns))
+    }
+
+    /// Resolve `name` via DNS; returns the first IPv4 address (LE bytes) or 0.
+    pub fn resolve(&self, name: &[u8]) -> Result<u32, u32> {
+        let n = name.len().min(48);
+        let mut words = [0u64; 6];
+        words[0] = n as u64;
+        for i in 0..n {
+            let k = 1 + i / 8;
+            words[k] |= (name[i] as u64) << ((i % 8) * 8);
+        }
+        let m = self.ep.call(OP_RESOLVE as u64, &words);
+        let r = Reply(m.word(0));
+        if r.is_err() { Err(r.errno()) } else { Ok(r.value() as u32) }
+    }
+
+    /// Bind a UDP socket on `port`; returns the handle.
+    pub fn udp_bind(&self, port: u16) -> Result<u32, u32> {
+        self.call(OP_UDP_BIND, &[port as u64]).map(|v| v as u32)
+    }
+    /// Send one UDP datagram (data in a caller Frame).
+    pub fn udp_send(&self, handle: u32, port: u16, ip: [u8; 4], frame: &Frame, len: usize) -> Result<usize, u32> {
+        let ipw = u32::from_le_bytes(ip) as u64;
+        let m = self.ep.call_with_caps(OP_UDP_SEND as u64,
+            &[handle as u64, port as u64, ipw, len as u64], &[frame.slot()]);
+        decode(m).map(|v| v as usize)
+    }
+    /// Receive one UDP datagram into a caller Frame.
+    pub fn udp_recv(&self, handle: u32, frame: &Frame, len: usize) -> Result<usize, u32> {
+        let m = self.ep.call_with_caps(OP_UDP_RECV as u64,
+            &[handle as u64, len as u64], &[frame.slot()]);
+        decode(m).map(|v| v as usize)
+    }
+    /// Configure an IPv6 address on the interface (16-byte address).
+    pub fn ipv6_add(&self, addr: [u8; 16], prefix: u8) -> Result<(), u32> {
+        let mut w = [0u64; 3];
+        for i in 0..2 { w[i] = u64::from_le_bytes(addr[i * 8..i * 8 + 8].try_into().unwrap()); }
+        w[2] = prefix as u64;
+        self.call(OP_IPV6_ADD, &w).map(|_| ())
     }
 }
 
