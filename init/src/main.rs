@@ -1512,13 +1512,13 @@ unsafe fn ctr_hz() -> u64 {
 fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) -> Option<u64> {
     unsafe {
         let img_frames = SVC_ST[idx].img_n as usize;
-        if img_frames == 0 || img_frames > MAX_SVC_IMG { return fail_at(b'0'); }
+        if img_frames == 0 || img_frames > MAX_SVC_IMG { return fail_at(b'2'); }
         let arena_bits = match arena_bits_for(svc, img_frames) { Some(b) => b, None => {
-            return fail_at(b'0');
+            return fail_at(b'1');
         } };
         let arena_slot = if SVC_ST[idx].arena == 0 {
             let slot = caps::alloc_slot();
-            if !ram_retype(e::OT_UNTYPED, arena_bits as u64, slot) { return fail_at(b'0'); }
+            if !ram_retype(e::OT_UNTYPED, arena_bits as u64, slot) { return fail_at(b'3'); }
             SVC_ST[idx].arena = slot;
             SVC_ST[idx].arena_bits = arena_bits;
             slot

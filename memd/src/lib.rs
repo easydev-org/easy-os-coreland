@@ -365,7 +365,7 @@ pub fn run() -> ! {
         e::console_write(b"[memd] missing caps\n");
         e::exit(1);
     }
-    let bits = pool_bits_from_env(24);
+    let bits = pool_bits_from_env(27);
     e::console_write(b"[memd] pool_bits=");
     let mut b = [0u8; 3];
     let mut n = 0usize;

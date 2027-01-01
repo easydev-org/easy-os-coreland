@@ -53,8 +53,10 @@ let dynchild = import "../tests/dynchild/service.ncl" in
     # issue #12 probe: chained IF_FS_OPEN resolution imagefsd -> vfsd -> probe.
     vfsd.apply { deps = ["imagefsd"] },
     vfsprobe.apply { deps = ["vfsd"] },
-    # 32 MiB pool: the safe-Rust probe grows a >16 MiB Vec through memd
-    # (issue #6/#36: the old 4096-slot table capped growth at ~16 MiB).
+    # 32 MiB pool for the 1 GiB QEMU regression: the default is now 128 MiB
+    # (issue #30) but this manifest also carves bigpool's 128 MiB untyped, and
+    # a 1 GiB VM does not have room for 26 service arenas + both pools. The
+    # safe-Rust probe only grows a >16 MiB Vec (issue #6/#36).
     memd.apply { options = { pool_bits = 25 } },
     capcheck.apply { deps = ["displayd", "timerd", "imagefsd"] },
     # ring-3 VMM over the seL4 VCPU ABI (minimal guest: CPUID + HLT exits).

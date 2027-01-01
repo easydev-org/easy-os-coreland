@@ -241,6 +241,21 @@ static INIT: AtomicBool = AtomicBool::new(false);
 static STATIC_HEAP: Locked<[u8; STATIC_HEAP_SIZE]> = Locked::new([0u8; STATIC_HEAP_SIZE]);
 static HEAP: Locked<FreeList> = Locked::new(FreeList::new());
 static GROW_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static GROW_FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Number of allocations that failed after all growth attempts (diagnostics).
+pub fn grow_failures() -> u64 {
+    GROW_ATTEMPTS.load(Ordering::Relaxed)
+}
+
+/// Append the decimal form of `v` to a diagnostic buffer.
+fn put_num(msg: &mut [u8], n: &mut usize, mut v: u64) {
+    let mut digits = [0u8; 20];
+    let mut k = 0usize;
+    if v == 0 { digits[0] = b'0'; k = 1; }
+    while v > 0 { digits[k] = b'0' + (v % 10) as u8; k += 1; v /= 10; }
+    while k > 0 { k -= 1; if *n < msg.len() { msg[*n] = digits[k]; *n += 1; } }
+}
 
 fn lock() {
     while LOCK.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
@@ -541,7 +556,28 @@ unsafe impl GlobalAlloc for EasyAlloc {
                 break;
             }
         }
-        GROW_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        let fails = GROW_ATTEMPTS.fetch_add(1, Ordering::Relaxed) + 1;
+        // Diagnose the final growth failure once (issue #30: silent null made
+        // services panic in alloc with no hint that memmgr was the cause).
+        if !GROW_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
+            let g = &*GROW.get();
+            let mut msg = [0u8; 128];
+            let mut n = 0usize;
+            let put = |msg: &mut [u8], n: &mut usize, s: &[u8]| {
+                for &c in s { if *n < msg.len() { msg[*n] = c; *n += 1; } }
+            };
+            put(&mut msg, &mut n, b"[easy-alloc] grow failed: need=");
+            put_num(&mut msg, &mut n, layout.size() as u64);
+            put(&mut msg, &mut n, b" chunks=");
+            put_num(&mut msg, &mut n, g.chunks as u64);
+            put(&mut msg, &mut n, b" max=");
+            put_num(&mut msg, &mut n, g.max_chunks as u64);
+            put(&mut msg, &mut n, b" enabled=");
+            put_num(&mut msg, &mut n, g.enabled as u64);
+            put(&mut msg, &mut n, b"\n");
+            easyrt::console_write(&msg[..n]);
+        }
+        let _ = fails;
         unlock();
         ptr::null_mut()
     }

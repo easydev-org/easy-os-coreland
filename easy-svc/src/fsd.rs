@@ -121,11 +121,19 @@ impl FsSession {
         self.clock = self.clock.wrapping_add(1);
         let now = self.clock;
         // 1) Same physical frame already cached under the same request shape?
+        // Validate that the cached mapping cap is still alive: if the client
+        // was restarted, its arena was revoked and the server's duplicated
+        // Frame cap (and its page-table mapping) were wiped even though the
+        // restarted client may reuse the same physical page. Reusing the stale
+        // cached VA then faults on access. Drop dead entries and remap.
         if let Some(i) = self.frames.iter().position(|f| f.used && f.pa == pa) {
-            self.frames[i].last_use = now;
-            self.frames[i].len = frame_len;
-            self.frames[i].badge = req.badge;
-            return Some(self.frames[i].va);
+            if easyrt::debug_cap_identify(self.frames[i].cap) == 1 {
+                self.frames[i].last_use = now;
+                self.frames[i].len = frame_len;
+                self.frames[i].badge = req.badge;
+                return Some(self.frames[i].va);
+            }
+            self.frames[i] = EMPTY_FMAP;
         }
         // 2) Free slot, or evict the least-recently-used mapping.
         let i = if let Some(i) = self.frames.iter().position(|f| !f.used) {
@@ -151,7 +159,7 @@ impl FsSession {
         let rights = crate::ipc::CAP_RW();
         // `caps::frame_map` creates the explicit PageTable path on demand
         // (seL4 Page_Map no longer allocates intermediate tables implicitly).
-        if let Err(_) = crate::caps::frame_map(copy, easyrt::SELF_VSPACE, win, rights, 0) {
+        if crate::caps::frame_map(copy, easyrt::SELF_VSPACE, win, rights, 0).is_err() {
             let _ = easyrt::cnode_delete(copy, easyrt::ROOT_DEPTH as u64);
             return None;
         }

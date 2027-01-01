@@ -86,6 +86,30 @@ impl<F: easy_svc::fs::Lower> Server for ImageSrv<F> {
     }
 }
 
+/// Backend used when the service has no usable rootfs (missing/invalid
+/// CUBEIMG1 image or blob): every filesystem operation fails with ENOENT so
+/// the server stays alive and clients get a clean error instead of the whole
+/// VM halting on `e::exit` (issue #29).
+struct BadFs;
+
+impl easy_svc::fs::Lower for BadFs {
+    fn stat(&mut self, _path: &[u8]) -> Result<(u8, u64), u32> { Err(easy_svc::errno::ENOENT) }
+    fn read_at(&mut self, _path: &[u8], _off: usize, _out: &mut [u8]) -> Result<usize, u32> {
+        Err(easy_svc::errno::ENOENT)
+    }
+    fn readlink(&mut self, _path: &[u8], _out: &mut [u8]) -> Result<usize, u32> {
+        Err(easy_svc::errno::ENOENT)
+    }
+    fn readdir(&mut self, _path: &[u8], _out: &mut [u8]) -> Result<usize, u32> {
+        Err(easy_svc::errno::ENOENT)
+    }
+}
+
+fn serve_bad(ep: u64, reply: u64) -> ! {
+    e::console_write(b"[imagefsd] no rootfs: serving ENOENT to every request (service stays alive)\n");
+    session::serve(ep, reply, ImageSrv { fs: BadFs, sess: fsd::FsSession::new() })
+}
+
 fn parse_dec64(b: &[u8]) -> u64 {
     let mut v = 0u64;
     for &c in b {
@@ -152,7 +176,7 @@ fn main() -> ! {
             // window (cap[3]) becomes the OP_GET_FRAME bulk transfer window.
             if img == 0 || easy_svc::caps::frame_map(img, e::SELF_VSPACE, BLOB_WIN_VA, e::CAP_READ_WRITE, 0).is_err() {
                 e::console_write(b"[imagefsd] blob window map failed\n");
-                e::exit(1);
+                return serve_bad(ep, reply);
             }
             let len = if ROOTFS_LEN != 0 { ROOTFS_LEN } else { u64::MAX };
             let blob = StoreBlob { ep: store_ep, frame: img, win: BLOB_WIN_VA as *mut u8 };
@@ -161,25 +185,25 @@ fn main() -> ! {
                     CACHE_VA as *mut u8, CACHE_FRAMES * CACHE_FRAME_BYTES as usize);
                 match imagefsd::BlobFs::new_cached(blob, len, arena) {
                     Some(f) => f,
-                    None => { e::console_write(b"[imagefsd] bad disk rootfs\n"); e::exit(1); }
+                    None => { e::console_write(b"[imagefsd] bad disk rootfs\n"); return serve_bad(ep, reply); }
                 }
             } else {
                 match imagefsd::BlobFs::new(blob, len) {
                     Some(f) => f,
-                    None => { e::console_write(b"[imagefsd] bad disk rootfs\n"); e::exit(1); }
+                    None => { e::console_write(b"[imagefsd] bad disk rootfs\n"); return serve_bad(ep, reply); }
                 }
             };
             return session::serve(ep, reply, ImageSrv { fs, sess: fsd::FsSession::new() });
         }
         if img == 0 {
             e::console_write(b"[imagefsd] missing caps\n");
-            e::exit(1);
+            return serve_bad(ep, reply);
         }
         let _ = easy_svc::caps::frame_map(img, e::SELF_VSPACE, IMAGE_VA, e::CAP_READ_WRITE, 0);
         let slice: &'static [u8] = core::slice::from_raw_parts(IMAGE_VA as *const u8, IMAGE_MAX);
         let fs = match imagefsd::ImageFs::new(slice) {
             Some(f) => f,
-            None => { e::console_write(b"[imagefsd] bad CUBEIMG1 image\n"); e::exit(1); }
+            None => { e::console_write(b"[imagefsd] bad CUBEIMG1 image\n"); return serve_bad(ep, reply); }
         };
         session::serve(ep, reply, ImageSrv { fs, sess: fsd::FsSession::new() })
     }
