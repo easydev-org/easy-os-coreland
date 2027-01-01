@@ -106,6 +106,14 @@ version = "0.1.0"
 source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#6e65589516f5f5d64c3223e4797b7cd7bb1c3e33"
 
 [[package]]
+name = "easy-abirt"
+version = "0.1.0"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
 name = "easy-alloc"
 version = "0.1.0"
 dependencies = [

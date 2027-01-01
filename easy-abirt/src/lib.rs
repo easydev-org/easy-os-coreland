@@ -1,0 +1,36 @@
+//! easy-abirt — ABI-neutral runtime for easyos ring-3 ABI servers (lators).
+//!
+//! Every compatibility layer (unixulator/linuxserver today; darwulator,
+//! andrulator, freebsd/illumos servers next) needs the same machinery around
+//! its guest ABI:
+//!
+//!   * [`backend`] — the low-level mechanism interface (`GuestBackend`): frame
+//!     and VSpace mapping, untyped retype, capability delete, console, clock.
+//!     A server implements it over its own seL4 mechanism layer;
+//!   * [`slot`]   — capability-slot recycling (free list over the monotonic
+//!     `easy_svc::caps::alloc_slot`);
+//!   * [`timer`]  — the kernel notification timer (P1-2 extension) used to
+//!     block instead of polling;
+//!   * [`mem`]    — guest address spaces: lazy VMAs, materialised Pages, the
+//!     4 KiB / 2 MiB Frame pools, the shared FRAME_MAP cache, read-only
+//!     file-page cache (FCACHE), COW/huge split, `gread`/`gwrite`, ELF64
+//!     loading;
+//!   * [`ctx`]    — the x86_64 seL4 TrapFrame register-context conversions
+//!     (old trap-word order <-> logical user context <-> SYSCALL_MSG_CTX).
+//!
+//! What stays in each server: the ABI itself (syscall numbers, fd tables,
+//! signal/epoll/kqueue semantics, struct layouts, ELF interpreter paths).
+
+#![no_std]
+#![allow(unsafe_code, dead_code)]
+
+extern crate alloc;
+
+pub mod sync;
+pub mod backend;
+pub mod ctx;
+pub mod mem;
+pub mod slot;
+pub mod timer;
+
+pub use backend::{backend, set_backend, GuestBackend};

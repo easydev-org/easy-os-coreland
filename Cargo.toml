@@ -4,6 +4,7 @@ resolver = "2"
 exclude = ["easy-manifests"]
 members = [
     "easy-svc",
+    "easy-abirt",
     "easy-alloc",
     "stdcompat",
     "easy-virtio",

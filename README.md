@@ -20,6 +20,7 @@ This repository replaces the retired `easy-os-servers` repository on branch
 | crate | kind | role |
 |---|---|---|
 | `easy-svc` | lib | shared service framework: capability slots/object creation, IPC helpers, `Session`/`Server` loop + reply envelope, startup page, `FsSession` protocol, manifest format |
+| `easy-abirt` | lib | ABI-neutral runtime for ring-3 ABI servers (lators: unixulator, windulator, darwulator, andrulator): `GuestBackend` trait, guest address spaces / VMAs / Pages / huge pages / COW / FCACHE, ELF64 loader, capability-slot recycling, kernel notification timer, x86_64 register-context conversions. Mechanism only; the ABI personality stays in each lator |
 | `easy-virtio` | lib | easyos `HalTable` glue for the external **`virtio-core`** crate (`easy-vm-virtio`) — no virtio logic is duplicated here |
 | `stdcompat` | lib | no_std std-style layer for services (async `block_on`, `Mutex`/`Condvar`, `thread`, `Instant`/`Duration`/`Sleep`, `io`, `collections`); uses the shared `easy-alloc` global allocator |
 | `stored` | server | persistent content-addressed store + boot generation server (`IF_STORE`): three-region disk layout, chunked put/get/list/gc, atomic A/B generation switch/rollback |
