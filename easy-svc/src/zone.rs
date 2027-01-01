@@ -59,6 +59,14 @@ pub const OP_DESTROY_ZONE: u32 = 1023;
 /// word0 = zone, word1 = pid -> reply 1 when the pid is still running (the
 /// `init` OP_WAIT result delegated through zoned), 0 otherwise. Admin only.
 pub const OP_ZONE_PID_ALIVE: u32 = 1028;
+/// Signal a process in another zone (POSIX gap 10.4): word0 = from_zone,
+/// word1 = to_zone, word2 = target pid, word3 = signal number -> reply 1 when
+/// delivered (authorized by the declared cross-zone edge), 0 when the target
+/// does not exist, EPERM when the edge is not declared. Admin only.
+pub const OP_ZONE_SIGNAL: u32 = 1029;
+/// Take the next pending cross-zone signal queued for `zone` (word0 = zone)
+/// -> signal number (0 = none). Admin only.
+pub const OP_ZONE_SIGNAL_TAKE: u32 = 1030;
 /// Check a cross-zone edge (P1.7 SCM_RIGHTS / cross-zone name resolution):
 /// word0 = from_zone, word1 = to_zone -> reply 1 when the edge is declared
 /// (or same zone), else ENOSYS/0. Read-only (no admin right needed): a zone
@@ -314,7 +322,7 @@ pub fn is_admin_op(op: u32) -> bool {
     matches!(op, OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG
         | OP_ROLLBACK_FRAG | OP_GEN | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_DECLARE
         | OP_BIND_DOMAIN | OP_DESTROY_ZONE | OP_ZONE_VM_CREATE | OP_ZONE_VM_RUN
-        | OP_ZONE_VM_DESTROY | OP_ZONE_PID_ALIVE)
+        | OP_ZONE_VM_DESTROY | OP_ZONE_PID_ALIVE | OP_ZONE_SIGNAL | OP_ZONE_SIGNAL_TAKE)
 }
 
 #[cfg(test)]

@@ -38,6 +38,7 @@ pub mod store;
 pub mod memmgr;
 pub mod timer;
 pub mod unixsock;
+pub mod signal;
 pub mod initctl;
 
 pub use easyrt as rt;
@@ -64,6 +65,7 @@ pub mod errno {
     pub const EFBIG: u32 = 27;
     pub const EAGAIN: u32 = 11;
     pub const ETIMEDOUT: u32 = 110;
+    pub const EPERM: u32 = 1;
     pub const EPIPE: u32 = 32;
     pub const ECONNRESET: u32 = 104;
 }

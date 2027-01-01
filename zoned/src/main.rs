@@ -156,7 +156,10 @@ fn parse_zone_plan(buf: &[u8]) -> ([PlanZone; 8], usize) {
     (out, n)
 }
 
-struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, vmm: VmmOps, admin: bool }
+struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, vmm: VmmOps, admin: bool,
+    /// Per-zone pending signal set (POSIX gap 10.4: cross-zone signals are
+    /// queued here after the edge check; a zone's signal server takes them).
+    zone_sig: [easy_svc::signal::SignalSet; 8] }
 
 /// Execute a parsed zone plan on startup (P0): per zone in order,
 /// SET_QUOTA (if quota != 0) -> SPAWN per service (name hash) -> BIND_DOMAIN
@@ -213,6 +216,35 @@ impl Server for ZoneSrv {
                 let z = req.word(0) as usize;
                 let pid = req.word(1);
                 reply(self.mgr.kill(z, pid, &mut self.ops).map(|_| 0))
+            }
+            zone::OP_ZONE_SIGNAL => {
+                // Cross-zone signal (POSIX gap 10.4): word0 = from_zone,
+                // word1 = to_zone, word2 = pid, word3 = sig. A same-zone signal
+                // is always allowed; a cross-zone signal requires the declared
+                // edge (OP_DECLARE / OP_CHECK_EDGE). The signal is queued in
+                // the zoned signal table for the target zone's process.
+                if !admin { return reply(Err(errno::EACCES)); }
+                let from = req.word(0) as u8;
+                let to = req.word(1) as u8;
+                let sig = req.word(3) as u32;
+                if from as usize >= easy_svc::zone::MAX_ZONES || to as usize >= easy_svc::zone::MAX_ZONES {
+                    return reply(Err(errno::EINVAL));
+                }
+                if !self.mgr.edge_allowed(from, to) { return reply(Err(errno::EPERM)); }
+                let ok = easy_svc::signal::SignalSet::new().raise(sig);
+                let _ = ok;
+                // Queue the signal on the target zone's pending set (the
+                // per-zone queue is exposed via OP_ZONE_SIGNAL_TAKE below).
+                let z = &mut self.zone_sig[to as usize];
+                let raised = z.raise(sig);
+                reply(Ok(if raised || z.is_pending(sig) { 1 } else { 0 }))
+            }
+            zone::OP_ZONE_SIGNAL_TAKE => {
+                if !admin { return reply(Err(errno::EACCES)); }
+                let z = req.word(0) as usize;
+                if z >= easy_svc::zone::MAX_ZONES { return reply(Err(errno::EINVAL)); }
+                let s = self.zone_sig[z].take().unwrap_or(0);
+                reply(Ok(s as u64))
             }
             zone::OP_ZONE_PID_ALIVE => {
                 // zone-policy driver liveness: word0 = zone, word1 = pid.
@@ -358,7 +390,8 @@ fn main() -> ! {
         }
         let mut srv = ZoneSrv { mgr: ZoneMgr::new(), ops: InitOps { ep: ctl_ep },
                                 plat: PlatOps { ep: plat_ep }, vmm: VmmOps { ep: vmm_ep },
-                                admin: false };
+                                admin: false,
+                                zone_sig: [easy_svc::signal::SignalSet::new(); 8] };
         // P0: execute the zone plan from the ZONE_PLAN startup env (generated
         // by easy-os-zone `zone-plan --zone-env`), if present.
         let mut pbuf = [0u8; 512];

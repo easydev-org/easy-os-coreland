@@ -168,6 +168,15 @@ fn main() -> ! {
         if call(ctl, zone::OP_CHECK_EDGE, 3, &[3]).value() != 1 { fail(b"same-zone edge allowed"); }
         if call(ctl, zone::OP_CHECK_EDGE, 0, &[9]).errno() != easy_svc::errno::EINVAL { fail(b"edge bad zone"); }
         e::console_write(b"[zoneprobe] cross-zone edge check ok\n");
+        // POSIX gap 10.4: cross-zone signal authorization. A signal 0 -> 1
+        // needs the declared edge (0 -> 1 was declared above); a signal to an
+        // undeclared zone (0 -> 2) is EPERM; the target zone takes the queued
+        // signal (OP_ZONE_SIGNAL_TAKE -> signal number).
+        if call(admin, zone::OP_ZONE_SIGNAL, 0, &[1, 7, 15]).value() != 1 { fail(b"signal 0->1 denied"); }
+        if call(admin, zone::OP_ZONE_SIGNAL_TAKE, 1, &[]).value() != 15 { fail(b"signal take 1"); }
+        if call(admin, zone::OP_ZONE_SIGNAL, 0, &[2, 7, 15]).errno() != easy_svc::errno::EPERM { fail(b"signal 0->2 allowed"); }
+        if call(ctl, zone::OP_ZONE_SIGNAL, 0, &[1, 7, 9]).errno() != easy_svc::errno::EACCES { fail(b"non-admin signal allowed"); }
+        e::console_write(b"[zoneprobe] cross-zone signal auth ok\n");
         e::console_write(b"[zoneprobe] zone spawn/kill/quota/gen ok\n");
         e::console_write(b"ZONEPROBE_OK\n");
     }
