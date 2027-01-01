@@ -22,6 +22,7 @@ pub mod meta;
 pub mod caps;
 pub mod ipc;
 pub mod zone;
+pub mod reconfig;
 pub mod futex;
 pub mod input;
 pub mod log;

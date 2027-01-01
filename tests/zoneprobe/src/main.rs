@@ -105,6 +105,49 @@ fn main() -> ! {
         // dynamic table in init is free for the later dynprobe spawns.
         let _ = call(admin, zone::OP_KILL, 0, &[p2]);
         let _ = call(admin, zone::OP_KILL, 0, &[p3]);
+
+        // P0-2: shared evaluator plan (IF_RECONFIG) + zoned OP_RECONFIG.
+        // zoned received the linuxserver IF_RECONFIG endpoint (optional,
+        // startup slot 5). Query the plan for zone 3 (published by the guest
+        // reconfigured through the RECONF_PLAN_SET bridge ioctl) and reconcile
+        // zone 3's dynamic instances from it.
+        let rec = startup::cap_slot(5).unwrap_or(0);
+        if rec != 0 {
+            // Shared evaluator attached: the static plan is not used; just
+            // probe the evaluator protocol (plan for zone 3 is published by the
+            // guest reconfigured through the RECONF_PLAN_SET bridge ioctl).
+            let m = unsafe { ipc::call(rec, easy_svc::reconfig::OP_PING as u64, &[], &[]) };
+            if session::Reply(m.get(0)).value() != easy_svc::reconfig::PING_MAGIC { fail(b"reconfig ping"); }
+            let m = unsafe { ipc::call(rec, easy_svc::reconfig::OP_PLAN_COUNT as u64, &[3], &[]) };
+            if session::Reply(m.get(0)).value() != 1 { fail(b"reconfig plan count"); }
+            let m = unsafe { ipc::call(rec, easy_svc::reconfig::OP_PLAN_ITEM as u64, &[3, 0], &[]) };
+            if session::Reply(m.get(0)).value() as u32 != initctl::name_hash(b"timerd") {
+                fail(b"reconfig plan item");
+            }
+        }
+        // P0-2: zoned OP_RECONFIG reconciles zone 3's dynamic instances from
+        // the desired plan (static ZONE_RECONFIG_PLAN=3=timerd when no
+        // evaluator is attached). Admin only; idempotent; DESTROY_ZONE frees
+        // the spawned instance again.
+        if call(ctl, zone::OP_RECONFIG, 3, &[]).errno() != easy_svc::errno::EACCES {
+            fail(b"non-admin reconfig allowed");
+        }
+        let r = call(admin, zone::OP_RECONFIG, 3, &[]);
+        if r.is_err() { fail(b"OP_RECONFIG"); }
+        let v = r.value();
+        let sp = v & 0xffff; let kl = (v >> 16) & 0xffff;
+        if sp != 1 || kl != 0 {
+            e::console_write(b"[zoneprobe] reconfig spawned="); put_num(sp);
+            e::console_write(b" killed="); put_num(kl);
+            e::console_write(b"\n");
+            fail(b"OP_RECONFIG spawn count");
+        }
+        let r2 = call(admin, zone::OP_RECONFIG, 3, &[]);
+        if r2.is_err() { fail(b"OP_RECONFIG #2"); }
+        let v2 = r2.value();
+        if (v2 & 0xffff) != 0 || ((v2 >> 16) & 0xffff) != 0 { fail(b"OP_RECONFIG not idempotent"); }
+        if call(admin, zone::OP_DESTROY_ZONE, 3, &[]).is_err() { fail(b"DESTROY_ZONE 3"); }
+        e::console_write(b"[zoneprobe] reconfigure plan ok\n");
         // P1.2 IOMMU domain x zone: bind a DMA domain (rid) to zone 2, then
         // destroy the zone. On a platform with an IOMMU the platformd
         // OP_DOMAIN_DESTROY for an unbound rid returns ENOENT (zoned ignores

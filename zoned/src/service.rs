@@ -10,6 +10,7 @@ pub const REQUIRES: &[CapDecl] = &[
     CapDecl::OwnEndpoint,
     CapDecl::OwnReply,
     CapDecl::Interface(IF_INIT_CTL),
+    CapDecl::OptionalInterface(27),
 ];
 pub const SERVICE: ServiceDecl = ServiceDecl::new(b"zoned", PROVIDES, REQUIRES);
 easy_svc::embed_service!(SERVICE);

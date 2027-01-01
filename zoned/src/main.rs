@@ -157,6 +157,11 @@ fn parse_zone_plan(buf: &[u8]) -> ([PlanZone; 8], usize) {
 }
 
 struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, vmm: VmmOps, admin: bool,
+    /// Optional IF_RECONFIG endpoint (shared configuration evaluator, P0-2).
+    reconf_ep: u64,
+    /// Static per-zone desired plans (`ZONE_RECONFIG_PLAN` startup env) used
+    /// when no evaluator is attached.
+    reconf_static: [u8; 256],
     /// Per-zone pending signal set (POSIX gap 10.4: cross-zone signals are
     /// queued here after the edge check; a zone's signal server takes them).
     zone_sig: [easy_svc::signal::SignalSet; 8] }
@@ -252,6 +257,38 @@ impl Server for ZoneSrv {
                 let z = req.word(0) as usize;
                 let pid = req.word(1);
                 reply(Ok(self.mgr.pid_alive(z, pid, &mut self.ops) as u64))
+            }
+            zone::OP_RECONFIG => {
+                if !admin { return reply(Err(errno::EACCES)); }
+                let z = req.word(0) as usize;
+                if z >= easy_svc::zone::MAX_ZONES { return reply(Err(errno::EINVAL)); }
+                // Desired service set for this zone: from the shared evaluator
+                // (IF_RECONFIG) when attached, else the static
+                // ZONE_RECONFIG_PLAN startup plan.
+                let mut want = [0u32; easy_svc::reconfig::MAX_PLAN];
+                let mut nwant = 0usize;
+                if self.reconf_ep != 0 {
+                    let c = unsafe { ipc::call(self.reconf_ep, easy_svc::reconfig::OP_PLAN_COUNT as u64, &[z as u64], &[]) };
+                    let cr = session::Reply(c.get(0));
+                    if cr.is_err() { return reply(Err(cr.errno())); }
+                    let cnt = (cr.value() as usize).min(want.len());
+                    for i in 0..cnt {
+                        let im = unsafe { ipc::call(self.reconf_ep, easy_svc::reconfig::OP_PLAN_ITEM as u64,
+                                                     &[z as u64, i as u64], &[]) };
+                        let ir = session::Reply(im.get(0));
+                        if ir.is_err() { return reply(Err(ir.errno())); }
+                        want[nwant] = ir.value() as u32;
+                        nwant += 1;
+                    }
+                } else if self.reconf_static[0] != 0 {
+                    nwant = easy_svc::reconfig::parse_static_plan(&self.reconf_static[..], z as u8, &mut want);
+                }
+                let (spawned, killed) = match self.mgr.reconcile_plan(z, &want[..nwant], &mut self.ops) {
+                    Ok(v) => v,
+                    Err(er) => return reply(Err(er)),
+                };
+                let gen = self.mgr.bump_gen(z).unwrap_or(0);
+                reply(Ok((spawned as u64) | ((killed as u64) << 16) | ((gen as u64) << 32)))
             }
             zone::OP_STATUS => match self.mgr.status(req.word(0) as usize) {
                 Ok((live, quota, gen)) => reply(Ok((live as u64) | ((quota as u64) << 16) | ((gen as u64) << 48))),
@@ -384,12 +421,15 @@ fn main() -> ! {
         let plat_ep = startup::cap_slot(3).unwrap_or(0);
         // Optional IF_VMM cap (slot 4): vmmd zone VM backend (P3.1).
         let vmm_ep = startup::cap_slot(4).unwrap_or(0);
+        // Optional IF_RECONFIG cap (slot 5): shared configuration evaluator.
+        let reconf_ep = startup::cap_slot(5).unwrap_or(0);
         if ep == 0 || reply_cap == 0 || ctl_ep == 0 {
             e::console_write(b"[zoned] missing caps\n");
             e::exit(1);
         }
         let mut srv = ZoneSrv { mgr: ZoneMgr::new(), ops: InitOps { ep: ctl_ep },
                                 plat: PlatOps { ep: plat_ep }, vmm: VmmOps { ep: vmm_ep },
+                                reconf_ep, reconf_static: [0u8; 256],
                                 admin: false,
                                 zone_sig: [easy_svc::signal::SignalSet::new(); 8] };
         // P0: execute the zone plan from the ZONE_PLAN startup env (generated
@@ -406,6 +446,22 @@ fn main() -> ! {
                 plen = l;
                 break;
             }
+        }
+        {
+            let mut rb = [0u8; 256];
+            let mut rl = 0usize;
+            for i in 0..32 {
+                let mut b = [0u8; 512];
+                let n = startup::env(i, &mut b);
+                if n == 0 { break; }
+                if let Some(rest) = b[..n].strip_prefix(b"ZONE_RECONFIG_PLAN=") {
+                    let l = rest.len().min(rb.len());
+                    rb[..l].copy_from_slice(&rest[..l]);
+                    rl = l;
+                    break;
+                }
+            }
+            if rl > 0 { srv.reconf_static[..rl].copy_from_slice(&rb[..rl]); }
         }
         if plen > 0 {
             let n = srv.apply_plan(&pbuf[..plen]);

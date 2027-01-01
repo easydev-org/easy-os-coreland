@@ -59,17 +59,28 @@ impl TimerSrv {
         #[cfg(not(target_os = "linux"))]
         {
             let t = self.timer.as_ref().unwrap();
-            let r = t.sleep_ms(ms);
-            // The kernel extension may be absent (strict seL4 build): the arm
-            // error then falls back to the yield loop.
-            match r {
-                Ok(_) => return Ok(0),
-                Err(_) => {
-                    let deadline = clk(7).saturating_add(ms as u64 * 1_000_000);
-                    while clk(7) < deadline { unsafe { e::yield_now(); } }
-                    return Ok(0);
+            // Arm the one-shot notification timer and wait for it. Guard the
+            // wait with the wall clock: the notification timer can race with a
+            // core migration on SMP (the arm is programmed on the calling core
+            // only), and a lost wakeup must not wedge the timer server — after
+            // the deadline + a small grace margin the sleep completes anyway.
+            let deadline = clk(7).saturating_add(ms as u64 * 1_000_000);
+            let rc = t.arm(ms as u64 * 1000);
+            if rc == 0 {
+                let grace = 2_000_000u64; // 2 ms
+                loop {
+                    let inf = unsafe { e::nb_wait(t.slot()) };
+                    if inf != 0 { break; }
+                    if clk(7) >= deadline.saturating_add(grace) { break; }
+                    unsafe { e::yield_now(); }
                 }
+                t.cancel();
+            } else {
+                // The kernel extension may be absent (strict seL4 build): fall
+                // back to the portable clock + yield loop.
+                while clk(7) < deadline { unsafe { e::yield_now(); } }
             }
+            return Ok(0);
         }
     }
 }

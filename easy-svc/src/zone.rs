@@ -73,6 +73,13 @@ pub const OP_ZONE_SIGNAL_TAKE: u32 = 1030;
 /// may ask whether it is allowed to reach another zone before resolving a
 /// `zone::name` or passing a capability (SCM_RIGHTS) to it.
 pub const OP_CHECK_EDGE: u32 = 1027;
+/// Reconfigure a zone from the shared evaluator's plan (admin): word0 = zone.
+/// zoned asks the evaluator (IF_RECONFIG, or the static `ZONE_RECONFIG_PLAN`
+/// startup plan when no evaluator is attached) for the desired service set,
+/// reconciles the zone's dynamic instances (spawn missing, kill extras) and
+/// bumps the zone's manifest generation. Reply = spawned | killed<<16 |
+/// generation<<32. Admin only.
+pub const OP_RECONFIG: u32 = 1031;
 /// P3.1 zone VM backend: create a VM for a zone (word0 = zone, word1 = guest
 /// RAM pages) via the optional IF_VMM (vmmd) cap; returns the VM index or
 /// u64::MAX when no VMM is attached. Admin only.
@@ -96,11 +103,15 @@ pub struct Zone {
     pub live: u32,
     pub generation: u32,
     pub pids: [u64; MAX_DYN],
+    /// Name hash of the service each pid is an instance of (0 = unknown), so
+    /// OP_RECONFIG / reconcile_plan can match the live set against a desired
+    /// plan produced by the shared configuration evaluator.
+    pub hashes: [u32; MAX_DYN],
     pub npids: u8,
 }
 
 const EMPTY_ZONE: Zone = Zone {
-    used: false, quota: 0, live: 0, generation: 0, pids: [0; MAX_DYN], npids: 0,
+    used: false, quota: 0, live: 0, generation: 0, pids: [0; MAX_DYN], hashes: [0; MAX_DYN], npids: 0,
 };
 
 /// Zone manager state. Pure logic: the actual spawn/kill is delegated to
@@ -206,6 +217,8 @@ impl ZoneMgr {
         {
             let z = &mut self.zones[zone];
             pids[..z.npids as usize].copy_from_slice(&z.pids[..z.npids as usize]);
+            z.pids = [0; MAX_DYN];
+            z.hashes = [0; MAX_DYN];
             z.npids = 0;
             z.live = 0;
         }
@@ -264,10 +277,23 @@ impl ZoneMgr {
         }
         if z.quota != 0 && live >= z.quota { return Err(errno::ENOSPC); }
         let pid = ops.spawn(name_hash)?;
-        if (z.npids as usize) < MAX_DYN {
-            z.pids[z.npids as usize] = pid;
-            z.npids += 1;
+        // Append the instance record (compacting dead/zero entries first).
+        let mut n = 0usize;
+        let mut k = 0usize;
+        while k < z.npids as usize {
+            if z.pids[k] != 0 {
+                z.pids[n] = z.pids[k];
+                z.hashes[n] = z.hashes[k];
+                n += 1;
+            }
+            k += 1;
         }
+        if n < MAX_DYN {
+            z.pids[n] = pid;
+            z.hashes[n] = name_hash;
+            n += 1;
+        }
+        z.npids = n as u8;
         z.live = live + 1;
         Ok(pid)
     }
@@ -280,13 +306,111 @@ impl ZoneMgr {
         let mut found = false;
         let mut i = 0usize;
         while (i as u8) < z.npids {
-            if z.pids[i] == pid { z.pids[i] = 0; found = true; }
+            if z.pids[i] == pid { z.pids[i] = 0; z.hashes[i] = 0; found = true; }
             i += 1;
         }
         if !found { return Err(errno::EACCES); }
         ops.kill(pid)?;
         if z.live > 0 { z.live -= 1; }
         Ok(())
+    }
+
+    /// Reconcile the dynamic instances of `zone` to a desired service plan
+    /// (name hashes from the shared configuration evaluator, `OP_RECONFIG`):
+    /// dead instances are reaped, extra instances (not in the plan, or more
+    /// copies than requested) are killed, missing ones are spawned (subject to
+    /// the zone quota). Returns `(spawned, killed)`.
+    pub fn reconcile_plan(&mut self, zone: usize, desired: &[u32], ops: &mut dyn SpawnOps)
+        -> Result<(u32, u32), u32>
+    {
+        if zone >= MAX_ZONES { return Err(errno::EINVAL); }
+        let _ = self.find_or_create(zone).ok_or(errno::EINVAL)?;
+        // Reap dead pids first.
+        {
+            let z = &mut self.zones[zone];
+            let mut i = 0usize;
+            while i < z.npids as usize {
+                let pid = z.pids[i];
+                if pid != 0 && !ops.alive(pid) {
+                    z.pids[i] = 0;
+                    z.hashes[i] = 0;
+                }
+                i += 1;
+            }
+            // Compact.
+            let mut n = 0usize;
+            let mut k = 0usize;
+            while k < z.npids as usize {
+                if z.pids[k] != 0 { z.pids[n] = z.pids[k]; z.hashes[n] = z.hashes[k]; n += 1; }
+                k += 1;
+            }
+            z.npids = n as u8;
+            z.live = n as u32;
+        }
+        let mut want = [0u32; MAX_DYN];
+        let dm = desired.len().min(MAX_DYN);
+        want[..dm].copy_from_slice(&desired[..dm]);
+        let mut killed = 0u32;
+        let mut killed_pids = [0u64; MAX_DYN];
+        let mut nkill = 0usize;
+        {
+            let z = &mut self.zones[zone];
+            let mut keep = [false; MAX_DYN];
+            // First pass: mark one live instance per desired entry.
+            let mut used = [false; MAX_DYN];
+            for d in 0..dm {
+                for i in 0..z.npids as usize {
+                    if !used[i] && !keep[i] && z.pids[i] != 0 && z.hashes[i] == want[d] {
+                        used[i] = true;
+                        keep[i] = true;
+                        break;
+                    }
+                }
+            }
+            for i in 0..z.npids as usize {
+                if z.pids[i] != 0 && !keep[i] {
+                    if nkill < killed_pids.len() { killed_pids[nkill] = z.pids[i]; nkill += 1; }
+                }
+            }
+            for i in 0..nkill {
+                let pid = killed_pids[i];
+                let _ = ops.kill(pid);
+                killed += 1;
+                for k in 0..z.npids as usize {
+                    if z.pids[k] == pid { z.pids[k] = 0; z.hashes[k] = 0; }
+                }
+            }
+            let mut n = 0usize;
+            let mut k = 0usize;
+            while k < z.npids as usize {
+                if z.pids[k] != 0 { z.pids[n] = z.pids[k]; z.hashes[n] = z.hashes[k]; n += 1; }
+                k += 1;
+            }
+            z.npids = n as u8;
+            z.live = n as u32;
+        }
+        // Spawn one instance per desired entry not already present.
+        let mut spawned = 0u32;
+        for d in 0..dm {
+            let have = {
+                let z = &self.zones[zone];
+                let mut c = 0u32;
+                for i in 0..z.npids as usize {
+                    if z.pids[i] != 0 && z.hashes[i] == want[d] { c += 1; }
+                }
+                c
+            };
+            let need = {
+                let mut c = 0u32;
+                for k in 0..dm { if want[k] == want[d] { c += 1; } }
+                c
+            };
+            if have < need {
+                self.spawn(zone, want[d], ops)?;
+                spawned += 1;
+            }
+        }
+        Ok((spawned, killed))
     }
 
     /// `(live, quota, generation)` of `zone`.
@@ -319,7 +443,7 @@ impl ZoneMgr {
 
 /// True when `op` is a privileged admin op (only on `zone-admin-ctl`).
 pub fn is_admin_op(op: u32) -> bool {
-    matches!(op, OP_RECONCILE | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG
+    matches!(op, OP_RECONCILE | OP_RECONFIG | OP_SUBZONE | OP_SET_QUOTA | OP_QUOTA | OP_UPDATE_FRAG
         | OP_ROLLBACK_FRAG | OP_GEN | OP_SET_MEM_QUOTA | OP_MEM_QUOTA | OP_DECLARE
         | OP_BIND_DOMAIN | OP_DESTROY_ZONE | OP_ZONE_VM_CREATE | OP_ZONE_VM_RUN
         | OP_ZONE_VM_DESTROY | OP_ZONE_PID_ALIVE | OP_ZONE_SIGNAL | OP_ZONE_SIGNAL_TAKE)
@@ -367,6 +491,29 @@ mod tests {
         z.set_quota(1, 0).unwrap();
         for i in 0..5 { z.spawn(1, 10 + i, &mut ops).unwrap(); }
         assert_eq!(z.quota(1).unwrap(), 0);
+    }
+
+    #[test]
+    fn reconcile_plan_spawns_and_kills() {
+        let mut z = ZoneMgr::new();
+        let mut ops = MockOps::new();
+        z.set_quota(0, 4).unwrap();
+        // Desired: two instances of hash 7.
+        let (sp, kl) = z.reconcile_plan(0, &[7, 7], &mut ops).unwrap();
+        assert_eq!((sp, kl), (2, 0));
+        // Same plan again -> no-op (idempotent).
+        let (sp, kl) = z.reconcile_plan(0, &[7, 7], &mut ops).unwrap();
+        assert_eq!((sp, kl), (0, 0));
+        // New plan: one instance of hash 9 -> kill the two 7s, spawn one 9.
+        let (sp, kl) = z.reconcile_plan(0, &[9], &mut ops).unwrap();
+        assert_eq!((sp, kl), (1, 2));
+        assert_eq!(z.status(0).unwrap().0, 1);
+        // Empty plan kills everything.
+        let (sp, kl) = z.reconcile_plan(0, &[], &mut ops).unwrap();
+        assert_eq!((sp, kl), (0, 1));
+        assert_eq!(z.status(0).unwrap().0, 0);
+        // Out-of-range zone.
+        assert_eq!(z.reconcile_plan(MAX_ZONES, &[], &mut ops), Err(errno::EINVAL));
     }
 
     #[test]

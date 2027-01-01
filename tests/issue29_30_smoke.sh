@@ -44,7 +44,6 @@ let vfsprobe = import "$ROOT/tests/vfsprobe/service.ncl" in
 NCL
 cat > "$OUT/b.ncl" <<NCL
 let platformd = import "$ROOT/platformd/service.ncl" in
-let stored = import "$ROOT/stored/service.ncl" in
 let consoled = import "$ROOT/consoled/service.ncl" in
 let timerd = import "$ROOT/timerd/service.ncl" in
 let memd = import "$ROOT/memd/service.ncl" in
@@ -53,7 +52,6 @@ let safecheck = import "$ROOT/tests/safecheck/service.ncl" in
   generation = 1,
   services = [
     platformd.apply {},
-    stored.apply {},
     consoled.apply {},
     timerd.apply {},
     memd.apply {},

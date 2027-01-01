@@ -66,6 +66,7 @@ const IOC_INITCTL: u64 = 3;
 const IOC_NOW_NS: u64 = 4;
 const IOC_INITCTL_WORDS: u64 = 5;
 const IOC_INITCTL_FRAME: u64 = 6;
+const IOC_RECONF_PLAN_SET: u64 = 7;
 
 const OP_STAT: u64 = 2;
 const OP_SERVICE_NAME: u64 = 5;
@@ -170,6 +171,37 @@ fn find_service(f: &std::fs::File, name: &str) -> Option<u64> {
         }
     }
     None
+}
+
+/// FNV-1a name hash (matches `easy_svc::name::name_hash`).
+fn name_hash(name: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in name.as_bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Publish the evaluated per-zone desired-service plan to linuxserver's
+/// IF_RECONFIG endpoint via the bridge ioctl 7. `spec` is `zone=svc,svc|...`.
+fn publish_zone_plan(f: &std::fs::File, spec: &str) -> Result<usize, i64> {
+    let mut buf: Vec<u8> = Vec::new();
+    let zones: Vec<&str> = spec.split('|').filter(|s| !s.is_empty()).collect();
+    buf.extend_from_slice(&(zones.len() as u32).to_le_bytes());
+    for z in zones {
+        let Some(eq) = z.find('=') else { continue };
+        let zone: u32 = z[..eq].parse().unwrap_or(0);
+        let svcs: Vec<&str> = z[eq + 1..].split(',').filter(|s| !s.is_empty()).collect();
+        buf.extend_from_slice(&zone.to_le_bytes());
+        buf.extend_from_slice(&(svcs.len() as u32).to_le_bytes());
+        for svc in svcs {
+            buf.extend_from_slice(&(name_hash(svc) as u64).to_le_bytes());
+        }
+    }
+    let mut a = [buf.as_ptr() as u64, buf.len() as u64, 0, 0, 0, 0];
+    let r = ioctl(f, IOC_RECONF_PLAN_SET, &mut a);
+    if r < 0 { Err(r) } else { Ok(r as usize) }
 }
 
 fn restart_code(s: &str) -> u8 {
@@ -327,6 +359,14 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(|s| s.as_str()).unwrap_or("--apply-overrides");
     let bridge = bridge_open();
+    if let Some(pos) = args.iter().position(|a| a == "--zone-plan") {
+        if let Some(spec) = args.get(pos + 1) {
+            match publish_zone_plan(&bridge, spec) {
+                Ok(n) => println!("[reconfigured] RECONF_PLAN_OK bytes={}", n),
+                Err(e) => { println!("[reconfigured] RECONF_PLAN_SET failed: {}", e); std::process::exit(1); }
+            }
+        }
+    }
     if mode == "--gen" {
         let g = initctl(&bridge, OP_MANIFEST_GEN, &[]);
         println!("[reconfigured] generation={}", g);
