@@ -83,10 +83,23 @@ pub const DYN_CAP_MIN_SLOT: u64 = 40;
 pub const OP_DEPS: u32 = 16;
 /// Maximum dependencies recorded per service (dependency graph).
 pub const MAX_DEPS: usize = 8;
+/// Runtime configuration overlay (nix-like `configuration.nix` applied live):
+/// word0 = service index, word1 = flags (bit0 = restart the service now),
+/// word2 = priority (0 = keep), word3 = sc_budget (0 = keep),
+/// word4 = sc_period (0 = keep), word5 = restart policy (0..2, 0xff = keep),
+/// extra cap 0 (optional) = startup-strings Frame
+/// `[u32 argv_len][u32 env_len][argv bytes][env bytes]` (same format as
+/// OP_SPAWN). The overlay is stored per service and used on the next
+/// (re)spawn; with flag bit0 the service is restarted immediately (and its
+/// dependents cascade). Returns 0.
+pub const OP_APPLY_OVERRIDE: u32 = 17;
+/// Clear the runtime override of a service (word0 = service index) -> 0.
+pub const OP_CLEAR_OVERRIDE: u32 = 18;
+/// `OP_APPLY_OVERRIDE` flags.
+pub const OVR_RESTART: u64 = 1 << 0;
 
 /// Default restart budget before a service is marked unhealthy (stopped).
 pub const DEFAULT_MAX_RESTARTS: u32 = 5;
-
 /// `OP_SPAWN` flags.
 pub const SPAWN_FROM_MANIFEST: u64 = 1 << 0;
 pub const SPAWN_HAS_STARTUP: u64 = 1 << 1;
@@ -253,6 +266,9 @@ mod tests {
         assert_eq!(DYN_CAP_MIN_SLOT, 40);
         assert_eq!(OP_DEPS, 16);
         assert_eq!(MAX_DEPS, 8);
+        assert_eq!(OP_APPLY_OVERRIDE, 17);
+        assert_eq!(OP_CLEAR_OVERRIDE, 18);
+        assert_eq!(OVR_RESTART, 1);
         assert_eq!(DEFAULT_MAX_RESTARTS, 5);
     }
 

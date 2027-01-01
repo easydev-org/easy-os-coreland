@@ -139,6 +139,17 @@ static mut SVC_ST: [SvcState; MAX_SVC] = [EMPTY_SVC; MAX_SVC];
 /// Dependency graph (P0-dyn): per service, the indices of the manifest
 /// services it depends on (`deps` names resolved at boot). Used for cascade
 /// restarts (a service that faults restarts its dependents) and OP_DEPS.
+/// Runtime configuration overlay (OP_APPLY_OVERRIDE): per-service argv/env
+/// replacement and scheduler/policy overrides applied at the next spawn.
+/// Zero lengths / zero numbers mean "use the manifest value".
+static mut OVR_ENV: [[u8; 256]; MAX_SVC] = [[0; 256]; MAX_SVC];
+static mut OVR_ENV_LEN: [u16; MAX_SVC] = [0; MAX_SVC];
+static mut OVR_ARGV: [[u8; 256]; MAX_SVC] = [[0; 256]; MAX_SVC];
+static mut OVR_ARGV_LEN: [u16; MAX_SVC] = [0; MAX_SVC];
+static mut OVR_PRIO: [u8; MAX_SVC] = [0; MAX_SVC];
+static mut OVR_BUDGET: [u64; MAX_SVC] = [0; MAX_SVC];
+static mut OVR_PERIOD: [u64; MAX_SVC] = [0; MAX_SVC];
+static mut OVR_HAS: [bool; MAX_SVC] = [false; MAX_SVC];
 static mut DEP_N: [u8; MAX_SVC] = [0; MAX_SVC];
 static mut DEP_IDX: [[u8; initctl::MAX_DEPS]; MAX_SVC] = [[0; initctl::MAX_DEPS]; MAX_SVC];
 
@@ -1080,6 +1091,12 @@ fn service(va: usize, i: usize) -> (Svc<'static>, u32) {
     (s, provides)
 }
 
+/// Scratch VA where init maps the OP_APPLY_OVERRIDE startup-strings Frame.
+#[cfg(target_arch = "riscv64")]
+const OVR_VA: u64 = 0x3F_0000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+const OVR_VA: u64 = 0x90_0000_0000;
+
 #[cfg(target_arch = "riscv64")]
 const STORE_BUF_VA: u64 = 0x36_0000_0000;
 #[cfg(not(target_arch = "riscv64"))]
@@ -1908,23 +1925,33 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
                          e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_err() { return fail_at(b'D'); }
         if caps::frame_map(sp_copy, e::SELF_VSPACE, sp_va, e::CAP_READ_WRITE, 0).is_err() { return fail_at(b'D'); }
         let page = core::slice::from_raw_parts_mut(sp_va as *mut u8, 4096);
+        // Runtime configuration overlay (OP_APPLY_OVERRIDE) replaces the
+        // manifest argv/env for this service when set; otherwise the preset
+        // `service.ncl` values from the manifest are used.
+        let (argv_buf, argv_len, env_buf, env_len): (&[u8], usize, &[u8], usize) =
+            if OVR_HAS[idx] && (OVR_ARGV_LEN[idx] != 0 || OVR_ENV_LEN[idx] != 0) {
+                (&OVR_ARGV[idx][..OVR_ARGV_LEN[idx] as usize], OVR_ARGV_LEN[idx] as usize,
+                 &OVR_ENV[idx][..OVR_ENV_LEN[idx] as usize], OVR_ENV_LEN[idx] as usize)
+            } else {
+                (svc.argv, svc.argv_len, svc.env, svc.env_len)
+            };
         let mut args: [&[u8]; 33] = [&[]; 33];
         args[0] = svc.name;
         let mut nargs = 1usize;
         let mut p = 0usize;
-        while p < svc.argv_len && nargs < 33 {
+        while p < argv_len && nargs < 33 {
             let st = p;
-            while p < svc.argv_len && svc.argv[p] != 0 { p += 1; }
-            if p > st { args[nargs] = &svc.argv[st..p]; nargs += 1; }
+            while p < argv_len && argv_buf[p] != 0 { p += 1; }
+            if p > st { args[nargs] = &argv_buf[st..p]; nargs += 1; }
             p += 1;
         }
         let mut envs: [&[u8]; 32] = [&[]; 32];
         let mut nenv = 0usize;
         let mut q = 0usize;
-        while q < svc.env_len && nenv < 32 {
+        while q < env_len && nenv < 32 {
             let st = q;
-            while q < svc.env_len && svc.env[q] != 0 { q += 1; }
-            if q > st { envs[nenv] = &svc.env[st..q]; nenv += 1; }
+            while q < env_len && env_buf[q] != 0 { q += 1; }
+            if q > st { envs[nenv] = &env_buf[st..q]; nenv += 1; }
             q += 1;
         }
         // Restart generation env (`SVC_RESTART=<n>`), appended on respawn so a
@@ -2177,9 +2204,12 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
 
         // Configure TCB: CSpace, VSpace, IPC buffer, scheduling params.
         if e::tcb_configure(tcb, cnode_guarded, 0, vspace, 0, ipb_va, ipb).is_err() { return fail_at(b'F'); }
-        let budget = if svc.sc_budget == 0 { 100 } else { svc.sc_budget };
-        let period = if svc.sc_period == 0 { 100 } else { svc.sc_period };
-        let prio = if svc.priority == 0 { 100 } else { svc.priority as u64 };
+        let budget = if OVR_HAS[idx] && OVR_BUDGET[idx] != 0 { OVR_BUDGET[idx] }
+                     else if svc.sc_budget == 0 { 100 } else { svc.sc_budget };
+        let period = if OVR_HAS[idx] && OVR_PERIOD[idx] != 0 { OVR_PERIOD[idx] }
+                     else if svc.sc_period == 0 { 100 } else { svc.sc_period };
+        let prio = if OVR_HAS[idx] && OVR_PRIO[idx] != 0 { OVR_PRIO[idx] as u64 }
+                   else if svc.priority == 0 { 100 } else { svc.priority as u64 };
         let _ = caps::configure_sc(sc, budget, period);
         // Install the badged fault-endpoint cap into the TCB (seL4
         // TCB_SetSchedParams fault-handler extra cap): a faulting service
@@ -2788,6 +2818,71 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
                 out[1] = dest;  // transferred by the supervisor reply path
                 2
             }
+        }
+        initctl::OP_APPLY_OVERRIDE => {
+            // Runtime configuration overlay (nix-like configuration.nix applied
+            // live): word0 = service index, word1 = flags (bit0 restart),
+            // word2 = priority, word3 = budget, word4 = period,
+            // word5 = restart policy (0xff = keep), optional extra cap 0 =
+            // startup-strings Frame ([u32 argv_len][u32 env_len][argv][env]).
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let flags = if words.len() > 1 { words[1] } else { 0 };
+            let prio = if words.len() > 2 { words[2] } else { 0 };
+            let budget = if words.len() > 3 { words[3] } else { 0 };
+            let period = if words.len() > 4 { words[4] } else { 0 };
+            let restart_pol = if words.len() > 5 { words[5] as u8 } else { 0xff };
+            OVR_PRIO[idx] = prio as u8;
+            OVR_BUDGET[idx] = budget;
+            OVR_PERIOD[idx] = period;
+            OVR_HAS[idx] = true;
+            if restart_pol != 0xff {
+                SVC_POLICY[idx].policy = restart_pol;
+                SVC_POLICY[idx].stopped = false;
+            }
+            // Optional inline startup strings (no Frame capability needed):
+            // word6 = argv_len, word7 = env_len, words8.. = argv bytes then
+            // env bytes, packed little-endian (at most 8 words = 64 bytes).
+            let al = if words.len() > 6 { words[6] as usize } else { 0 };
+            let el = if words.len() > 7 { words[7] as usize } else { 0 };
+            if al + el > 0 && al + el <= 64 {
+                let mut sbuf = [0u8; 64];
+                let mut wi = 8usize;
+                let mut k = 0usize;
+                while k < al + el && wi < words.len() && wi < 16 {
+                    let b = words[wi].to_le_bytes();
+                    let n = core::cmp::min(8, al + el - k);
+                    let mut j = 0;
+                    while j < n { sbuf[k + j] = b[j]; j += 1; }
+                    k += n;
+                    wi += 1;
+                }
+                let an = al.min(256);
+                OVR_ARGV[idx][..an].copy_from_slice(&sbuf[..an]);
+                OVR_ARGV_LEN[idx] = an as u16;
+                let en = el.min(256).min(64 - al);
+                OVR_ENV[idx][..en].copy_from_slice(&sbuf[al..al + en]);
+                OVR_ENV_LEN[idx] = en as u16;
+            }
+            let _ = caps_in;
+            e::console_write(b"[init] apply_override svc="); put_num(idx as u64);
+            e::console_write(b" flags="); put_num(flags);
+            e::console_write(b" prio="); put_num(prio);
+            e::console_write(b"\n");
+            let ok = if flags & initctl::OVR_RESTART != 0 {
+                if SVC_ST[idx].present { restart_service(idx) } else { true }
+            } else { true };
+            out[0] = if ok { reply_result(Ok(0)) } else { reply_err(ENOSYS_ERR) };
+            1
+        }
+        initctl::OP_CLEAR_OVERRIDE => {
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            OVR_HAS[idx] = false;
+            OVR_ENV_LEN[idx] = 0; OVR_ARGV_LEN[idx] = 0;
+            OVR_PRIO[idx] = 0; OVR_BUDGET[idx] = 0; OVR_PERIOD[idx] = 0;
+            out[0] = reply_result(Ok(0));
+            1
         }
         initctl::OP_DEPS => {
             // Dependency query (P0-dyn): word0 = service index -> word0 = n,

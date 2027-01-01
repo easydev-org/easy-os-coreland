@@ -124,6 +124,7 @@ impl AcpiState {
         }
         // The root table (XSDT/RSDT) lists the table addresses; use it.
         let root = self.root_pa;
+        if self.table_base == 0 || self.table_pages == 0 { return None; }
         let is_xsdt = self.table_sig(root)? == *b"XSDT";
         // Read the root table entries directly through the mapping.
         let root_va = self.map_va(root)?;

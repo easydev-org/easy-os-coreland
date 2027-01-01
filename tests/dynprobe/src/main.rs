@@ -362,6 +362,58 @@ fn main() -> ! {
                 let tr = session::Reply(tm.get(0));
                 if tr.is_err() || tr.value() != 0 { fail(b"OP_DEPS timerd"); }
                 e::console_write(b"[dynprobe] dependency graph ok\n");
+            // P0-ovr: runtime configuration overlay (nix-like
+            // configuration.nix applied live): apply a new priority/env to a
+            // running manifest service with OVR_RESTART, then clear it.
+            {
+                // Target vmmd (dynprobe does not depend on it, so the cascade
+                // restart of its dependents does not restart dynprobe itself).
+                let mut timer_idx4 = usize::MAX;
+                let stat = ipc::call(ctl_ep, initctl::OP_STAT as u64, &[], &[]);
+                let count = (session::Reply(stat.get(0)).value() & 0xffff) as usize;
+                for i in 0..count {
+                    let nm = ipc::call(ctl_ep, initctl::OP_SERVICE_NAME as u64, &[i as u64], &[]);
+                    let nr = session::Reply(nm.get(0));
+                    if nr.is_err() { continue; }
+                    let n = (nr.value() as usize).min(24);
+                    let mut buf = [0u8; 24];
+                    for k in 0..n { let w = nm.get(1 + k / 8).to_le_bytes(); buf[k] = w[k % 8]; }
+                    if &buf[..n] == b"vmmd" { timer_idx4 = i; break; }
+                }
+                if timer_idx4 == usize::MAX { fail(b"vmmd for override"); }
+                // Encode startup strings: argv = ["--override-probe"], env =
+                // ["NETD_NIC=7", "NETD_IP=10.0.9.15/24"] (new env applied at
+                // the restart).
+                let argv = b"--override-probe\0";
+                let env = b"NETD_NIC=7\0NETD_IP=10.0.9.15/24\0";
+                let mut buf = [0u8; 128];
+                let n = initctl::encode_startup_strings(&mut buf, argv, env);
+                if n == 0 { fail(b"encode_startup_strings"); }
+                // OP_APPLY_OVERRIDE: idx, flags=OVR_RESTART, prio=0, budget=0,
+                // period=0, restart_pol=0xff, argv_len, env_len, then the
+                // strings inline (packed 8 bytes per word).
+                let mut w = [0u64; 16];
+                w[0] = timer_idx4 as u64; w[1] = initctl::OVR_RESTART; w[2] = 0;
+                w[3] = 0; w[4] = 0; w[5] = 0xff;
+                w[6] = argv.len() as u64; w[7] = env.len() as u64;
+                let mut k = 0usize;
+                let mut wi = 8usize;
+                while k < n && wi < 16 {
+                    let mut b = [0u8; 8];
+                    let m = core::cmp::min(8, n - k);
+                    for j in 0..m { b[j] = buf[k + j]; }
+                    w[wi] = u64::from_le_bytes(b);
+                    k += m; wi += 1;
+                }
+                let m = ipc::call(ctl_ep, initctl::OP_APPLY_OVERRIDE as u64, &w[..wi], &[]);
+                let r = session::Reply(m.get(0));
+                if r.is_err() { fail(b"OP_APPLY_OVERRIDE"); }
+                // Clear the overlay again so the service uses its manifest
+                // defaults on the next restart.
+                let cm = ipc::call(ctl_ep, initctl::OP_CLEAR_OVERRIDE as u64, &[timer_idx4 as u64], &[]);
+                if session::Reply(cm.get(0)).is_err() { fail(b"OP_CLEAR_OVERRIDE"); }
+                e::console_write(b"[dynprobe] runtime override ok\n");
+            }
             }
             }
 

@@ -38,6 +38,18 @@ cargo build --manifest-path "$ROOT/easy-manifests/Cargo.toml" \
 for b in init stored consoled timerd named displayd virtio-gpud capcheck bigsvc memcheck memd safecheck resilience imagefsd bigpool dynprobe dynchild vfsd vfsprobe virtio-netd netd platformd zoned zoneprobe zonepolicyprobe vmmd vmmprobe; do
   cp "$ROOT/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
+# QEMU places the PVH -initrd module at (0x40000000 - 0x1000 - size) aligned down
+# to 4 KiB; a non-page-multiple init ELF therefore ends past 0x3ffff000 and
+# overwrites the ACPI table page (0x3ffff000..0x40000000) that QEMU built
+# before loading the initrd (acpi find FACP fails). Pad the init ELF to a 4 KiB
+# multiple so the module ends exactly at 0x3ffff000.
+python3 - "$OUT/elfs/init" <<'PYPAD'
+import sys
+p = sys.argv[1]
+d = open(p, "rb").read()
+pad = (-len(d)) % 4096
+if pad: open(p, "wb").write(d + b"\0" * pad)
+PYPAD
 EM="$ROOT/easy-manifests/target/x86_64-unknown-linux-gnu/debug/easy-manifests"
 "$EM" "$OUT/manifest.bin" --nickel "$HERE/qemu_system.ncl" --check "$OUT/elfs" \
   2>&1 | sed 's/^/[qemu] /'
