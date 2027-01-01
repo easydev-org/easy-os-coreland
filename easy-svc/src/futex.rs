@@ -130,6 +130,29 @@ impl FutexWaiter {
         }
     }
 
+    /// Wait for a wake with an optional timeout using the easyos kernel
+    /// notification timer (`SYS_EXT_NTFN_TIMEOUT`, P1-2), one blocking Wait
+    /// with no polling. `timer` is a `NotificationTimer` on the same
+    /// notification object as `self.notif`, minted with badge `TIMER_BADGE`
+    /// (1) so the Wait result is unambiguous: badge `TIMER_BADGE` means the
+    /// timer fired (TimedOut), any other badge (e.g. 0 from a plain wake
+    /// nbsend) means Woken. A wake that raced the timer wins (badge != timer).
+    pub fn wait_notif(&self, timeout_ns: u64, timer: &crate::timer::NotificationTimer) -> WaitResult {
+        if timeout_ns == 0 {
+            unsafe { e::wait(self.notif) };
+            return WaitResult::Woken;
+        }
+        let timeout_us = ((timeout_ns + 999) / 1000).max(1);
+        let rc = timer.arm(timeout_us);
+        if rc != 0 { return WaitResult::Woken; }
+        let _ = unsafe { e::wait(self.notif) };
+        let badge = e::last_badge();
+        if badge == Self::TIMER_BADGE { WaitResult::TimedOut } else { WaitResult::Woken }
+    }
+
+    /// Badge used on the timer-arming copy of a waiter notification.
+    pub const TIMER_BADGE: u64 = 1;
+
     /// Wait for a wake with an optional timeout (ns; 0 = wait forever).
     /// `now_ns` is the monotonic clock (usually `easyrt::clock::now_ns`).
     pub fn wait(&self, timeout_ns: u64, now_ns: fn() -> u64) -> WaitResult {

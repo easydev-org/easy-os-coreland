@@ -76,6 +76,15 @@ fn main() -> ! {
     let _ = (hz, ns2);
     easyrt::console_write(b"[safecheck] typed timer client ok\n");
 
+    // 1b2) easyos P1-2: timerd OP_SLEEP_MS uses the kernel notification timer
+    // (SYS_EXT_NTFN_TIMEOUT) instead of a yield-poll loop. Sleep 20 ms and
+    // check the monotonic clock advanced.
+    let n0 = match tclient.now_ns() { Ok(v) => v, _ => fail(b"TimerClient::now_ns pre-sleep") };
+    if tclient.sleep_ms(20).is_err() { fail(b"TimerClient::sleep_ms"); }
+    let n1 = match tclient.now_ns() { Ok(v) => v, _ => fail(b"TimerClient::now_ns post-sleep") };
+    if n1.saturating_sub(n0) < 10_000_000 { fail(b"timer sleep too short"); }
+    easyrt::console_write(b"[safecheck] timer sleep ok\n");
+
     // 1c) IDL-generated safe client (easy-svc/idlgen_safe.py over
     // easy-svc/idl/timer.idl): the same timer endpoint through a generated
     // typed client with pure codecs, in safe Rust.

@@ -68,6 +68,7 @@ pub mod errno {
     pub const EPERM: u32 = 1;
     pub const EPIPE: u32 = 32;
     pub const ECONNRESET: u32 = 104;
+    pub const ENOMEM: u32 = 12;
 }
 
 /// Well-known constants and reply envelope shared by all servers and clients.

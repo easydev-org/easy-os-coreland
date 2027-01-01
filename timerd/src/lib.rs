@@ -22,26 +22,65 @@ fn clk(_word: usize) -> u64 {
     e::clock::now_ns()
 }
 
-pub struct TimerSrv;
+pub struct TimerSrv {
+    /// easyos P1-2: kernel one-shot Notification timer used for blocking
+    /// sleeps (no yield-poll loop; one Wait wakes at the deadline).
+    timer: Option<easy_svc::timer::NotificationTimer>,
+}
+
+impl TimerSrv {
+    pub fn new() -> TimerSrv { TimerSrv { timer: None } }
+
+    /// Block until `ms` milliseconds elapsed. Uses the kernel notification
+    /// timer when the extension is available (the Notification is created
+    /// lazily from the service's untyped); falls back to the yield loop when
+    /// no untyped exists (host unit tests / strict kernels).
+    fn sleep_ms(&mut self, ms: u32) -> Result<u64, u32> {
+        if ms == 0 { return Ok(0); }
+        // Host unit tests (base-linux) have no seL4 untyped/BootInfo: use the
+        // portable clock + yield fallback there.
+        #[cfg(target_os = "linux")]
+        {
+            let deadline = clk(7).saturating_add(ms as u64 * 1_000_000);
+            while clk(7) < deadline { unsafe { e::yield_now(); } }
+            return Ok(0);
+        }
+        #[cfg(not(target_os = "linux"))]
+        if self.timer.is_none() {
+            match easy_svc::timer::NotificationTimer::new() {
+                Ok(t) => { self.timer = Some(t); }
+                Err(_) => {
+                    let deadline = clk(7).saturating_add(ms as u64 * 1_000_000);
+                    while clk(7) < deadline { unsafe { e::yield_now(); } }
+                    return Ok(0);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let t = self.timer.as_ref().unwrap();
+            let r = t.sleep_ms(ms);
+            // The kernel extension may be absent (strict seL4 build): the arm
+            // error then falls back to the yield loop.
+            match r {
+                Ok(_) => return Ok(0),
+                Err(_) => {
+                    let deadline = clk(7).saturating_add(ms as u64 * 1_000_000);
+                    while clk(7) < deadline { unsafe { e::yield_now(); } }
+                    return Ok(0);
+                }
+            }
+        }
+    }
+}
+
 impl Server for TimerSrv {
     fn handle(&mut self, req: Request) -> session::Action {
         let r: Result<u64, u32> = match req.op {
             OP_NOW_NS => Ok(clk(7)),
             OP_NOW_MS => Ok(clk(7) / 1_000_000),
             OP_HZ => Ok(100),
-            OP_SLEEP_MS => {
-                // Blocking sleep (P1.4): `e::yield_now()` requests a
-                // reschedule (the seL4 Yield path); the scheduler runs other
-                // runnable tasks and the caller is resumed only when its
-                // timeslice returns. No busy spin: the loop checks the
-                // monotonic clock once per wakeup, so sleeping clients do not
-                // burn the CPU while other services run.
-                let deadline = clk(7).saturating_add(req.arg as u64 * 1_000_000);
-                while clk(7) < deadline {
-                    unsafe { e::yield_now(); }
-                }
-                Ok(0)
-            }
+            OP_SLEEP_MS => self.sleep_ms(req.arg),
             _ => Err(easy_svc::errno::ENOSYS),
         };
         session::Action::Reply(session::reply_result(r))
@@ -52,7 +91,7 @@ pub fn run() -> ! {
     let ep = startup::cap_slot(0).unwrap_or(0);
     let rep = startup::cap_slot(1).unwrap_or(0);
     if ep == 0 || rep == 0 { e::console_write(b"[timerd] missing caps\n"); e::exit(1); }
-    session::serve(ep, rep, TimerSrv)
+    session::serve(ep, rep, TimerSrv::new())
 }
 
 #[cfg(test)]
@@ -71,7 +110,7 @@ mod tests {
 
     #[test]
     fn now_and_hz() {
-        let mut s = TimerSrv;
+        let mut s = TimerSrv::new();
         let t0 = ok(s.handle(req(OP_NOW_NS, 0)));
         let t1 = ok(s.handle(req(OP_NOW_NS, 0)));
         assert!(t1 >= t0);
@@ -83,7 +122,7 @@ mod tests {
 
     #[test]
     fn sleep_waits_for_deadline() {
-        let mut s = TimerSrv;
+        let mut s = TimerSrv::new();
         let before = ok(s.handle(req(OP_NOW_NS, 0)));
         assert_eq!(ok(s.handle(req(OP_SLEEP_MS, 2))), 0);
         let after = ok(s.handle(req(OP_NOW_NS, 0)));
@@ -92,7 +131,7 @@ mod tests {
 
     #[test]
     fn unknown_op_is_enosys() {
-        let mut s = TimerSrv;
+        let mut s = TimerSrv::new();
         match s.handle(req(77, 0)) {
             session::Action::Reply(r) => { assert!(r.is_err()); assert_eq!(r.errno(), easy_svc::errno::ENOSYS); }
             _ => panic!(),
