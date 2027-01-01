@@ -37,13 +37,13 @@ data = open(sys.argv[2], 'rb').read()
 cfg = b'''{
   generation = 2,
   services = [
-    { name = "vmmd", priority = 120, env = ["RECONFIGURED=1"], restart = "on_fault" },
+    { name = "vmmd", priority = 120, restart = "always" },
   ],
 }
 '''
 ents = [(b"/", 1, 0o040755, b""), (b"/bin", 1, 0o040755, b""), (b"/bin/reconfigured", 0, 0o100755, data),
         (b"/etc", 1, 0o040755, b""), (b"/etc/cube", 1, 0o040755, b""),
-        (b"/etc/cube/cmd", 0, 0o100644, b"/bin/reconfigured\x00"),
+        (b"/etc/cube/cmd", 0, 0o100644, b"/bin/reconfigured\x00--apply-manifest\x00"),
         (b"/etc/easyos", 1, 0o040755, b""),
         (b"/etc/easyos/configuration.ncl", 0, 0o100644, cfg)]
 n = len(ents); table_off = 32
@@ -113,8 +113,8 @@ echo "[5] run"
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -drive id=hd0,file=disk.img,if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -initrd elfs/init -kernel kernel.elf > serial.log 2>&1 || true )
-tr -d '\r' < "$OUT/serial.log" | grep -a -E 'reconfigured|RECONFIG|apply_override|restarting vmmd|restarted vmmd|FAIL|panic' | tail -20
-if grep -aq 'RECONFIGURED_OK' "$OUT/serial.log" && grep -aq 'restarted vmmd' "$OUT/serial.log"; then
+tr -d '\r' < "$OUT/serial.log" | grep -a -E 'reconfigured|RECONFIG|apply_manifest|restarting vmmd|restarted vmmd|FAIL|panic' | tail -20
+if grep -aq 'RECONFIGURED_OK' "$OUT/serial.log" && grep -aq 'apply_manifest ok' "$OUT/serial.log" && grep -aq 'restarted vmmd' "$OUT/serial.log"; then
   echo "RECONFIG_SMOKE_PASS"
 else
   echo "RECONFIG_SMOKE_FAIL"; exit 1

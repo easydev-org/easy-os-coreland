@@ -4,15 +4,26 @@
 //! instance. It reads `/etc/easyos/configuration.ncl` through the linuxserver's
 //! `/dev/easyos-reconfig` bridge (the server holds IF_FS_OPEN + IF_INIT_CTL;
 //! the guest only sees the device), evaluates the Nickel configuration with
-//! `nickel-lang-core`, and applies the resulting per-service overrides to
-//! `init` via `OP_APPLY_OVERRIDE` (env/argv/priority/budget/period/restart,
-//! optional restart with dependency cascade).
+//! `nickel-lang-core`, and activates it against `init`:
+//!
+//!   * `--apply-overrides` (default): per-service `OP_APPLY_OVERRIDE`
+//!     (env/argv/priority/budget/period/restart + cascade restart);
+//!   * `--apply-manifest`: read the active manifest (OP_MANIFEST_READ), patch
+//!     the per-service configuration from the Nickel result into the same
+//!     EASYSVM3 records (priority/restart/sc_budget/sc_period/argv/env), bump
+//!     the generation and call `OP_APPLY_MANIFEST` (add/remove/change diff);
+//!   * `--rollback`: `OP_ROLLBACK_MANIFEST`;
+//!   * `--gen`: print the active manifest generation.
 //!
 //! Bridge ioctl protocol (see linuxserver `reconfig_ioctl`):
 //!   1 = read file:  [path_ptr, path_len, out_ptr, out_cap] -> len
 //!   2 = write file: [path_ptr, path_len, data_ptr, data_len] -> len
 //!   3 = initctl:    [op, nwords, words_ptr, out_ptr] -> 0, reply word at out
 //!   4 = now_ns:     -> monotonic nanoseconds
+//!   5 = initctl words (3 reply words)
+//!   6 = initctl with Frame: [op, nwords, words_ptr, out_ptr, frame_ptr, len]
+//!       -> 0, reply word at out; the Frame is mapped into the server VSpace
+//!       so init can read/write it (OP_MANIFEST_READ / OP_APPLY_MANIFEST).
 
 use serde::Deserialize;
 use std::os::unix::io::AsRawFd;
@@ -33,8 +44,6 @@ struct SvcOverride {
     #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
-    options: Option<std::collections::BTreeMap<String, serde_json::Value>>,
-    #[serde(default)]
     deps: Option<Vec<String>>,
     #[serde(default)]
     argv: Option<Vec<String>>,
@@ -53,15 +62,20 @@ struct SvcOverride {
 }
 
 const IOC_READ_FILE: u64 = 1;
-const IOC_WRITE_FILE: u64 = 2;
 const IOC_INITCTL: u64 = 3;
 const IOC_NOW_NS: u64 = 4;
 const IOC_INITCTL_WORDS: u64 = 5;
+const IOC_INITCTL_FRAME: u64 = 6;
 
 const OP_STAT: u64 = 2;
 const OP_SERVICE_NAME: u64 = 5;
 const OP_APPLY_OVERRIDE: u64 = 17;
+const OP_APPLY_MANIFEST: u64 = 19;
+const OP_ROLLBACK_MANIFEST: u64 = 20;
+const OP_MANIFEST_GEN: u64 = 21;
+const OP_MANIFEST_READ: u64 = 22;
 const OVR_RESTART: u64 = 1 << 0;
+const APPLY_MANIFEST_RESTART: u64 = 1 << 0;
 
 fn bridge_open() -> std::fs::File {
     std::fs::OpenOptions::new()
@@ -71,17 +85,16 @@ fn bridge_open() -> std::fs::File {
         .expect("open /dev/easyos-reconfig")
 }
 
-fn ioctl(f: &std::fs::File, cmd: u64, arg: &mut [u64; 4]) -> i64 {
-    // libc::ioctl(fd, request, arg) on x86_64 Linux: request is c_ulong.
+fn ioctl(f: &std::fs::File, cmd: u64, arg: &mut [u64; 6]) -> i64 {
     extern "C" {
         fn ioctl(fd: i32, request: u64, ...) -> i64;
     }
-    let mut buf = [0u8; 32];
-    for i in 0..4 {
+    let mut buf = [0u8; 48];
+    for i in 0..6 {
         buf[i * 8..i * 8 + 8].copy_from_slice(&arg[i].to_le_bytes());
     }
     let r = unsafe { ioctl(f.as_raw_fd(), cmd, buf.as_mut_ptr()) };
-    for i in 0..4 {
+    for i in 0..6 {
         arg[i] = u64::from_le_bytes(buf[i * 8..i * 8 + 8].try_into().unwrap());
     }
     r
@@ -89,7 +102,7 @@ fn ioctl(f: &std::fs::File, cmd: u64, arg: &mut [u64; 4]) -> i64 {
 
 fn read_file(f: &std::fs::File, path: &str) -> Result<Vec<u8>, i64> {
     let mut out = vec![0u8; 256 * 1024];
-    let mut a = [path.as_ptr() as u64, path.len() as u64, out.as_mut_ptr() as u64, out.len() as u64];
+    let mut a = [path.as_ptr() as u64, path.len() as u64, out.as_mut_ptr() as u64, out.len() as u64, 0, 0];
     let r = ioctl(f, IOC_READ_FILE, &mut a);
     if r < 0 {
         return Err(r);
@@ -100,7 +113,7 @@ fn read_file(f: &std::fs::File, path: &str) -> Result<Vec<u8>, i64> {
 
 fn initctl(f: &std::fs::File, op: u64, words: &[u64]) -> u64 {
     let mut out = 0u64;
-    let mut a = [op, words.len() as u64, words.as_ptr() as u64, &mut out as *mut u64 as u64];
+    let mut a = [op, words.len() as u64, words.as_ptr() as u64, &mut out as *mut u64 as u64, 0, 0];
     let r = ioctl(f, IOC_INITCTL, &mut a);
     if r != 0 {
         return (1u64 << 63) | 22;
@@ -108,19 +121,33 @@ fn initctl(f: &std::fs::File, op: u64, words: &[u64]) -> u64 {
     out
 }
 
-fn now_ns(f: &std::fs::File) -> u64 {
-    let mut a = [0u64; 4];
-    let r = ioctl(f, IOC_NOW_NS, &mut a);
-    if r < 0 { 0 } else { r as u64 }
-}
-
-/// Multi-word initctl call through the bridge (3 reply words).
 fn initctl_words(f: &std::fs::File, op: u64, words: &[u64]) -> [u64; 3] {
     let mut out = [0u64; 3];
-    let mut a = [op, words.len() as u64, words.as_ptr() as u64, out.as_mut_ptr() as u64];
+    let mut a = [op, words.len() as u64, words.as_ptr() as u64, out.as_mut_ptr() as u64, 0, 0];
     let r = ioctl(f, IOC_INITCTL_WORDS, &mut a);
-    if r != 0 { out[0] = (1u64 << 63) | 22; }
+    if r != 0 {
+        out[0] = (1u64 << 63) | 22;
+    }
     out
+}
+
+/// initctl with an extra Frame: the frame is copied into the server's 2 MiB
+/// Frame, passed to init, and copied back after the call.
+fn initctl_frame(f: &std::fs::File, op: u64, words: &[u64], buf: &mut [u8]) -> u64 {
+    let mut out = 0u64;
+    let mut a = [op, words.len() as u64, words.as_ptr() as u64, &mut out as *mut u64 as u64,
+                 buf.as_mut_ptr() as u64, buf.len() as u64];
+    let r = ioctl(f, IOC_INITCTL_FRAME, &mut a);
+    if r != 0 {
+        return (1u64 << 63) | 22;
+    }
+    out
+}
+
+fn now_ns(f: &std::fs::File) -> u64 {
+    let mut a = [0u64; 6];
+    let r = ioctl(f, IOC_NOW_NS, &mut a);
+    if r < 0 { 0 } else { r as u64 }
 }
 
 fn service_name(f: &std::fs::File, idx: u64) -> Option<String> {
@@ -137,53 +164,98 @@ fn find_service(f: &std::fs::File, name: &str) -> Option<u64> {
     let stat = initctl(f, OP_STAT, &[]);
     if stat & (1u64 << 63) != 0 { return None; }
     let count = (stat & 0xffff) as usize;
-    let mut names = Vec::new();
     for i in 0..count {
-        let n = service_name(f, i as u64);
-        if let Some(ref s) = n { names.push(format!("{}:{}", i, s)); }
-        if n.as_deref() == Some(name) {
+        if service_name(f, i as u64).as_deref() == Some(name) {
             return Some(i as u64);
         }
     }
-    let _ = names;
     None
 }
 
-fn main() {
-    let bridge = bridge_open();
-    let t0 = now_ns(&bridge);
-    let cfg_path = "/etc/easyos/configuration.ncl";
-    let text = match read_file(&bridge, cfg_path) {
-        Ok(t) => String::from_utf8_lossy(&t).to_string(),
-        Err(e) => {
-            println!("[reconfigured] read {} failed: {}", cfg_path, e);
-            std::process::exit(1);
-        }
-    };
-    let t1 = now_ns(&bridge);
-    let cfg: SystemCfg = match nickel_lang_core::deserialize::from_str::<SystemCfg>(&text) {
-        Ok(c) => c,
-        Err(e) => {
-            println!("[reconfigured] nickel eval failed: {:?}", e);
-            std::process::exit(1);
-        }
-    };
-    let t2 = now_ns(&bridge);
-    println!("[reconfigured] read={}ns eval={}ns services={} gen={}",
-        t1 - t0, t2 - t1, cfg.services.len(), cfg.generation);
+fn restart_code(s: &str) -> u8 {
+    match s { "never" => 0, "always" => 2, _ => 1 }
+}
+
+fn nul_join(v: &[String]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for s in v { b.extend_from_slice(s.as_bytes()); b.push(0); }
+    b
+}
+
+/// Patch an EASYSVM3 manifest buffer in place from the Nickel result:
+/// for each configured service (matched by name) rewrite the record fields
+/// that the configuration overrides. The record layout is easy-svc's
+/// RECORD_BYTES_V3 (see easy-svc/src/lib.rs). Returns the number of patched
+/// services.
+fn patch_manifest(buf: &mut [u8], cfg: &SystemCfg) -> usize {
+    if buf.len() < 32 || &buf[0..8] != b"EASYSVM3" { return 0; }
+    let n = u64::from_le_bytes(buf[8..16].try_into().unwrap()) as usize;
+    let mut patched = 0usize;
+    // Collect the name of each record first (immutable borrow of buf).
+    let mut names: Vec<String> = Vec::new();
+    for i in 0..n {
+        let b = 32 + i * 128;
+        if b + 128 > buf.len() { break; }
+        let no = u32::from_le_bytes(buf[b..b + 4].try_into().unwrap()) as usize;
+        let nl = u32::from_le_bytes(buf[b + 4..b + 8].try_into().unwrap()) as usize;
+        names.push(String::from_utf8_lossy(&buf[no..no + nl]).to_string());
+    }
+    // Append strings at the end of the manifest (8-byte aligned).
+    let mut end = buf.len();
     for ov in &cfg.services {
         if ov.enabled == Some(false) { continue; }
-        // Resolve the service index by its manifest name (OP_STAT count +
-        // OP_SERVICE_NAME per index, multi-word reply through the bridge).
-        let idx = match ov.options.as_ref().and_then(|m| m.get("index")).and_then(|v| v.as_u64()) {
+        let Some(i) = names.iter().position(|x| x == &ov.name) else { continue; };
+        let b = 32 + i * 128;
+        if ov.priority.is_some() {
+            buf[b + 80..b + 84].copy_from_slice(&(ov.priority.unwrap() as u32).to_le_bytes());
+        }
+        if let Some(r) = &ov.restart {
+            buf[b + 84..b + 88].copy_from_slice(&(restart_code(r) as u32).to_le_bytes());
+        }
+        if let Some(v) = ov.sc_budget {
+            buf[b + 64..b + 72].copy_from_slice(&v.to_le_bytes());
+        }
+        if let Some(v) = ov.sc_period {
+            buf[b + 72..b + 80].copy_from_slice(&v.to_le_bytes());
+        }
+        if let Some(argv) = &ov.argv {
+            let bytes = nul_join(argv);
+            end = (end + 7) & !7;
+            if end + bytes.len() <= buf.len() {
+                buf[end..end + bytes.len()].copy_from_slice(&bytes);
+                buf[b + 32..b + 36].copy_from_slice(&(end as u32).to_le_bytes());
+                buf[b + 36..b + 40].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+                end += bytes.len();
+            }
+        }
+        if let Some(env) = &ov.env {
+            let bytes = nul_join(env);
+            end = (end + 7) & !7;
+            if end + bytes.len() <= buf.len() {
+                buf[end..end + bytes.len()].copy_from_slice(&bytes);
+                buf[b + 96..b + 100].copy_from_slice(&(end as u32).to_le_bytes());
+                buf[b + 100..b + 104].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+                end += bytes.len();
+            }
+        }
+        patched += 1;
+    }
+    let gen = if cfg.generation != 0 { cfg.generation } else {
+        u64::from_le_bytes(buf[16..24].try_into().unwrap()) + 1
+    };
+    buf[16..24].copy_from_slice(&gen.to_le_bytes());
+    patched
+}
+
+fn apply_overrides(f: &std::fs::File, cfg: &SystemCfg) {
+    for ov in &cfg.services {
+        if ov.enabled == Some(false) { continue; }
+        let idx = match find_service(f, &ov.name) {
             Some(i) => i,
-            None => match find_service(&bridge, &ov.name) {
-                Some(i) => i,
-                None => {
-                    println!("[reconfigured] {}: service not found in manifest", ov.name);
-                    continue;
-                }
-            },
+            None => {
+                println!("[reconfigured] {}: service not found in manifest", ov.name);
+                continue;
+            }
         };
         let prio = ov.priority.unwrap_or(0) as u64;
         let budget = ov.sc_budget.unwrap_or(0);
@@ -194,16 +266,8 @@ fn main() {
             Some("on_fault") => 1,
             _ => 0xff,
         };
-        let argv = ov.argv.as_ref().map(|v| {
-            let mut b = Vec::new();
-            for s in v { b.extend_from_slice(s.as_bytes()); b.push(0); }
-            b
-        }).unwrap_or_default();
-        let env = ov.env.as_ref().map(|v| {
-            let mut b = Vec::new();
-            for s in v { b.extend_from_slice(s.as_bytes()); b.push(0); }
-            b
-        }).unwrap_or_default();
+        let argv = ov.argv.as_ref().map(|v| nul_join(v)).unwrap_or_default();
+        let env = ov.env.as_ref().map(|v| nul_join(v)).unwrap_or_default();
         let al = argv.len().min(64);
         let el = env.len().min(64 - al);
         let mut words = vec![0u64; 16];
@@ -228,15 +292,84 @@ fn main() {
             k += n;
             wi += 1;
         }
-        let r = initctl(&bridge, OP_APPLY_OVERRIDE, &words[..wi]);
-        let t3 = now_ns(&bridge);
+        let r = initctl(f, OP_APPLY_OVERRIDE, &words[..wi]);
         if r & (1u64 << 63) != 0 {
             println!("[reconfigured] apply {} idx={} FAILED err={}", ov.name, idx, r & 0xffff_ffff);
         } else {
-            println!("[reconfigured] apply {} idx={} ok at {}ns", ov.name, idx, t3 - t2);
+            println!("[reconfigured] apply {} idx={} ok", ov.name, idx);
         }
     }
-    let t4 = now_ns(&bridge);
-    println!("[reconfigured] total={}ns", t4 - t0);
+}
+
+fn apply_manifest(f: &std::fs::File, cfg: &SystemCfg, t_apply0: u64) {
+    // Read the active manifest through the bridge (OP_MANIFEST_READ with a
+    // 2 MiB Frame), patch it from the Nickel result, then OP_APPLY_MANIFEST.
+    let mut buf = vec![0u8; 2 << 20];
+    let r = initctl_frame(f, OP_MANIFEST_READ, &[], &mut buf);
+    if r & (1u64 << 63) != 0 {
+        println!("[reconfigured] OP_MANIFEST_READ failed err={}", r & 0xffff_ffff);
+        return;
+    }
+    let mlen = r as usize;
+    let patched = patch_manifest(&mut buf[..mlen], cfg);
+    let words = [APPLY_MANIFEST_RESTART, mlen as u64];
+    let r2 = initctl_frame(f, OP_APPLY_MANIFEST, &words, &mut buf);
+    let t_apply1 = now_ns(f);
+    if r2 & (1u64 << 63) != 0 {
+        println!("[reconfigured] OP_APPLY_MANIFEST failed err={}", r2 & 0xffff_ffff);
+    } else {
+        println!("[reconfigured] apply_manifest ok services={} patched={} at {}ns",
+            r2, patched, t_apply1 - t_apply0);
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mode = args.get(1).map(|s| s.as_str()).unwrap_or("--apply-overrides");
+    let bridge = bridge_open();
+    if mode == "--gen" {
+        let g = initctl(&bridge, OP_MANIFEST_GEN, &[]);
+        println!("[reconfigured] generation={}", g);
+        return;
+    }
+    if mode == "--rollback" {
+        let t0 = now_ns(&bridge);
+        let r = initctl(&bridge, OP_ROLLBACK_MANIFEST, &[APPLY_MANIFEST_RESTART]);
+        let t1 = now_ns(&bridge);
+        if r & (1u64 << 63) != 0 {
+            println!("[reconfigured] rollback failed err={}", r & 0xffff_ffff);
+            std::process::exit(1);
+        }
+        println!("[reconfigured] rollback ok services={} at {}ns", r, t1 - t0);
+        println!("RECONFIGURED_OK");
+        return;
+    }
+    let t0 = now_ns(&bridge);
+    let cfg_path = "/etc/easyos/configuration.ncl";
+    let text = match read_file(&bridge, cfg_path) {
+        Ok(t) => String::from_utf8_lossy(&t).to_string(),
+        Err(e) => {
+            println!("[reconfigured] read {} failed: {}", cfg_path, e);
+            std::process::exit(1);
+        }
+    };
+    let t1 = now_ns(&bridge);
+    let cfg: SystemCfg = match nickel_lang_core::deserialize::from_str::<SystemCfg>(&text) {
+        Ok(c) => c,
+        Err(e) => {
+            println!("[reconfigured] nickel eval failed: {:?}", e);
+            std::process::exit(1);
+        }
+    };
+    let t2 = now_ns(&bridge);
+    println!("[reconfigured] read={}ns eval={}ns services={} gen={}",
+        t1 - t0, t2 - t1, cfg.services.len(), cfg.generation);
+    if mode == "--apply-manifest" {
+        apply_manifest(&bridge, &cfg, t2);
+    } else {
+        apply_overrides(&bridge, &cfg);
+    }
+    let t3 = now_ns(&bridge);
+    println!("[reconfigured] total={}ns", t3 - t0);
     println!("RECONFIGURED_OK");
 }

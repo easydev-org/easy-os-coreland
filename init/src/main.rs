@@ -36,6 +36,17 @@ use easy_svc::initctl::{SPAWN_FROM_MANIFEST, SPAWN_HAS_STARTUP};
 const DISK_MANIFEST_VA: u64 = 0x31_0000_0000;
 #[cfg(not(target_arch = "riscv64"))]
 const DISK_MANIFEST_VA: u64 = 0x88_0000_0000;
+/// Scratch VA where the candidate manifest Frame (OP_APPLY_MANIFEST extra cap)
+/// is mapped while init diffs it against the active manifest.
+#[cfg(target_arch = "riscv64")]
+const CAND_MANIFEST_VA: u64 = 0x31_2000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+const CAND_MANIFEST_VA: u64 = 0x91_0000_0000;
+/// VA of the previous-manifest frame (rollback support).
+#[cfg(target_arch = "riscv64")]
+const PREV_MANIFEST_VA: u64 = 0x31_4000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+const PREV_MANIFEST_VA: u64 = 0x91_4000_0000;
 
 /// Embedded manifest frame VA (the kernel maps root-task frames at fixed VAs
 /// only for the bootinfo page; a manifest frame is handed to init as a
@@ -82,6 +93,21 @@ static mut NIFACES: usize = 0;
 
 /// Shared request endpoint receiving every service fault (`TCB_SetSchedParams`
 /// fault endpoint, badged per service with `service_index + 1`).
+/// Runtime manifest activation state (OP_APPLY_MANIFEST / OP_ROLLBACK_MANIFEST):
+/// the active manifest bytes live in a 2 MiB Frame mapped at DISK_MANIFEST_VA
+/// (the same VA used for the boot manifest). A second 2 MiB Frame holds the
+/// previous manifest for rollback. `ACTIVE_MANIFEST_LEN` is the byte length.
+static mut ACTIVE_MANIFEST_LEN: usize = 0;
+static mut PREV_MANIFEST_LEN: usize = 0;
+static mut ACTIVE_MANIFEST_GEN: u64 = 0;
+/// True when the runtime-manifest frames were allocated (after boot).
+static mut MANIFEST_FRAME_READY: bool = false;
+/// Block device handle for image re-loading during OP_APPLY_MANIFEST. Kept
+/// alive for the whole init lifetime (the disk is only used by init before
+/// stored starts; afterwards runtime manifest activation reuses the loaded
+/// clean image frames instead).
+static mut BLK_READY: bool = false;
+
 static mut FAULT_EP: u64 = 0;
 /// `init` control endpoint (`IF_INIT_CTL`).
 static mut CTL_EP: u64 = 0;
@@ -2710,6 +2736,206 @@ unsafe fn dyn_kill(idx: usize) -> bool {
 
 /// Handle one `IF_INIT_CTL` request (argument in MR0, optional MR1.. in
 /// `words`). Returns the reply words written to `out`.
+
+/// Read a record field from a manifest mapped at `va`: the `i`-th record's
+/// name bytes (into `buf`, up to buf.len()).
+unsafe fn manifest_name(va: usize, i: usize, buf: &mut [u8]) -> usize {
+    let base = manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3;
+    let name_off = rd32(va, base) as usize;
+    let name_len = rd32(va, base + 4) as usize;
+    let n = name_len.min(buf.len());
+    let p = (va + name_off) as *const u8;
+    for k in 0..n { buf[k] = core::ptr::read_volatile(p.add(k)); }
+    n
+}
+
+/// Byte slice of a record's argv/env/deps from a manifest at `va`.
+unsafe fn manifest_slice<'a>(va: usize, i: usize, which: u8) -> &'a [u8] {
+    let base = manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3;
+    let (off, len) = match which {
+        0 => (rd32(va, base + 32) as usize, rd32(va, base + 36) as usize), // argv
+        1 => (rd32(va, base + 96) as usize, rd32(va, base + 100) as usize), // env
+        2 => (rd32(va, base + 56) as usize, rd32(va, base + 60) as usize), // deps
+        _ => (rd32(va, base + 36) as usize, rd32(va, base + 40) as usize), // caps
+    };
+    if which == 3 {
+        // caps: count words at off
+        return core::slice::from_raw_parts((va + off) as *const u8, len * 8);
+    }
+    core::slice::from_raw_parts((va + off) as *const u8, len)
+}
+
+/// True when two manifests' record `i` have identical activation-relevant
+/// configuration (entry, image hash, argv/env, priority/sc/restart, caps).
+unsafe fn manifest_record_same(old_va: usize, new_va: usize, i: usize) -> bool {
+    let bo = manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3;
+    let bn = manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3;
+    let g64 = |va: usize, b: usize, o: usize| rd64(va, b + o);
+    if g64(old_va, bo, 16) != g64(new_va, bn, 16) { return false; } // entry
+    if g64(old_va, bo, 88) != g64(new_va, bn, 88) { return false; } // image_hash
+    if rd64(old_va, bo + 104) != rd64(new_va, bn + 104) { return false; } // image_len
+    if rd64(old_va, bo + 64) != rd64(new_va, bn + 64) { return false; } // sc_budget
+    if rd64(old_va, bo + 72) != rd64(new_va, bn + 72) { return false; } // sc_period
+    if rd32(old_va, bo + 80) != rd32(new_va, bn + 80) { return false; } // priority
+    if rd32(old_va, bo + 84) != rd32(new_va, bn + 84) { return false; } // restart
+    if rd32(old_va, bo + 44) != rd32(new_va, bn + 44) { return false; } // provides
+    let a_o = manifest_slice(old_va, i, 0);
+    let a_n = manifest_slice(new_va, i, 0);
+    if a_o != a_n { return false; }
+    let e_o = manifest_slice(old_va, i, 1);
+    let e_n = manifest_slice(new_va, i, 1);
+    if e_o != e_n { return false; }
+    let c_o = manifest_slice(old_va, i, 3);
+    let c_n = manifest_slice(new_va, i, 3);
+    if c_o != c_n { return false; }
+    true
+}
+
+/// OP_APPLY_MANIFEST: diff a candidate manifest (mapped at CAND_MANIFEST_VA)
+/// against the active one and activate it. Returns the service count on
+/// success, or a negative errno value on failure.
+unsafe fn apply_manifest(cand_va: usize, flags: u64) -> i64 {
+    let old_va = MANIFEST_VA as usize;
+    let old_n = MANIFEST_N.min(MAX_SVC);
+    if rd64(cand_va, 0) != manifest::MAGIC { return -22; } // EINVAL
+    let new_n = rd64(cand_va, 8) as usize;
+    if new_n > MAX_SVC { return -22; }
+    let new_gen = rd64(cand_va, 16);
+    // Validate: existing services must keep their index (same name); new
+    // services may only be appended. This keeps the fault badges (idx+1) and
+    // the per-index permanent caps stable without renumbering running tasks.
+    let mut new_names: [[u8; 24]; MAX_SVC] = [[0; 24]; MAX_SVC];
+    let mut new_nlens = [0usize; MAX_SVC];
+    let mut old_names: [[u8; 24]; MAX_SVC] = [[0; 24]; MAX_SVC];
+    let mut old_nlens = [0usize; MAX_SVC];
+    for i in 0..new_n { new_nlens[i] = manifest_name(cand_va, i, &mut new_names[i]); }
+    for i in 0..old_n { old_nlens[i] = manifest_name(old_va, i, &mut old_names[i]); }
+    let k_keep = old_n.min(new_n);
+    for i in 0..k_keep {
+        if &old_names[i][..old_nlens[i]] != &new_names[i][..new_nlens[i]] {
+            e::console_write(b"[init] apply_manifest: service order changed at "); put_num(i as u64);
+            e::console_write(b"\n");
+            return -22;
+        }
+    }
+    // Removed services (old index >= new_n): kill + reclaim.
+    let mut removed = 0u64;
+    for i in new_n..old_n {
+        if SVC_ST[i].present {
+            reclaim_service(i);
+            removed += 1;
+        }
+        // Delete the permanent caps of the removed slot so a later append can
+        // reuse the index with fresh caps.
+        if SVC_ST[i].ep != 0 { let _ = e::cnode_delete(SVC_ST[i].ep, e::ROOT_DEPTH as u64); SVC_ST[i].ep = 0; }
+        if SVC_ST[i].reply != 0 { let _ = e::cnode_delete(SVC_ST[i].reply, e::ROOT_DEPTH as u64); SVC_ST[i].reply = 0; }
+        if SVC_ST[i].fault_cap != 0 { let _ = e::cnode_delete(SVC_ST[i].fault_cap, e::ROOT_DEPTH as u64); SVC_ST[i].fault_cap = 0; }
+    }
+    // Added services (index >= old_n): borrow image frames from a running
+    // service with the same image hash (the disk is owned by stored after
+    // boot, so the image cannot be re-read from disk here).
+    let mut added = 0u64;
+    for j in old_n..new_n {
+        let base = manifest::HEADER_BYTES + j * manifest::RECORD_BYTES_V3;
+        let hash = rd64(cand_va, base + 88);
+        let mut src_idx = usize::MAX;
+        for i in 0..old_n {
+            let bo = manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3;
+            if rd64(old_va, bo + 88) == hash && SVC_ST[i].img_n > 0 { src_idx = i; break; }
+        }
+        if src_idx == usize::MAX {
+            e::console_write(b"[init] apply_manifest: no image for new service\n");
+            return -38; // ENOSYS
+        }
+        let ep = match caps::create_endpoint_perm() { Ok(v) => v, Err(_) => return -12 };
+        let rep = match caps::create_reply_perm() { Ok(v) => v, Err(_) => return -12 };
+        let fc = caps::alloc_slot();
+        if e::cnode_mint(fc, e::ROOT_DEPTH as u64, e::SELF_CNODE, FAULT_EP, e::ROOT_DEPTH as u64,
+                         e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, (j as u64) + 1, e::SELF_CNODE).is_err() {
+            return -12;
+        }
+        SVC_ST[j].ep = ep;
+        SVC_ST[j].reply = rep;
+        SVC_ST[j].fault_cap = fc;
+        SVC_ST[j].img_n = SVC_ST[src_idx].img_n;
+        SVC_ST[j].img_frames = SVC_ST[src_idx].img_frames;
+        for k in 0..SVC_ST[src_idx].img_n as usize { SVC_ST[j].img_slots[k] = SVC_ST[src_idx].img_slots[k]; }
+        added += 1;
+    }
+    // Compute which existing services changed BEFORE overwriting the active
+    // manifest (compare the candidate record with the active one).
+    let mut changed = [false; MAX_SVC];
+    for i in 0..k_keep { changed[i] = !manifest_record_same(old_va, cand_va, i); }
+    // Copy the previous manifest to PREV for rollback, then install the
+    // candidate as the active manifest.
+    {
+        let plen = if ACTIVE_MANIFEST_LEN != 0 { ACTIVE_MANIFEST_LEN } else { 0 };
+        if plen > 0 && plen <= (2 << 20) {
+            core::ptr::copy_nonoverlapping(old_va as *const u8, PREV_MANIFEST_VA as *mut u8, plen);
+            PREV_MANIFEST_LEN = plen;
+        }
+    }
+    let cand_len = manifest_len(cand_va);
+    if cand_len == 0 || cand_len > (2 << 20) { return -22; }
+    core::ptr::copy_nonoverlapping(cand_va as *const u8, old_va as *mut u8, cand_len);
+    ACTIVE_MANIFEST_LEN = cand_len;
+    MANIFEST_N = new_n;
+    ACTIVE_MANIFEST_GEN = new_gen;
+    for i in 0..new_n.min(MAX_SVC) { resolve_deps(i); }
+    // Changed services (existing index, different config) restart when the
+    // restart flag is set; added services are spawned.
+    let mut restarted = 0u64;
+    let mut spawned = 0u64;
+    for i in 0..k_keep {
+        if changed[i] && (flags & initctl::APPLY_MANIFEST_RESTART) != 0 && SVC_ST[i].present {
+            if restart_service_d(i, false) { restarted += 1; }
+        }
+    }
+    for j in old_n..new_n {
+        let (svc, provides) = service(old_va as usize, j);
+        for k in 0..32u32 {
+            if provides & (1 << k) == 0 { continue; }
+            if NIFACES >= 32 { break; }
+            IFACES[NIFACES] = IfaceEp { kind: k as u16, ep_slot: SVC_ST[j].ep };
+            NIFACES += 1;
+        }
+        let ifaces = IFACES;
+        if spawn_svc(&svc, &ifaces, NIFACES, j).is_some() { spawned += 1; }
+    }
+    e::console_write(b"[init] apply_manifest gen="); put_num(new_gen);
+    e::console_write(b" services="); put_num(new_n as u64);
+    e::console_write(b" added="); put_num(added);
+    e::console_write(b" removed="); put_num(removed);
+    e::console_write(b" restarted="); put_num(restarted);
+    e::console_write(b" spawned="); put_num(spawned);
+    e::console_write(b"\n");
+    let _ = old_nlens;
+    new_n as i64
+}
+
+/// Byte length of a manifest mapped at `va` (records + trailing data up to the
+/// last referenced offset, rounded to 8). Falls back to 2 MiB when unknown.
+unsafe fn manifest_len(va: usize) -> usize {
+    if rd64(va, 0) != manifest::MAGIC { return 0; }
+    let n = rd64(va, 8) as usize;
+    let mut end = manifest::HEADER_BYTES + n.min(MAX_SVC) * manifest::RECORD_BYTES_V3;
+    for i in 0..n.min(MAX_SVC) {
+        let base = manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3;
+        let mut bump = |off: u32, len: u32| { let e = (off as usize).saturating_add(len as usize); if e > end { end = e; } };
+        bump(rd32(va, base), rd32(va, base + 4));
+        // NOTE: img_off/img_len (base+24/+28) are NOT bumped: on a disk
+        // manifest the images live in the content store (img_len is the full
+        // ELF length, not embedded bytes), so counting it would overstate the
+        // manifest size. The manifest bytes end after the strings/caps area.
+        bump(rd32(va, base + 32), rd32(va, base + 36));
+        bump(rd32(va, base + 36), rd32(va, base + 40) * 8);
+        bump(rd32(va, base + 48), rd32(va, base + 52));
+        bump(rd32(va, base + 56), rd32(va, base + 60));
+        bump(rd32(va, base + 96), rd32(va, base + 100));
+    }
+    (end + 7) & !7
+}
+
 unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64]) -> usize {
     let arg = if words.is_empty() { 0 } else { words[0] };
     match op as u32 {
@@ -2818,6 +3044,57 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
                 out[1] = dest;  // transferred by the supervisor reply path
                 2
             }
+        }
+        initctl::OP_APPLY_MANIFEST => {
+            // word0 = flags, word1 = manifest byte length; extra cap 0 = Frame
+            // holding the EASYSVM3 bytes. Map the Frame at CAND_MANIFEST_VA,
+            // diff against the active manifest and activate.
+            let flags = if !words.is_empty() { words[0] } else { 0 };
+            let _mlen = if words.len() > 1 { words[1] } else { 0 };
+            let fcap = caps_in.first().copied().unwrap_or(0);
+            if fcap == 0 { out[0] = reply_err(EINVAL_ERR); return 1; }
+            // apply_manifest must run inside the closure (the Frame mapping is
+            // unmapped when with_frame_map returns).
+            let mut r: i64 = -22;
+            let mapped = with_frame_map(fcap, CAND_MANIFEST_VA, false, |va| {
+                r = apply_manifest(va as usize, flags);
+            });
+            if !mapped { out[0] = reply_err(EINVAL_ERR); return 1; }
+            if r < 0 { out[0] = reply_err((-r) as u64); } else { out[0] = reply_result(Ok(r as u64)); }
+            1
+        }
+        initctl::OP_ROLLBACK_MANIFEST => {
+            // Roll back to the previous manifest (PREV_MANIFEST_VA), same diff
+            // semantics; flags in word1.
+            let flags = if !words.is_empty() { words[0] } else { 0 };
+            if PREV_MANIFEST_LEN == 0 { out[0] = reply_err(ENOENT_ERR); return 1; }
+            let r = apply_manifest(PREV_MANIFEST_VA as usize, flags);
+            if r < 0 { out[0] = reply_err((-r) as u64); } else { out[0] = reply_result(Ok(r as u64)); }
+            1
+        }
+        initctl::OP_MANIFEST_GEN => {
+            out[0] = reply_result(Ok(ACTIVE_MANIFEST_GEN));
+            1
+        }
+        initctl::OP_MANIFEST_READ => {
+            // Copy the active manifest bytes into the caller's Frame (extra
+            // cap 0). Returns the byte length.
+            let fcap = caps_in.first().copied().unwrap_or(0);
+            if fcap == 0 { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let n = ACTIVE_MANIFEST_LEN;
+            if n == 0 || n > (2 << 20) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            // Copy inside the closure: with_frame_map unmaps the Frame when it
+            // returns, so the mapped VA is only valid inside `f`.
+            let mut ok = false;
+            if with_frame_map(fcap, CAND_MANIFEST_VA, true, |va| {
+                core::ptr::copy_nonoverlapping(MANIFEST_VA as *const u8, va as *mut u8, n);
+                ok = true;
+            }) && ok {
+                out[0] = reply_result(Ok(n as u64));
+            } else {
+                out[0] = reply_err(EINVAL_ERR);
+            }
+            1
         }
         initctl::OP_APPLY_OVERRIDE => {
             // Runtime configuration overlay (nix-like configuration.nix applied
@@ -3137,6 +3414,21 @@ fn main() -> ! {
         e::console_write(b" (v3)\n");
         // Resolve the dependency graph from the manifest `deps` names.
         for i in 0..n.min(MAX_SVC) { resolve_deps(i); }
+        // Runtime manifest state: the active manifest is at DISK_MANIFEST_VA
+        // (2 MiB frame); map a second 2 MiB frame at PREV_MANIFEST_VA for
+        // OP_ROLLBACK_MANIFEST and record the active length/generation.
+        ACTIVE_MANIFEST_LEN = manifest_len(DISK_MANIFEST_VA as usize);
+        ACTIVE_MANIFEST_GEN = generation;
+        {
+            let pf = match alloc_init_frame(21) { Some(f) => f, None => { e::console_write(b"[init] prev manifest frame failed\n"); e::exit(1); } };
+            let pc = caps::alloc_slot();
+            if e::cnode_copy(pc, e::ROOT_DEPTH as u64, e::SELF_CNODE, pf, e::ROOT_DEPTH as u64,
+                             e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok()
+                && caps::frame_map(pc, e::SELF_VSPACE, PREV_MANIFEST_VA, e::CAP_READ_WRITE, 0).is_ok()
+            {
+                PREV_MANIFEST_LEN = 0;
+            }
+        }
 
         // Permanent boot objects: the supervisor fault endpoint, the init
         // control endpoint (`IF_INIT_CTL`), their Reply objects, and per

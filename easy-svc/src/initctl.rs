@@ -95,6 +95,26 @@ pub const MAX_DEPS: usize = 8;
 pub const OP_APPLY_OVERRIDE: u32 = 17;
 /// Clear the runtime override of a service (word0 = service index) -> 0.
 pub const OP_CLEAR_OVERRIDE: u32 = 18;
+/// Apply a whole new EASYSVM3 manifest at runtime (P0-manifest): word0 =
+/// flags (`APPLY_MANIFEST_RESTART`), word1 = manifest byte length; extra cap
+/// 0 = a Frame holding the EASYSVM3 bytes. init diffs the new service table
+/// against the running one: added services are spawned (their ELF image is
+/// reused from a running service with the same image hash), removed services
+/// are killed and reclaimed, changed services are restarted (with their
+/// dependents) when the restart flag is set; unchanged services keep running.
+/// Returns the number of services in the new manifest, or errno.
+pub const OP_APPLY_MANIFEST: u32 = 19;
+/// Roll back to the previously applied manifest (same diff semantics) -> the
+/// service count of the restored manifest, or errno.
+pub const OP_ROLLBACK_MANIFEST: u32 = 20;
+/// Current active manifest generation -> generation id (0 when none).
+pub const OP_MANIFEST_GEN: u32 = 21;
+/// Read the active manifest bytes (P0-manifest): extra cap 0 = a Frame of at
+/// least the manifest size; init copies the active EASYSVM3 bytes into it and
+/// returns the byte length.
+pub const OP_MANIFEST_READ: u32 = 22;
+/// `OP_APPLY_MANIFEST` flags: restart services whose configuration changed.
+pub const APPLY_MANIFEST_RESTART: u64 = 1 << 0;
 /// `OP_APPLY_OVERRIDE` flags.
 pub const OVR_RESTART: u64 = 1 << 0;
 
@@ -269,6 +289,11 @@ mod tests {
         assert_eq!(OP_APPLY_OVERRIDE, 17);
         assert_eq!(OP_CLEAR_OVERRIDE, 18);
         assert_eq!(OVR_RESTART, 1);
+        assert_eq!(OP_APPLY_MANIFEST, 19);
+        assert_eq!(OP_ROLLBACK_MANIFEST, 20);
+        assert_eq!(OP_MANIFEST_GEN, 21);
+        assert_eq!(OP_MANIFEST_READ, 22);
+        assert_eq!(APPLY_MANIFEST_RESTART, 1);
         assert_eq!(DEFAULT_MAX_RESTARTS, 5);
     }
 
