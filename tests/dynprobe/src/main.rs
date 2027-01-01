@@ -579,6 +579,29 @@ fn main() -> ! {
             put_hex_small(reset_addr);
             e::console_write(b"\n");
         }
+        // P2-6: IPC latency benchmark — N Call+Reply round trips to timerd
+        // (OP_NOW_NS=1) bracketed by timerd timestamps; prints ns/op.
+        {
+            const N: u64 = 2000;
+            let t0m = ipc::call(timer_ep, 1, &[], &[]);
+            let t0 = session::Reply(t0m.get(0)).value();
+            let mut acc = 0u64;
+            for _ in 0..N {
+                let m = ipc::call(timer_ep, 1, &[], &[]);
+                let r = session::Reply(m.get(0));
+                if r.is_err() { fail(b"bench timer call"); }
+                acc ^= r.value();
+            }
+            let t1m = ipc::call(timer_ep, 1, &[], &[]);
+            let t1 = session::Reply(t1m.get(0)).value();
+            let _ = acc;
+            let dt = t1.saturating_sub(t0);
+            let ns_op = if dt > 0 && N > 0 { dt / N } else { 0 };
+            e::console_write(b"[dynprobe] ipc bench n="); put_num(N);
+            e::console_write(b" total_ns="); put_num(dt);
+            e::console_write(b" ns_per_op="); put_num(ns_op);
+            e::console_write(b"\n");
+        }
         // P2-4: ACPI power-management status via the platform service.
         {
             let pslot2 = startup::cap_slot(8).unwrap_or(0);
