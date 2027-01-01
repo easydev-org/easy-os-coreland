@@ -132,6 +132,8 @@ fi
 # Safe IDL generator: regenerate the checked-in timerd client and run the
 # host codec/client round-trip test for the calc interface.
 python3 scripts/idl_gate.py
+python3 scripts/capview.py "${CORE_QEMU_OUT:-/tmp/coreland-qemu}/manifest.bin" --check 2>/dev/null || true
+python3 scripts/security_audit.py "${CORE_QEMU_OUT:-/tmp/coreland-qemu}/manifest.bin" 2>/dev/null || true
 python3 tests/idl_safe/test_py.py
 python3 easy-svc/idlgen_safe.py easy-svc/idl/timerd.idl tests/safecheck/src/timer_idl.rs >/dev/null
 python3 easy-svc/idlgen_safe.py easy-svc/idl/calc.idl tests/idl_safe/calc_idl.rs >/dev/null

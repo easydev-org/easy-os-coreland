@@ -190,17 +190,18 @@ fn main() -> ! {
         let ep = startup::cap_slot(0).unwrap_or(0);
         let reply = startup::cap_slot(1).unwrap_or(0);
         let lower_ep = startup::cap_slot(2).unwrap_or(0);
-        let lower_rep = startup::cap_slot(3).unwrap_or(0);
-        let shm_cap = startup::cap_slot(4).unwrap_or(0);
+        // Startup caps after the lower fs endpoint: shm Frame, ARENA_FRAMES
+        // arena Frames, paths Frame (no duplicate own_reply: P3-3 audit).
+        let shm_cap = startup::cap_slot(3).unwrap_or(0);
         // Map the shared frame (2 MiB) at SHM_VA; `frame_map` creates the
         // intermediate page tables as needed on all three architectures.
-        let paths_cap = startup::cap_slot(5 + ARENA_FRAMES).unwrap_or(0);
+        let paths_cap = startup::cap_slot(4 + ARENA_FRAMES).unwrap_or(0);
         if ep == 0 || reply == 0 || paths_cap == 0 {
             e::console_write(b"[vfsd] missing caps\n");
             e::exit(1);
         }
         for i in 0..ARENA_FRAMES {
-            let arena_cap = startup::cap_slot(5 + i).unwrap_or(0);
+            let arena_cap = startup::cap_slot(4 + i).unwrap_or(0);
             if arena_cap == 0 {
                 e::console_write(b"[vfsd] missing arena cap\n");
                 e::exit(1);
@@ -218,14 +219,14 @@ fn main() -> ! {
         let arena = core::slice::from_raw_parts_mut(ARENA_VA as *mut u8, ARENA_LEN);
         let paths = core::slice::from_raw_parts_mut(PATHS_VA as *mut u8, PATHS_LEN);
         let shm = if shm_cap != 0 { SHM_VA as *mut u8 } else { core::ptr::null_mut() };
-        let lower = IpcLower { ep: lower_ep, rep: lower_rep, shm, shm_cap };
+        let lower = IpcLower { ep: lower_ep, rep: 0, shm, shm_cap };
         let mut ov = vfsd::Overlay::new(lower, arena, paths);
         // Boot-time overlay restore (POSIX gap 10.2): if the lower persistent
         // filesystem has a saved overlay at /var/lib/easyos/upper.img, replay
         // it into this fresh overlay so writes survive a reboot.
         {
             let mut scratch = [0u8; 64 * 1024];
-            let mut lower_probe = IpcLower { ep: lower_ep, rep: lower_rep, shm, shm_cap };
+            let mut lower_probe = IpcLower { ep: lower_ep, rep: 0, shm, shm_cap };
             if lower_probe.stat(easy_svc::fs::persist::UPPER_PATH).is_ok() {
                 match ov.restore_from_lower(easy_svc::fs::persist::UPPER_PATH, &mut scratch) {
                     Ok(n) => {

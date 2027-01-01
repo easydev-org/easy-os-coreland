@@ -18,7 +18,6 @@ lib.mkService {
     { kind = "own_ep" },
     { kind = "own_reply" },
     { kind = "interface", kind_id = opts.lower_fs },
-    { kind = "own_reply" },
     { kind = "alloc_frame", bits = opts.shm_bits },
   ]
   @ std.array.generate (fun _i => { kind = "alloc_frame", bits = opts.arena_bits }) opts.arena_frames
