@@ -43,9 +43,15 @@ cfg = b'''{
 '''
 ents = [(b"/", 1, 0o040755, b""), (b"/bin", 1, 0o040755, b""), (b"/bin/reconfigured", 0, 0o100755, data),
         (b"/etc", 1, 0o040755, b""), (b"/etc/cube", 1, 0o040755, b""),
-        (b"/etc/cube/cmd", 0, 0o100644, b"/bin/reconfigured\x00--apply-manifest\x00--zone-plan\x003=timerd\x00"),
+        (b"/etc/cube/cmd", 0, 0o100644, b"/bin/reconfigured\x00--apply-manifest\x00--rollback-test\x00--zone-config-dir\x00/etc/easyos/zones\x00"),
         (b"/etc/easyos", 1, 0o040755, b""),
-        (b"/etc/easyos/configuration.ncl", 0, 0o100644, cfg)]
+        (b"/etc/easyos", 1, 0o040755, b""),
+        (b"/etc/easyos/configuration.ncl", 0, 0o100644, cfg),
+        (b"/etc/easyos/zones", 1, 0o040755, b""),
+        (b"/etc/easyos/zones/2.ncl", 0, 0o100644,
+         b'{ services = [ { name = "timerd", replicas = 2 } ] }\n'),
+        (b"/etc/easyos/zones/3.ncl", 0, 0o100644,
+         b'{ services = [ { name = "timerd" } ] }\n')]
 n = len(ents); table_off = 32
 path_off = (table_off + n * 24 + 7) & ~7
 paths_blob = bytearray(); poffs = []
@@ -101,7 +107,7 @@ let zoneprobe = import "$C/tests/zoneprobe/service.ncl" in
     linuxserver.apply { deps = ["vfsd", "displayd", "virtio-inputd", "netd", "memd"] },
     # zoned after linuxserver so its optional IF_RECONFIG resolves to the
     # shared evaluator endpoint.
-    zoned.apply { env = [ "ZONE_PLAN=idx=7;zone=plan-7;preset=vm;quota=3;services=;dma=;vm=1", "ZONE_RECONFIG_PLAN=3=timerd" ] },
+    zoned.apply { env = [ "ZONE_PLAN=idx=7;zone=plan-7;preset=vm;quota=3;services=;dma=;vm=1" ] },
     zoneprobe.apply { deps = ["zoned"] },
   ],
 }
@@ -109,6 +115,15 @@ NCL
 "$EM" "$OUT/manifest.bin" --nickel "$OUT/qemu_reconfig.ncl" --check "$OUT/elfs" 2>&1 | tail -1
 "$EM" "$OUT/manifest.bin" --nickel "$OUT/qemu_reconfig.ncl" --disk "$OUT/disk.img" --disk-blocks 262144 \
   --rootfs "$OUT/rootfs.img" --rootfs-service imagefsd "$OUT/elfs" >/dev/null 2>&1
+# Pad init ELF to a 4 KiB multiple (QEMU -initrd placement should not
+# overlap the ACPI table page at 0x3ffff000, see run_qemu.sh).
+python3 - "$OUT/elfs/init" <<'PYPAD'
+import sys
+p = sys.argv[1]
+d = open(p, "rb").read()
+pad = (-len(d)) % 4096
+if pad: open(p, "wb").write(d + b"\0" * pad)
+PYPAD
 cp "$K/build/kernel.elf" "$OUT/kernel.elf"
 echo "[5] run"
 ( cd "$OUT" && timeout 60 qemu-system-x86_64 \
@@ -119,8 +134,8 @@ echo "[5] run"
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -drive id=hd0,file=disk.img,if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -initrd elfs/init -kernel kernel.elf > serial.log 2>&1 || true )
-tr -d '\r' < "$OUT/serial.log" | grep -a -E 'reconfigured|RECONFIG|apply_manifest|restarting vmmd|restarted vmmd|ZONEPROBE|FAIL|panic' | tail -20
-if grep -aq 'RECONFIGURED_OK' "$OUT/serial.log" && grep -aq 'apply_manifest ok' "$OUT/serial.log" && grep -aq 'restarted vmmd' "$OUT/serial.log" && grep -aq 'ZONEPROBE_OK' "$OUT/serial.log"; then
+tr -d '\r' < "$OUT/serial.log" | grep -a -E 'reconfigured|RECONFIG|apply_manifest|restarting vmmd|restarted vmmd|ZONEPROBE|rollback|FAIL|panic' | tail -24
+if grep -aq 'RECONFIGURED_OK' "$OUT/serial.log" && grep -aq 'apply_manifest ok' "$OUT/serial.log" && grep -aq 'restarted vmmd' "$OUT/serial.log" && grep -aq 'ZONEPROBE_OK' "$OUT/serial.log" && grep -aq 'RECONFIG_ROLLBACK_OK' "$OUT/serial.log"; then
   echo "RECONFIG_SMOKE_PASS"
 else
   echo "RECONFIG_SMOKE_FAIL"; exit 1

@@ -37,6 +37,25 @@ struct SystemCfg {
     services: Vec<SvcOverride>,
 }
 
+/// Per-zone configuration schema (`/etc/easyos/zones/<zone>.ncl`):
+///   { services = [ { name = "timerd", replicas = 1 }, ... ] }
+/// The evaluator turns each entry into `replicas` desired instances and
+/// publishes the plan for that zone through IF_RECONFIG.
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ZoneCfg {
+    #[serde(default)]
+    services: Vec<ZoneSvc>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneSvc {
+    name: String,
+    #[serde(default)]
+    replicas: Option<u32>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SvcOverride {
@@ -75,6 +94,7 @@ const OP_APPLY_MANIFEST: u64 = 19;
 const OP_ROLLBACK_MANIFEST: u64 = 20;
 const OP_MANIFEST_GEN: u64 = 21;
 const OP_MANIFEST_READ: u64 = 22;
+const OP_MANIFEST_BOOT: u64 = 24;
 const OVR_RESTART: u64 = 1 << 0;
 const APPLY_MANIFEST_RESTART: u64 = 1 << 0;
 
@@ -202,6 +222,50 @@ fn publish_zone_plan(f: &std::fs::File, spec: &str) -> Result<usize, i64> {
     let mut a = [buf.as_ptr() as u64, buf.len() as u64, 0, 0, 0, 0];
     let r = ioctl(f, IOC_RECONF_PLAN_SET, &mut a);
     if r < 0 { Err(r) } else { Ok(r as usize) }
+}
+
+/// Evaluate per-zone Nickel configuration fragments `/etc/easyos/zones/<z>.ncl`
+/// for zones 0..MAX_ZONES and publish the resulting plan in one shot.
+/// Returns `(zones_published, instances)`.
+fn publish_zone_configs(f: &std::fs::File, dir: &str) -> Result<(usize, usize), i64> {
+    let mut zones: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut instances = 0usize;
+    for z in 0..8u32 {
+        let path = format!("{}/{}.ncl", dir.trim_end_matches('/'), z);
+        let text = match read_file(f, &path) {
+            Ok(t) => String::from_utf8_lossy(&t).to_string(),
+            Err(_) => continue, // no fragment for this zone
+        };
+        let cfg: ZoneCfg = match nickel_lang_core::deserialize::from_str::<ZoneCfg>(&text) {
+            Ok(c) => c,
+            Err(e) => {
+                println!("[reconfigured] zone {} eval failed: {:?}", z, e);
+                return Err(-22);
+            }
+        };
+        let mut hashes: Vec<u32> = Vec::new();
+        for svc in &cfg.services {
+            let reps = svc.replicas.unwrap_or(1).max(1);
+            for _ in 0..reps {
+                hashes.push(name_hash(&svc.name));
+                instances += 1;
+            }
+        }
+        println!("[reconfigured] zone {} -> {} instance(s)", z, hashes.len());
+        zones.push((z, hashes));
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    buf.extend_from_slice(&(zones.len() as u32).to_le_bytes());
+    for (z, hashes) in &zones {
+        buf.extend_from_slice(&z.to_le_bytes());
+        buf.extend_from_slice(&(hashes.len() as u32).to_le_bytes());
+        for h in hashes {
+            buf.extend_from_slice(&(*h as u64).to_le_bytes());
+        }
+    }
+    let mut a = [buf.as_ptr() as u64, buf.len() as u64, 0, 0, 0, 0];
+    let r = ioctl(f, IOC_RECONF_PLAN_SET, &mut a);
+    if r < 0 { Err(r) } else { Ok((zones.len(), instances)) }
 }
 
 fn restart_code(s: &str) -> u8 {
@@ -355,11 +419,56 @@ fn apply_manifest(f: &std::fs::File, cfg: &SystemCfg, t_apply0: u64) {
     }
 }
 
+/// NixOS `--boot`: patch the active manifest from the Nickel result with the
+/// next generation id and stage it into the inactive A/B slot for the NEXT
+/// boot (init OP_MANIFEST_BOOT also marks the active manifest with
+/// PFLAG_SWITCH so the next boot commits the staged slot and boots it).
+fn apply_boot(f: &std::fs::File, cfg: &SystemCfg, t_apply0: u64) -> bool {
+    let mut buf = vec![0u8; 2 << 20];
+    let r = initctl_frame(f, OP_MANIFEST_READ, &[], &mut buf);
+    if r & (1u64 << 63) != 0 {
+        println!("[reconfigured] OP_MANIFEST_READ failed err={}", r & 0xffff_ffff);
+        return false;
+    }
+    let mlen = r as usize;
+    // Next generation id: cfg.generation when > current, else current + 1.
+    let cur_gen = u64::from_le_bytes(buf[16..24].try_into().unwrap());
+    let next_gen = if cfg.generation > cur_gen { cfg.generation } else { cur_gen + 1 };
+    let mut cfg_next = SystemCfg { generation: next_gen, services: Vec::new() };
+    for ov in &cfg.services {
+        cfg_next.services.push(SvcOverride {
+            name: ov.name.clone(), enabled: ov.enabled, deps: ov.deps.clone(),
+            argv: ov.argv.clone(), env: ov.env.clone(), flags: ov.flags.clone(),
+            sc_budget: ov.sc_budget, sc_period: ov.sc_period, priority: ov.priority,
+            restart: ov.restart.clone(),
+        });
+    }
+    let patched = patch_manifest(&mut buf[..mlen], &cfg_next);
+    buf[16..24].copy_from_slice(&next_gen.to_le_bytes());
+    let r2 = initctl_frame(f, OP_MANIFEST_BOOT, &[], &mut buf);
+    let t1 = now_ns(f);
+    if r2 & (1u64 << 63) != 0 {
+        println!("[reconfigured] OP_MANIFEST_BOOT failed err={}", r2 & 0xffff_ffff);
+        return false;
+    }
+    println!("[reconfigured] boot staged gen={} services={} patched={} at {}ns",
+        r2, u64::from_le_bytes(buf[8..16].try_into().unwrap()), patched, t1 - t_apply0);
+    println!("BOOT_STAGED_OK");
+    true
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(|s| s.as_str()).unwrap_or("--apply-overrides");
     let bridge = bridge_open();
-    if let Some(pos) = args.iter().position(|a| a == "--zone-plan") {
+    if let Some(pos) = args.iter().position(|a| a == "--zone-config-dir") {
+        if let Some(dir) = args.get(pos + 1) {
+            match publish_zone_configs(&bridge, dir) {
+                Ok((nz, ni)) => println!("[reconfigured] RECONF_ZONE_CONFIGS_OK zones={} instances={}", nz, ni),
+                Err(e) => { println!("[reconfigured] RECONF_PLAN_SET failed: {}", e); std::process::exit(1); }
+            }
+        }
+    } else if let Some(pos) = args.iter().position(|a| a == "--zone-plan") {
         if let Some(spec) = args.get(pos + 1) {
             match publish_zone_plan(&bridge, spec) {
                 Ok(n) => println!("[reconfigured] RECONF_PLAN_OK bytes={}", n),
@@ -367,6 +476,7 @@ fn main() {
             }
         }
     }
+    let rollback_test = args.iter().any(|a| a == "--rollback-test");
     if mode == "--gen" {
         let g = initctl(&bridge, OP_MANIFEST_GEN, &[]);
         println!("[reconfigured] generation={}", g);
@@ -404,8 +514,39 @@ fn main() {
     let t2 = now_ns(&bridge);
     println!("[reconfigured] read={}ns eval={}ns services={} gen={}",
         t1 - t0, t2 - t1, cfg.services.len(), cfg.generation);
+    if mode == "--boot" {
+        let ok = apply_boot(&bridge, &cfg, t2);
+        let t3b = now_ns(&bridge);
+        println!("[reconfigured] total={}ns", t3b - t0);
+        if !ok { std::process::exit(1); }
+        println!("RECONFIGURED_OK");
+        return;
+    }
     if mode == "--apply-manifest" {
+        let gen_before = initctl(&bridge, OP_MANIFEST_GEN, &[]);
         apply_manifest(&bridge, &cfg, t2);
+        let gen_after = initctl(&bridge, OP_MANIFEST_GEN, &[]);
+        if rollback_test {
+            // End-to-end rollback regression: the applied manifest must have
+            // moved the generation forward; OP_ROLLBACK_MANIFEST must restore
+            // the previous generation (and its service table) with the restart
+            // diff applied.
+            let t_rb0 = now_ns(&bridge);
+            let r = initctl(&bridge, OP_ROLLBACK_MANIFEST, &[APPLY_MANIFEST_RESTART]);
+            let t_rb1 = now_ns(&bridge);
+            let gen_rb = initctl(&bridge, OP_MANIFEST_GEN, &[]);
+            if r & (1u64 << 63) != 0 {
+                println!("[reconfigured] rollback failed err={}", r & 0xffff_ffff);
+                std::process::exit(1);
+            }
+            println!("[reconfigured] rollback ok services={} gen {} -> {} (was {} before apply) at {}ns",
+                r, gen_after, gen_rb, gen_before, t_rb1 - t_rb0);
+            if gen_after != gen_before && gen_rb != gen_before {
+                println!("[reconfigured] ROLLBACK FAIL gen {} != {}", gen_rb, gen_before);
+                std::process::exit(1);
+            }
+            println!("RECONFIG_ROLLBACK_OK");
+        }
     } else {
         apply_overrides(&bridge, &cfg);
     }

@@ -118,10 +118,18 @@ fn main() -> ! {
         if call(ctl, zone::OP_RECONFIG, 3, &[]).errno() != easy_svc::errno::EACCES {
             fail(b"non-admin reconfig allowed");
         }
-        let r = call(admin, zone::OP_RECONFIG, 3, &[]);
-        if r.is_err() { fail(b"OP_RECONFIG"); }
-        let v = r.value();
-        let sp = v & 0xffff; let kl = (v >> 16) & 0xffff;
+        // The shared evaluator (reconfigured) publishes its per-zone plan
+        // asynchronously through linuxserver: retry the reconcile until the
+        // plan for zone 3 is visible (spawned == 1).
+        let mut sp = 0u64; let mut kl = 0u64;
+        for _ in 0..4000 {
+            let r = call(admin, zone::OP_RECONFIG, 3, &[]);
+            if r.is_err() { fail(b"OP_RECONFIG"); }
+            let v = r.value();
+            sp = v & 0xffff; kl = (v >> 16) & 0xffff;
+            if sp != 0 || kl != 0 { break; }
+            unsafe { e::yield_now(); }
+        }
         if sp != 1 || kl != 0 {
             e::console_write(b"[zoneprobe] reconfig spawned="); put_num(sp);
             e::console_write(b" killed="); put_num(kl);
@@ -133,6 +141,34 @@ fn main() -> ! {
         let v2 = r2.value();
         if (v2 & 0xffff) != 0 || ((v2 >> 16) & 0xffff) != 0 { fail(b"OP_RECONFIG not idempotent"); }
         if call(admin, zone::OP_DESTROY_ZONE, 3, &[]).is_err() { fail(b"DESTROY_ZONE 3"); }
+        // Per-zone configuration fragments: zone 2 may have its own desired
+        // plan (replicas = 2 in the evaluator's zone-2 configuration). When no
+        // plan exists for zone 2 (static fallback in run_qemu) this reconciles
+        // to 0 instances and reports spawned=0.
+        let mut z2sp = 0u64; let mut z2kl = 0u64;
+        for _ in 0..20000 {
+            let r = call(admin, zone::OP_RECONFIG, 2, &[]);
+            if r.is_err() { fail(b"OP_RECONFIG zone 2"); }
+            let v = r.value();
+            z2sp = v & 0xffff; z2kl = (v >> 16) & 0xffff;
+            if z2sp != 0 || z2kl != 0 { break; }
+            unsafe { e::yield_now(); }
+        }
+        e::console_write(b"[zoneprobe] zone2 spawned="); put_num(z2sp);
+        e::console_write(b" killed="); put_num(z2kl);
+        e::console_write(b"\n");
+        if z2sp == 2 {
+            // The evaluator's zone-2 fragment requests 2 replicas: idempotent
+            // second reconcile and destroy cleanup.
+            let r2 = call(admin, zone::OP_RECONFIG, 2, &[]);
+            if r2.is_err() { fail(b"OP_RECONFIG zone 2 #2"); }
+            let v2 = r2.value();
+            if (v2 & 0xffff) != 0 || ((v2 >> 16) & 0xffff) != 0 { fail(b"OP_RECONFIG zone 2 not idempotent"); }
+            if call(admin, zone::OP_DESTROY_ZONE, 2, &[]).is_err() { fail(b"DESTROY_ZONE 2"); }
+            // Give the killed instances a moment to be reaped before the VM
+            // checks (the dynamic spawn table is shared).
+            for _ in 0..2000 { unsafe { e::yield_now(); } }
+        }
         e::console_write(b"[zoneprobe] reconfigure plan ok\n");
         // P1.2 IOMMU domain x zone: bind a DMA domain (rid) to zone 2, then
         // destroy the zone. On a platform with an IOMMU the platformd

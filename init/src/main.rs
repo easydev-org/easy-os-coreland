@@ -47,6 +47,12 @@ const CAND_MANIFEST_VA: u64 = 0x91_0000_0000;
 const PREV_MANIFEST_VA: u64 = 0x31_4000_0000;
 #[cfg(not(target_arch = "riscv64"))]
 const PREV_MANIFEST_VA: u64 = 0x91_4000_0000;
+/// Scratch VA of the rollback copy (the previous manifest copied here before
+/// apply_manifest saves the outgoing active manifest into PREV).
+#[cfg(target_arch = "riscv64")]
+const ROLLBACK_TMP_VA: u64 = 0x31_6000_0000;
+#[cfg(not(target_arch = "riscv64"))]
+const ROLLBACK_TMP_VA: u64 = 0x91_6000_0000;
 
 /// Embedded manifest frame VA (the kernel maps root-task frames at fixed VAs
 /// only for the bootinfo page; a manifest frame is handed to init as a
@@ -100,6 +106,9 @@ static mut NIFACES: usize = 0;
 static mut ACTIVE_MANIFEST_LEN: usize = 0;
 static mut PREV_MANIFEST_LEN: usize = 0;
 static mut ACTIVE_MANIFEST_GEN: u64 = 0;
+/// Current boot slot/generation for OP_MANIFEST_BOOT (active slot at boot).
+static mut BOOT_SLOT: u8 = 1;
+static mut BOOT_GEN: u64 = 0;
 /// True when the runtime-manifest frames were allocated (after boot).
 static mut MANIFEST_FRAME_READY: bool = false;
 /// Block device handle for image re-loading during OP_APPLY_MANIFEST. Kept
@@ -2936,6 +2945,101 @@ unsafe fn manifest_len(va: usize) -> usize {
     (end + 7) & !7
 }
 
+/// Find the IF_STORE (kind 15) provider endpoint registered by `stored`.
+unsafe fn store_ep_slot() -> u64 {
+    for j in 0..NIFACES {
+        if IFACES[j].kind == easy_svc::proto::IF_STORE { return IFACES[j].ep_slot; }
+    }
+    0
+}
+
+/// Send one IF_STORE request and return the single reply word (bit63 = err).
+unsafe fn store_call(ep: u64, op: u32, words: &[u64]) -> u64 {
+    let m = easy_svc::ipc::call(ep, op as u64, words, &[]);
+    m.get(0)
+}
+
+/// Stage `payload` into A/B boot `slot` as `generation` through `stored`'s
+/// OP_GEN_STAGE (chunked to fit init's 16-word control message).
+unsafe fn stage_via_store(ep: u64, gen: u64, slot: u8, payload: &[u8]) -> bool {
+    const CHUNK: usize = 11 * 8; // 5 header words + 11 data words = 16
+    let total = payload.len();
+    let mut off = 0usize;
+    while off < total {
+        let n = (total - off).min(CHUNK);
+        let nw = (n + 7) / 8;
+        let mut w = [0u64; 16];
+        w[0] = gen; w[1] = off as u64; w[2] = total as u64; w[3] = slot as u64; w[4] = nw as u64;
+        let mut b = [0u8; CHUNK];
+        b[..n].copy_from_slice(&payload[off..off + n]);
+        for k in 0..nw {
+            w[5 + k] = u64::from_le_bytes(b[k * 8..k * 8 + 8].try_into().unwrap());
+        }
+        let r = store_call(ep, easy_svc::store::OP_GEN_STAGE, &w[..5 + nw]);
+        if r & (1u64 << 63) != 0 { return false; }
+        off += n;
+    }
+    true
+}
+
+/// Write `cand_va` (EASYSVM3 bytes) as the NEXT-BOOT generation into the
+/// inactive A/B slot and mark the active slot's manifest with PFLAG_SWITCH.
+/// Staging goes through `stored`'s IF_STORE endpoint (OP_GEN_STAGE), because
+/// the virtio-blk device is owned by `stored` after boot. The staged slot
+/// becomes current only when the next boot sees the switch flag (the single
+/// CRC-protected current-sector rewrite is the commit point). Returns the
+/// staged generation, or a negative errno.
+unsafe fn stage_next_boot_manifest(cand_va: usize) -> i64 {
+    if rd64(cand_va, 0) != manifest::MAGIC { return -22; }
+    let new_gen = rd64(cand_va, 16);
+    let active_gen = BOOT_GEN;
+    let active_slot = BOOT_SLOT;
+    if new_gen <= active_gen { return -22; }
+    let clen = manifest_len(cand_va);
+    if clen == 0 || clen > (2 << 20) { return -22; }
+    let ep = store_ep_slot();
+    if ep == 0 { return -38; } // no stored service: ENOSYS
+    let other = active_slot ^ 1;
+    let cand = core::slice::from_raw_parts(cand_va as *const u8, clen);
+    if !stage_via_store(ep, new_gen, other, cand) { return -5; }
+    // Mark the ACTIVE manifest with PFLAG_SWITCH so the next boot switches to
+    // the staged slot.
+    let alen = ACTIVE_MANIFEST_LEN;
+    if alen == 0 || alen > (2 << 20) { return -22; }
+    // Stage the active manifest with PFLAG_SWITCH set (single 88-byte data
+    // pieces inside the 16-word init control message; no large stack buffer —
+    // init's stack is 2 MiB and a 2 MiB array would overflow it at the first
+    // OP_PUBLISH_IF call when inlined into the supervisor loop).
+    {
+        let mut off = 0usize;
+        while off < alen {
+            let m = (alen - off).min(88);
+            let mut bb = [0u8; 88];
+            let src = core::slice::from_raw_parts(MANIFEST_VA as *const u8, alen);
+            bb[..m].copy_from_slice(&src[off..off + m]);
+            if off == 0 && m >= 28 {
+                let mut hdr = [0u8; 32];
+                hdr[..m.min(32)].copy_from_slice(&bb[..m.min(32)]);
+                let f = manifest::boot_flags(&hdr) | manifest::PFLAG_SWITCH;
+                manifest::set_boot_flags(&mut hdr, f);
+                bb[..m.min(32)].copy_from_slice(&hdr[..m.min(32)]);
+            }
+            let mnw = (m + 7) / 8;
+            let mut w2 = [0u64; 16];
+            w2[0] = active_gen; w2[1] = off as u64; w2[2] = alen as u64;
+            w2[3] = active_slot as u64; w2[4] = mnw as u64;
+            for k in 0..mnw { w2[5 + k] = u64::from_le_bytes(bb[k * 8..k * 8 + 8].try_into().unwrap()); }
+            let r = store_call(ep, easy_svc::store::OP_GEN_STAGE, &w2[..5 + mnw]);
+            if r & (1u64 << 63) != 0 { return -5; }
+            off += m;
+        }
+    }
+    e::console_write(b"[init] manifest_boot: staged gen="); put_num(new_gen);
+    e::console_write(b" slot="); put_num(other as u64);
+    e::console_write(b" (switch on next boot)\n");
+    new_gen as i64
+}
+
 unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64]) -> usize {
     let arg = if words.is_empty() { 0 } else { words[0] };
     match op as u32 {
@@ -3065,10 +3169,15 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
         }
         initctl::OP_ROLLBACK_MANIFEST => {
             // Roll back to the previous manifest (PREV_MANIFEST_VA), same diff
-            // semantics; flags in word1.
+            // semantics; word0 = flags. The candidate is copied to the scratch
+            // CAND frame first: apply_manifest() saves the outgoing active
+            // manifest into PREV, which would otherwise overwrite the source
+            // being applied when candidate == PREV (rollback became a no-op).
             let flags = if !words.is_empty() { words[0] } else { 0 };
             if PREV_MANIFEST_LEN == 0 { out[0] = reply_err(ENOENT_ERR); return 1; }
-            let r = apply_manifest(PREV_MANIFEST_VA as usize, flags);
+            let n = PREV_MANIFEST_LEN.min(2 << 20);
+            core::ptr::copy_nonoverlapping(PREV_MANIFEST_VA as *const u8, ROLLBACK_TMP_VA as *mut u8, n);
+            let r = apply_manifest(ROLLBACK_TMP_VA as usize, flags);
             if r < 0 { out[0] = reply_err((-r) as u64); } else { out[0] = reply_result(Ok(r as u64)); }
             1
         }
@@ -3120,6 +3229,25 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
         }
         initctl::OP_MANIFEST_GEN => {
             out[0] = reply_result(Ok(ACTIVE_MANIFEST_GEN));
+            1
+        }
+        initctl::OP_MANIFEST_BOOT => {
+            // Stage the next-generation manifest for the NEXT boot (NixOS
+            // `--boot`): the caller passes a Frame with the candidate EASYSVM3
+            // bytes (generation > active). init writes it into the inactive
+            // A/B slot and marks the *active* manifest with PFLAG_SWITCH so the
+            // next boot commits the staged slot and boots it. Only possible
+            // while init still owns the virtio-blk device (before `stored` is
+            // spawned); afterwards returns ENOSYS.
+            let fcap = caps_in.first().copied().unwrap_or(0);
+            if fcap == 0 { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let mut staged: i64 = -22;
+            let mapped = with_frame_map(fcap, CAND_MANIFEST_VA, false, |va| {
+                staged = stage_next_boot_manifest(va as usize);
+            });
+            if !mapped { out[0] = reply_err(EINVAL_ERR); return 1; }
+            if staged < 0 { out[0] = reply_err((-staged) as u64); }
+            else { out[0] = reply_result(Ok(staged as u64)); }
             1
         }
         initctl::OP_MANIFEST_READ => {
@@ -3413,7 +3541,7 @@ fn main() -> ! {
             None => { e::console_write(b"[init] no store disk superblock\n"); e::exit(1); }
         };
         let boot = easy_svc::store::Boot::new(&layout);
-        let (cur_gen, cur_slot) = match boot.current(&mut dev) {
+        let (mut cur_gen, mut cur_slot) = match boot.current(&mut dev) {
             Some(v) => v,
             None => { e::console_write(b"[init] no active disk generation\n"); e::exit(1); }
         };
@@ -3438,21 +3566,31 @@ fn main() -> ! {
         e::console_write(b"\n");
         let va = DISK_MANIFEST_VA as usize;
         MANIFEST_VA = va as u64;
-        let (n, generation, _is_v3) = match parse(va) {
-            Some(v) => v, None => { e::console_write(b"[init] bad manifest\n"); e::exit(1); }
-        };
-        MANIFEST_N = n;
         let mflags = manifest::boot_flags(&mbuf[..mlen]);
         if (mflags & manifest::PFLAG_SWITCH) != 0 {
             let other = cur_slot ^ 1;
             if let Some((og, _, ok)) = boot.read_slot(&mut dev, other) {
                 if ok && boot.commit(&mut dev, og, other) {
+                    let (_, og2, _) = parse(va).unwrap_or((0, og, true));
                     e::console_write(b"[init] generation switch: ");
-                    put_num(generation); e::console_write(b" -> "); put_num(og);
+                    put_num(og2); e::console_write(b" -> "); put_num(og);
                     e::console_write(b" (slot "); put_num(other as u64); e::console_write(b")\n");
+                    // Activate the staged generation's manifest itself: re-read
+                    // the newly committed slot into the manifest frame and
+                    // re-parse it before spawning any service.
+                    if let Some((_, _nlen)) = boot.read_payload(&mut dev, other, mbuf) {
+                        cur_slot = other;
+                        cur_gen = og;
+                    }
                 }
             }
         }
+        let (n, generation, _is_v3) = match parse(va) {
+            Some(v) => v, None => { e::console_write(b"[init] bad manifest\n"); e::exit(1); }
+        };
+        MANIFEST_N = n;
+        BOOT_SLOT = cur_slot;
+        BOOT_GEN = cur_gen;
         e::console_write(b"[init] manifest parsed, generation=");
         put_num(generation);
         e::console_write(b" services=");
@@ -3473,6 +3611,12 @@ fn main() -> ! {
                 && caps::frame_map(pc, e::SELF_VSPACE, PREV_MANIFEST_VA, e::CAP_READ_WRITE, 0).is_ok()
             {
                 PREV_MANIFEST_LEN = 0;
+            }
+            let rf = match alloc_init_frame(21) { Some(f) => f, None => { e::console_write(b"[init] rollback tmp frame failed\n"); e::exit(1); } };
+            let rc = caps::alloc_slot();
+            if e::cnode_copy(rc, e::ROOT_DEPTH as u64, e::SELF_CNODE, rf, e::ROOT_DEPTH as u64,
+                             e::CAP_READ | e::CAP_WRITE, e::SELF_CNODE).is_ok() {
+                let _ = caps::frame_map(rc, e::SELF_VSPACE, ROLLBACK_TMP_VA, e::CAP_READ_WRITE, 0);
             }
         }
 

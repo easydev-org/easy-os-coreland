@@ -119,6 +119,14 @@ pub const OP_MANIFEST_READ: u32 = 22;
 /// declared later (or restarted via OP_APPLY_MANIFEST/OP_RESTART) resolve it
 /// through interface kind -> endpoint. Returns 1 on success.
 pub const OP_PUBLISH_IF: u32 = 23;
+/// Stage a patched next-generation manifest into the inactive A/B boot slot
+/// so the *next* boot switches to it (NixOS `--boot`): word0 = flags;
+/// extra cap 0 = Frame with the next-generation EASYSVM3 bytes. init stages
+/// the active manifest with `PFLAG_SWITCH` set back into its own slot and the
+/// candidate (generation > current) into the inactive slot. The commit point
+/// is the boot-time switch in init (single CRC-protected current-sector
+/// rewrite). Reply = staged generation, or errno.
+pub const OP_MANIFEST_BOOT: u32 = 24;
 /// `OP_APPLY_MANIFEST` flags: restart services whose configuration changed.
 pub const APPLY_MANIFEST_RESTART: u64 = 1 << 0;
 /// `OP_APPLY_OVERRIDE` flags.
@@ -300,6 +308,7 @@ mod tests {
         assert_eq!(OP_MANIFEST_GEN, 21);
         assert_eq!(OP_MANIFEST_READ, 22);
         assert_eq!(OP_PUBLISH_IF, 23);
+        assert_eq!(OP_MANIFEST_BOOT, 24);
         assert_eq!(APPLY_MANIFEST_RESTART, 1);
         assert_eq!(DEFAULT_MAX_RESTARTS, 5);
     }

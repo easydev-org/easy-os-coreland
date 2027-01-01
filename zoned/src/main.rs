@@ -157,6 +157,9 @@ fn parse_zone_plan(buf: &[u8]) -> ([PlanZone; 8], usize) {
 }
 
 struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, vmm: VmmOps, admin: bool,
+    /// Guest RAM pages requested per zone (for transparent VM re-creation after
+    /// the vmmd backend restarted and lost its VM table).
+    vm_pages: [u32; 8],
     /// Optional IF_RECONFIG endpoint (shared configuration evaluator, P0-2).
     reconf_ep: u64,
     /// Static per-zone desired plans (`ZONE_RECONFIG_PLAN` startup env) used
@@ -189,6 +192,7 @@ impl ZoneSrv {
             if z.vm_pages != 0 && self.vmm.ping() {
                 if let Ok(vm) = self.vmm.create(z.vm_pages as u64) {
                     let _ = self.mgr.set_zone_vm(zid, vm);
+                    self.vm_pages[zid] = z.vm_pages;
                 }
             }
             applied += 1;
@@ -260,11 +264,15 @@ impl Server for ZoneSrv {
             }
             zone::OP_RECONFIG => {
                 if !admin { return reply(Err(errno::EACCES)); }
-                // Re-read the optional IF_RECONFIG slot: the shared evaluator
-                // may have published its endpoint after zoned was spawned
-                // (init OP_PUBLISH_IF fills slot 16+5 in place).
-                let slot5 = startup::cap_slot(5).unwrap_or(0);
-                if slot5 != 0 && unsafe { e::debug_cap_identify(slot5) } != 0 { self.reconf_ep = slot5; }
+                // The shared evaluator may publish its IF_RECONFIG endpoint
+                // after zoned was spawned: init OP_PUBLISH_IF backfills the
+                // declared requirement's CSpace slot (16 + index = 16+5 = 21).
+                // The startup page is a spawn-time snapshot (null cap), so
+                // probe the live CSpace slot instead.
+                if self.reconf_ep == 0 {
+                    let s = 16u64 + 5u64;
+                    if unsafe { e::debug_cap_identify(s) } == 4 /* endpoint cap */ { self.reconf_ep = s; }
+                }
                 let z = req.word(0) as usize;
                 if z >= easy_svc::zone::MAX_ZONES { return reply(Err(errno::EINVAL)); }
                 // Desired service set for this zone: from the shared evaluator
@@ -361,9 +369,10 @@ impl Server for ZoneSrv {
                 let zone = req.word(0) as usize;
                 if zone >= easy_svc::zone::MAX_ZONES { return reply(Err(errno::EINVAL)); }
                 if !self.vmm.ping() { return reply(Err(errno::ENOSYS)); }
-                match self.vmm.create(req.word(1).max(1)) {
+                let pages = req.word(1).max(1) as u32;
+                match self.vmm.create(pages as u64) {
                     Ok(vm) => match self.mgr.set_zone_vm(zone, vm) {
-                        Ok(()) => reply(Ok(vm)),
+                        Ok(()) => { self.vm_pages[zone] = pages; reply(Ok(vm)) },
                         Err(er) => reply(Err(er)),
                     },
                     Err(er) => reply(Err(er)),
@@ -377,7 +386,28 @@ impl Server for ZoneSrv {
                 let zone = req.word(0) as usize;
                 let vm = self.mgr.zone_vm(zone);
                 if vm == u64::MAX { return reply(Err(errno::ENOENT)); }
-                reply(self.vmm.run(vm, req.word(1)))
+                let rip = req.word(1);
+                // vmmd exit reasons are 16-bit (cpuid=10, hlt=12, ...); a
+                // return above that (u64::MAX / REPLY_VALUE_MASK) is the
+                // "stale VM index" sentinel after a vmmd restart.
+                match self.vmm.run(vm, rip) {
+                    Ok(v) if v <= 0xffffu64 => reply(Ok(v)),
+                    // vmmd returns u64::MAX for a missing/stale VM (e.g. after
+                    // vmmd itself was restarted by OP_APPLY_MANIFEST, its VM
+                    // table is empty): transparently re-create the zone's VM
+                    // with the remembered RAM size and run again.
+                    Ok(_) | Err(_) if self.vm_pages[zone] != 0 && self.vmm.ping() => {
+                        match self.vmm.create(self.vm_pages[zone] as u64) {
+                            Ok(new_vm) => {
+                                let _ = self.mgr.set_zone_vm(zone, new_vm);
+                                reply(self.vmm.run(new_vm, rip))
+                            }
+                            Err(er) => reply(Err(er)),
+                        }
+                    }
+                    Ok(v) => reply(Ok(v)),
+                    Err(er) => reply(Err(er)),
+                }
             }
             zone::OP_ZONE_VM_DESTROY => {
                 // word0 = zone: destroy its VM and clear the binding.
@@ -440,6 +470,7 @@ fn main() -> ! {
         let mut srv = ZoneSrv { mgr: ZoneMgr::new(), ops: InitOps { ep: ctl_ep },
                                 plat: PlatOps { ep: plat_ep }, vmm: VmmOps { ep: vmm_ep },
                                 reconf_ep, reconf_static: [0u8; 256],
+                                vm_pages: [0; 8],
                                 admin: false,
                                 zone_sig: [easy_svc::signal::SignalSet::new(); 8] };
         // P0: execute the zone plan from the ZONE_PLAN startup env (generated
