@@ -22,7 +22,10 @@
 //!   * [`handle`] — [`HandleTable`]: dense reusable ids + dup/close/flags
 //!     (Linux fds, Windows HANDLEs, Mach ports);
 //!   * [`wait`]   — [`WaitSet`]/[`WaitQueue`]/[`WaitBackend`]: object waits
-//!     (epoll/kqueue/evport/IOCP) over a common park/wake/deadline model.
+//!     (epoll/kqueue/evport/IOCP) over a common park/wake/deadline model;
+//!   * [`personality`] — [`Personality`]/[`EventLoop`]: the ABI boundary a
+//!     lator implements (syscall dispatch, fault handling, parked deadlines,
+//!     waiter polling) and the runtime's fault-endpoint loop skeleton.
 //!
 //! What stays in each server: the ABI itself (syscall numbers, fd tables,
 //! signal/epoll/kqueue semantics, struct layouts, ELF interpreter paths).
@@ -36,6 +39,7 @@ pub mod sync;
 pub mod backend;
 pub mod fault;
 pub mod handle;
+pub mod personality;
 pub mod wait;
 pub mod ctx;
 pub mod mem;
@@ -45,4 +49,5 @@ pub mod timer;
 pub use backend::{backend, set_backend, GuestBackend, TlsReg};
 pub use fault::{FaultAction, FaultEvent, FaultPolicy};
 pub use handle::HandleTable;
+pub use personality::{classify_fault, Event, EventLoop, FaultKind, Outcome, Personality};
 pub use wait::{WaitBackend, WaitOutcome, WaitQueue, WaitSet, Waiter};
