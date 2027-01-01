@@ -44,6 +44,7 @@ members = [
     "tests/zoneprobe",
     "tests/zonepolicyprobe",
     "tests/unixprobe",
+    "tests/zonepolicyd",
     "tests/poweroff",
     "tests/archprobe",
     "tests/persistprobe",

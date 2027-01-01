@@ -543,6 +543,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "zonepolicyd"
+version = "0.1.0"
+dependencies = [
+ "easy-alloc",
+ "easy-svc",
+ "easy-zone",
+ "easyrt",
+ "zone-policy",
+]
+
+[[package]]
 name = "zonepolicyprobe"
 version = "0.1.0"
 dependencies = [

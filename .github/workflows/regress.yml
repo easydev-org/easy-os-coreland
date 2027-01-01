@@ -21,8 +21,9 @@ name: regress
 #   coreland-smoke (coreland-smokes):
 #     * tests/minix_smoke.sh (fs-minix writable + OP_CHMOD),
 #       tests/poweroff_smoke.sh (ACPI S5 power-off),
-#       tests/unix_smoke.sh (AF_UNIX socketpair + SCM_RIGHTS) and
-#       tests/no_vmm_smoke.sh (zoned without vmmd, optional IF_VMM) on microvm
+#       tests/unix_smoke.sh (AF_UNIX socketpair + SCM_RIGHTS),
+#       tests/no_vmm_smoke.sh (zoned without vmmd, optional IF_VMM) and
+#       tests/zonepolicyd_smoke.sh (resident zone-policy reconcile daemon) on microvm
 #
 # The older multi-arch/base-linux jobs that referenced scripts from a previous
 # repository layout (tests/run_regress*.sh, tests/base_linux_*.sh) were removed
@@ -287,6 +288,16 @@ jobs:
           bash tests/no_vmm_smoke.sh 2>&1 | tee "${{ github.workspace }}/coreland-no-vmm.log"
           grep -q "NO_VMM_SMOKE_PASS" "${{ github.workspace }}/coreland-no-vmm.log"
 
+      - name: resident zone-policy reconcile daemon smoke (zonepolicyd)
+        env:
+          EASY_KERNEL: ${{ github.workspace }}/easy-os-kernel
+          CORE_QEMU_OUT: /tmp/coreland-zonepolicyd
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd easy-os-coreland
+          bash tests/zonepolicyd_smoke.sh 2>&1 | tee "${{ github.workspace }}/coreland-zonepolicyd.log"
+          grep -q "ZONEPOLICYD_SMOKE_PASS" "${{ github.workspace }}/coreland-zonepolicyd.log"
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -297,10 +308,12 @@ jobs:
             coreland-poweroff.log
             coreland-unix.log
             coreland-no-vmm.log
+            coreland-zonepolicyd.log
             /tmp/coreland-minix/serial.log
             /tmp/coreland-poweroff/serial.log
             /tmp/coreland-unix/serial.log
             /tmp/coreland-no-vmm/serial.log
+            /tmp/coreland-zonepolicyd/serial.log
           if-no-files-found: ignore
 
   coreland-persist:
