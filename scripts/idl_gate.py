@@ -37,6 +37,14 @@ for f in sorted(os.listdir(IDL_DIR)):
         pass
     if "pub struct" not in code or "Client" not in code:
         problems.append(f"{f}: generated code has no typed client")
+    # P3-2: the Python binding generator must also accept every .idl.
+    py = os.path.join(tempfile.mkdtemp(prefix="idl_py_"), f + ".py")
+    rp = subprocess.run([sys.executable, os.path.join(ROOT, "easy-svc", "idlgen_py.py"), src, py],
+                        capture_output=True, text=True)
+    if rp.returncode != 0:
+        problems.append(f"{f}: python generator failed: {rp.stderr.strip()[:120]}")
+    elif not os.path.exists(py) or "class " not in open(py).read():
+        problems.append(f"{f}: python binding has no client class")
     try:
         os.remove(out)
     except OSError:
