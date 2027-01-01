@@ -139,6 +139,12 @@ impl WaitQueue {
         best
     }
 
+    /// True when `tid` is parked.
+    pub fn contains(&self, tid: u64) -> bool { self.waiters.iter().any(|w| w.tid == tid) }
+
+    /// The waiter for `tid`, if parked.
+    pub fn get(&self, tid: u64) -> Option<Waiter> { self.waiters.iter().find(|w| w.tid == tid).copied() }
+
     pub fn len(&self) -> usize { self.waiters.len() }
     pub fn is_empty(&self) -> bool { self.waiters.is_empty() }
     pub fn waiters(&self) -> &[Waiter] { &self.waiters }

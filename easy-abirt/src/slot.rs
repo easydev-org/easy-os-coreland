@@ -27,7 +27,7 @@ pub fn alloc() -> u64 {
     }
     loop {
         let s = unsafe { caps::alloc_slot() };
-        if s == RESERVED_HEAP_RECV_SLOT { continue; }
+        if s == RESERVED_HEAP_RECV_SLOT || s == easy_svc::ipc::RECV_SLOT { continue; }
         return s;
     }
 }
