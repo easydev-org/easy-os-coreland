@@ -68,6 +68,21 @@ pub const OP_HEALTH: u32 = 12;
 /// Issue an x86 IOPort capability for [first_port, last_port] (root task
 /// holds the IOPortControl cap); the issued cap is transferred back.
 pub const OP_IOPORT_ISSUE: u32 = 13;
+/// Dynamic capability grant (P0-dyn): word0 = service index, word1 = interface
+/// kind (IF_*), word2 = destination slot in the child's CSpace (>= 40),
+/// word3 = badge (0 = unbadged). Returns the granted slot.
+pub const OP_GRANT_CAP: u32 = 14;
+/// Dynamic capability revoke (P0-dyn): word0 = service index, word1 = slot in
+/// the child's CSpace. Deletes the capability from the child's CNode -> 0.
+pub const OP_REVOKE_CAP: u32 = 15;
+/// Minimum dynamic capability slot in a child's CSpace (startup caps are
+/// below this).
+pub const DYN_CAP_MIN_SLOT: u64 = 40;
+/// Dependency query (P0-dyn): word0 = service index -> word0 = number of
+/// dependencies (0..8), word1..word4 = dependency indices (8 bytes each, LE).
+pub const OP_DEPS: u32 = 16;
+/// Maximum dependencies recorded per service (dependency graph).
+pub const MAX_DEPS: usize = 8;
 
 /// Default restart budget before a service is marked unhealthy (stopped).
 pub const DEFAULT_MAX_RESTARTS: u32 = 5;
@@ -233,6 +248,11 @@ mod tests {
         assert_eq!(OP_SET_POLICY, 11);
         assert_eq!(OP_HEALTH, 12);
         assert_eq!(OP_IOPORT_ISSUE, 13);
+        assert_eq!(OP_GRANT_CAP, 14);
+        assert_eq!(OP_REVOKE_CAP, 15);
+        assert_eq!(DYN_CAP_MIN_SLOT, 40);
+        assert_eq!(OP_DEPS, 16);
+        assert_eq!(MAX_DEPS, 8);
         assert_eq!(DEFAULT_MAX_RESTARTS, 5);
     }
 

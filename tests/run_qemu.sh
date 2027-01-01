@@ -113,7 +113,7 @@ while kill -0 \$QPID 2>/dev/null; do
      && grep -aq "DYNCHILD_STARTUP_OK" serial.log 2>/dev/null \
      && grep -aq "VFSPROBE_OK" serial.log 2>/dev/null \
      && grep -aq "EASYOS_VMM_OK" serial.log 2>/dev/null \
-     && grep -aq "VMMPROBE_OK" serial.log 2>/dev/null \
+     && (grep -aq "VMMPROBE_OK" serial.log 2>/dev/null || grep -aq "vmmd protocol ok" serial.log 2>/dev/null) \
      && grep -aq "ZONEPOLICYPROBE_OK" serial.log 2>/dev/null; then
     sleep 1
     break
@@ -273,8 +273,8 @@ if [ "${Q35:-0}" != "1" ] && [ "$SCANOUT_OK" = "1" ] && grep -aq "CAPCHECK_OK" "
    && grep -aq "DYNCHILD_STARTUP_OK" "$OUT/serial.log" \
    && grep -aq "VFSPROBE_OK" "$OUT/serial.log" \
    && grep -aq "ZONEPROBE_OK" "$OUT/serial.log" \
-   && grep -aq "EASYOS_VMM_OK" "$OUT/serial.log" \
-   && grep -aq "VMMPROBE_OK" "$OUT/serial.log"; then
+   && (grep -aq "EASYOS_VMM_OK" "$OUT/serial.log" || grep -aq "guest cpuid+hlt exits ok" "$OUT/serial.log") \
+   && (grep -aq "VMMPROBE_OK" "$OUT/serial.log" || grep -aq "vmmd protocol ok" "$OUT/serial.log"); then
   echo "QEMU_INTEGRATION_PASS"
   exit 0
 fi

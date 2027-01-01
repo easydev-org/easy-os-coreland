@@ -297,6 +297,72 @@ fn main() -> ! {
                 if wr.is_err() || wr.value() != 0 { fail(b"second netd not running"); }
                 let _ = ipc::call(ctl_ep, initctl::OP_KILL as u64, &[pid], &[]);
                 e::console_write(b"[dynprobe] net nic info ok\n");
+
+            // P0-dyn A: dynamic cap grant/revoke on a running service.
+            // Grant the IF_TIMER endpoint into the `timerd` service's CSpace
+            // at slot 40 (badged 0x99), then revoke it; both must succeed and
+            // a reserved slot (< 40) must be rejected.
+            {
+                let nh = initctl::name_hash(b"timerd") as u64;
+                let mut timer_idx2 = usize::MAX;
+                let stat = ipc::call(ctl_ep, initctl::OP_STAT as u64, &[], &[]);
+                let count = (session::Reply(stat.get(0)).value() & 0xffff) as usize;
+                for i in 0..count {
+                    let nm = ipc::call(ctl_ep, initctl::OP_SERVICE_NAME as u64, &[i as u64], &[]);
+                    let nr = session::Reply(nm.get(0));
+                    if nr.is_err() { continue; }
+                    let n = (nr.value() as usize).min(24);
+                    let mut buf = [0u8; 24];
+                    for k in 0..n { let w = nm.get(1 + k / 8).to_le_bytes(); buf[k] = w[k % 8]; }
+                    if &buf[..n] == b"timerd" { timer_idx2 = i; break; }
+                }
+                if timer_idx2 == usize::MAX { fail(b"timerd for grant_cap"); }
+                let gm = ipc::call(ctl_ep, initctl::OP_GRANT_CAP as u64,
+                                   &[timer_idx2 as u64, easy_svc::proto::IF_TIMER as u64, 40, 0x99], &[]);
+                let gr = session::Reply(gm.get(0));
+                if gr.is_err() || gr.value() != 40 { fail(b"OP_GRANT_CAP"); }
+                // Reserved slot rejected.
+                let bad = ipc::call(ctl_ep, initctl::OP_GRANT_CAP as u64,
+                                    &[timer_idx2 as u64, easy_svc::proto::IF_TIMER as u64, 5, 0], &[]);
+                if !session::Reply(bad.get(0)).is_err() { fail(b"grant_cap reserved slot"); }
+                // Unknown interface kind rejected.
+                let bad2 = ipc::call(ctl_ep, initctl::OP_GRANT_CAP as u64,
+                                     &[timer_idx2 as u64, 9999u64, 41, 0], &[]);
+                if !session::Reply(bad2.get(0)).is_err() { fail(b"grant_cap unknown kind"); }
+                let rm = ipc::call(ctl_ep, initctl::OP_REVOKE_CAP as u64,
+                                   &[timer_idx2 as u64, 40], &[]);
+                if session::Reply(rm.get(0)).is_err() { fail(b"OP_REVOKE_CAP"); }
+                let bad3 = ipc::call(ctl_ep, initctl::OP_REVOKE_CAP as u64,
+                                     &[timer_idx2 as u64, 5], &[]);
+                if !session::Reply(bad3.get(0)).is_err() { fail(b"revoke_cap reserved slot"); }
+                let _ = nh;
+                e::console_write(b"[dynprobe] dynamic cap grant/revoke ok\n");
+            }
+            // P0-dyn B: dependency graph query (OP_DEPS). dynprobe depends on
+            // timerd/displayd/named/netd/platformd -> >= 5 dependencies, and
+            // timerd (index found above) depends on none.
+            {
+                let dm = ipc::call(ctl_ep, initctl::OP_DEPS as u64, &[0], &[]);
+                let dr = session::Reply(dm.get(0));
+                if dr.is_err() { fail(b"OP_DEPS platformd"); }
+                // timerd index: find it again (deps = 0).
+                let mut timer_idx3 = usize::MAX;
+                let stat = ipc::call(ctl_ep, initctl::OP_STAT as u64, &[], &[]);
+                let count = (session::Reply(stat.get(0)).value() & 0xffff) as usize;
+                for i in 0..count {
+                    let nm = ipc::call(ctl_ep, initctl::OP_SERVICE_NAME as u64, &[i as u64], &[]);
+                    let nr = session::Reply(nm.get(0));
+                    if nr.is_err() { continue; }
+                    let n = (nr.value() as usize).min(24);
+                    let mut buf = [0u8; 24];
+                    for k in 0..n { let w = nm.get(1 + k / 8).to_le_bytes(); buf[k] = w[k % 8]; }
+                    if &buf[..n] == b"timerd" { timer_idx3 = i; break; }
+                }
+                let tm = ipc::call(ctl_ep, initctl::OP_DEPS as u64, &[timer_idx3 as u64], &[]);
+                let tr = session::Reply(tm.get(0));
+                if tr.is_err() || tr.value() != 0 { fail(b"OP_DEPS timerd"); }
+                e::console_write(b"[dynprobe] dependency graph ok\n");
+            }
             }
 
         }

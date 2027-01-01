@@ -113,6 +113,10 @@ struct SvcState {
     tcb: u64,
     #[allow(dead_code)]
     restarts: u32,
+    /// Guarded CNode capability of the child (init's CNode slot), kept so
+    /// initctl can grant/revoke capabilities in the child's CSpace at runtime
+    /// (OP_GRANT_CAP / OP_REVOKE_CAP). Cleared on reclaim.
+    cnode: u64,
     /// Persistent image frame caps in init's CNode (loaded once at first spawn).
     img_n: u16,
     img_frames: u16,
@@ -126,11 +130,56 @@ struct SvcState {
 }
 const EMPTY_SVC: SvcState = SvcState {
     present: false, ep: 0, reply: 0, fault_cap: 0, arena: 0, arena_bits: 0,
-    ut_n: 0, ut_slots: [0; 8], tcb: 0,
+    ut_n: 0, ut_slots: [0; 8], tcb: 0, cnode: 0,
     restarts: 0, img_n: 0, img_frames: 0, img_slots: [0; MAX_SVC_IMG],
     map_n: 0, map_slots: [0; MAX_SVC_IMG],
 };
 static mut SVC_ST: [SvcState; MAX_SVC] = [EMPTY_SVC; MAX_SVC];
+
+/// Dependency graph (P0-dyn): per service, the indices of the manifest
+/// services it depends on (`deps` names resolved at boot). Used for cascade
+/// restarts (a service that faults restarts its dependents) and OP_DEPS.
+static mut DEP_N: [u8; MAX_SVC] = [0; MAX_SVC];
+static mut DEP_IDX: [[u8; initctl::MAX_DEPS]; MAX_SVC] = [[0; initctl::MAX_DEPS]; MAX_SVC];
+
+/// Resolve the manifest `deps` of service `i` into DEP_IDX[i] (names are
+/// NUL-separated in the manifest record). Called once after the manifest is
+/// parsed.
+unsafe fn resolve_deps(i: usize) {
+    if i >= MANIFEST_N.min(MAX_SVC) { return; }
+    let va = MANIFEST_VA as usize;
+    let base = manifest::HEADER_BYTES + i * manifest::RECORD_BYTES_V3;
+    let deps_off = rd32(va, base + 56) as usize;
+    let deps_len = rd32(va, base + 60) as usize;
+    if deps_len == 0 { DEP_N[i] = 0; return; }
+    let p = va as *const u8;
+    let mut k = 0usize;
+    let mut n = 0usize;
+    while k < deps_len && n < initctl::MAX_DEPS {
+        let st = k;
+        while k < deps_len && core::ptr::read_volatile(p.add(deps_off + k)) != 0 { k += 1; }
+        let name = core::slice::from_raw_parts(p.add(deps_off + st), k - st);
+        if !name.is_empty() {
+            let mut j = 0usize;
+            while j < MANIFEST_N.min(MAX_SVC) {
+                let (svc, _) = service(va, j);
+                if svc.name == name { DEP_IDX[i][n] = j as u8; n += 1; break; }
+                j += 1;
+            }
+        }
+        k += 1;
+    }
+    DEP_N[i] = n as u8;
+}
+
+/// True when service `dep` depends (directly) on service `of`.
+unsafe fn depends_on(dep: usize, of: usize) -> bool {
+    if dep >= MAX_SVC { return false; }
+    for k in 0..DEP_N[dep] as usize {
+        if DEP_IDX[dep][k] as usize == of { return true; }
+    }
+    false
+}
 
 /// Per-service dynamic policy override (`OP_SET_POLICY`): policy 0xff =
 /// use the manifest value; max_restarts = restart budget before the service
@@ -1335,6 +1384,7 @@ unsafe fn reclaim_service(idx: usize) {
     }
     SVC_ST[idx].ut_n = 0;
     SVC_ST[idx].tcb = 0;
+    SVC_ST[idx].cnode = 0;
     SVC_ST[idx].present = false;
 }
 
@@ -2159,6 +2209,11 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         if e::tcb_write_registers(tcb, false, init_regs.len() as u64, &init_regs).is_err() { return fail_at(b'H'); }
         if e::tcb_resume(tcb).is_err() { return fail_at(b'I'); }
         SVC_ST[idx].tcb = tcb;
+        // Store the unguarded CNode cap: CNode_* invocations from init use
+        // depth CHILD_CNODE_DEPTH (16) with no guard, exactly like the
+        // startup cnode_copy calls above. (cnode_guarded, guard 48, is only
+        // installed in the child's InitThreadCNode slot and TCB config.)
+        SVC_ST[idx].cnode = cnode;
         SVC_ST[idx].present = true;
         Some(tcb)
     }
@@ -2179,7 +2234,12 @@ fn spawn_svc(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) -> O
 /// Reclaim and respawn service `idx` from the active manifest (fault
 /// supervision or OP_RESTART). Restarts use the persistent clean image frames
 /// and the same permanent endpoint/Reply/interface caps.
-unsafe fn restart_service(idx: usize) -> bool {
+unsafe fn restart_service(idx: usize) -> bool { restart_service_d(idx, true) }
+
+/// Internal restart with cascade control: `cascade=true` (OP_RESTART / fault
+/// supervisor) also restarts dependents after the respawn; cascade restarts
+/// of dependents pass false to avoid re-walking the graph.
+unsafe fn restart_service_d(idx: usize, cascade: bool) -> bool {
     if idx >= MANIFEST_N.min(MAX_SVC) { return false; }
     let (svc, _prov) = service(MANIFEST_VA as usize, idx);
     // Dynamic policy override (OP_SET_POLICY) and restart budget: a service
@@ -2199,6 +2259,14 @@ unsafe fn restart_service(idx: usize) -> bool {
             return false;
         }
     }
+    // Restart backoff (P0-dyn): 10 ms << restarts, capped at 200 ms, so a
+    // crash loop cannot saturate the system (still tiny for QEMU tests).
+    if SVC_ST[idx].restarts > 0 {
+        let shift = core::cmp::min(SVC_ST[idx].restarts, 4);
+        let backoff_ms = core::cmp::min(200u64, 10u64 << shift);
+        let start = e::clock::now_ns() / 1_000_000;
+        while e::clock::now_ns() / 1_000_000 < start + backoff_ms { e::yield_now(); }
+    }
     reclaim_service(idx);
     SVC_ST[idx].restarts = SVC_ST[idx].restarts.wrapping_add(1);
     e::console_write(b"[init] restarting "); e::console_write(svc.name);
@@ -2206,11 +2274,44 @@ unsafe fn restart_service(idx: usize) -> bool {
     let ifaces = IFACES;
     if spawn_svc(&svc, &ifaces, NIFACES, idx).is_some() {
         e::console_write(b"[init] restarted "); e::console_write(svc.name); e::console_write(b"\n");
+        // Dependency cascade (P0-dyn): restart every running service that
+        // depends on `idx` (direct or transitive) so it reconnects to the
+        // fresh instance's endpoint. Depth-limited; a visited set prevents
+        // cycles (the manifest enforces listing order so cycles cannot exist).
+        if cascade { cascade_dependents(idx, 0); }
         true
     } else {
         e::console_write(b"[init] restart failed "); e::console_write(svc.name); e::console_write(b"\n");
         false
     }
+}
+
+/// Restart the services that depend on `idx` (P0-dyn dependency graph). Only
+/// services currently present are restarted; dependents are restarted after
+/// their dependency (post-order).
+unsafe fn cascade_dependents(idx: usize, depth: u8) {
+    if depth >= 4 { return; }
+    let mut i = 0usize;
+    while i < MANIFEST_N.min(MAX_SVC) {
+        if i != idx && SVC_ST[i].present && depends_on(i, idx) {
+            // Restart the dependent's own subtree first (its dependents),
+            // then the dependent itself, via restart_service's own cascade.
+            let (svc, _) = service(MANIFEST_VA as usize, i);
+            let pol = SVC_POLICY[i];
+            let eff = if pol.policy != 0xff { pol.policy } else { svc.restart };
+            if eff != easy_svc::service::RESTART_NEVER && !SVC_POLICY[i].stopped {
+                if SVC_ST[i].restarts >= pol.max_restarts {
+                    SVC_POLICY[i].stopped = true;
+                } else {
+                    e::console_write(b"[init] cascade restart "); e::console_write(svc.name);
+                    e::console_write(b" (dep "); e::console_write(svc.name); e::console_write(b")\n");
+                    let _ = restart_service_d(i, false);
+                }
+            }
+        }
+        i += 1;
+    }
+    let _ = depth;
 }
 
 /// Reply envelope for the init control endpoint (matches `easy_svc::session::Reply`).
@@ -2688,6 +2789,80 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
                 2
             }
         }
+        initctl::OP_DEPS => {
+            // Dependency query (P0-dyn): word0 = service index -> word0 = n,
+            // word1..word4 = dependency indices (8 bytes each, LE).
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let n = DEP_N[idx] as usize;
+            out[0] = reply_result(Ok(n as u64));
+            let mut w = [0u8; 32];
+            for k in 0..n.min(initctl::MAX_DEPS) { w[k] = DEP_IDX[idx][k]; }
+            for k in 0..4 { out[1 + k] = u64::from_le_bytes([w[k * 8], w[k * 8 + 1], w[k * 8 + 2], w[k * 8 + 3], w[k * 8 + 4], w[k * 8 + 5], w[k * 8 + 6], w[k * 8 + 7]]); }
+            5
+        }
+        initctl::OP_GRANT_CAP => {
+            // Dynamic capability grant (P0-dyn): word0 = service index,
+            // word1 = interface kind (IF_*), word2 = destination slot in the
+            // child's CSpace (must be >= 40, i.e. above the startup caps),
+            // word3 = badge (0 = unbadged). init copies/mints the provider
+            // endpoint (IFACES kind) into the child's CNode at dest_slot.
+            // Returns the granted slot, or EINVAL when no provider exists /
+            // the slot is reserved, ENOSYS when the service has no CNode.
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let kind = if words.len() > 1 { words[1] as u16 } else { 0 };
+            let dest = if words.len() > 2 { words[2] } else { 0 };
+            let badge = if words.len() > 3 { words[3] } else { 0 };
+            if dest < 40 || dest >= (1 << CHILD_CNODE_DEPTH) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let cnode = SVC_ST[idx].cnode;
+            if cnode == 0 || !SVC_ST[idx].present { out[0] = reply_err(ENOSYS_ERR); return 1; }
+            let mut src = 0u64;
+            for j in 0..NIFACES {
+                if IFACES[j].kind == kind { src = IFACES[j].ep_slot; }
+            }
+            if src == 0 { out[0] = reply_err(ENOENT_ERR); return 1; }
+            let rights = e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT | e::CAP_GRANT_REPLY;
+            let res = if badge != 0 {
+                e::cnode_mint(dest, CHILD_CNODE_DEPTH, e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
+                              rights, badge, cnode)
+            } else {
+                e::cnode_copy(dest, CHILD_CNODE_DEPTH, e::SELF_CNODE, src, e::ROOT_DEPTH as u64,
+                              rights, cnode)
+            };
+            if res.is_err() { out[0] = reply_err(EINVAL_ERR); return 1; }
+            e::console_write(b"[init] grant_cap svc="); put_num(idx as u64);
+            e::console_write(b" kind="); put_num(kind as u64);
+            e::console_write(b" slot="); put_num(dest);
+            e::console_write(b"\n");
+            out[0] = reply_result(Ok(dest));
+            1
+        }
+        initctl::OP_REVOKE_CAP => {
+            // Dynamic capability revoke (P0-dyn): word0 = service index,
+            // word1 = slot in the child's CSpace. The capability is deleted
+            // from the child's CNode (seL4 CNode_Delete through the child's
+            // CNode cap). Returns 0, or EINVAL when the slot is reserved or
+            // the service is not running.
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let slot = if words.len() > 1 { words[1] } else { 0 };
+            if slot < 40 || slot >= (1 << CHILD_CNODE_DEPTH) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let cnode = SVC_ST[idx].cnode;
+            if cnode == 0 || !SVC_ST[idx].present { out[0] = reply_err(ENOSYS_ERR); return 1; }
+            // CNode_Delete on the child's CNode capability (foreign CSpace):
+            // invoke INV_CNODEDELETE with the child's guarded CNode cap.
+            // seL4 INV_CNODEDELETE = 19 (abi_invocation.rs).
+            let res = e::invoke(cnode, 19u32, &[slot, CHILD_CNODE_DEPTH], &[]);
+            if res.is_err() {
+                out[0] = reply_err(EINVAL_ERR); return 1;
+            }
+            e::console_write(b"[init] revoke_cap svc="); put_num(idx as u64);
+            e::console_write(b" slot="); put_num(slot);
+            e::console_write(b"\n");
+            out[0] = reply_result(Ok(0));
+            1
+        }
         initctl::OP_IOPORT_ISSUE => {
             // seL4 X86IOPortControlIssue: the root task holds the IOPortControl
             // cap; issue an IOPort cap for [first, last] and transfer it back.
@@ -2865,6 +3040,8 @@ fn main() -> ! {
         e::console_write(b" services=");
         put_num(n as u64);
         e::console_write(b" (v3)\n");
+        // Resolve the dependency graph from the manifest `deps` names.
+        for i in 0..n.min(MAX_SVC) { resolve_deps(i); }
 
         // Permanent boot objects: the supervisor fault endpoint, the init
         // control endpoint (`IF_INIT_CTL`), their Reply objects, and per
