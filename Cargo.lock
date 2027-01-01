@@ -128,14 +128,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "easy-svc-c"
-version = "0.1.0"
-dependencies = [
- "easy-svc",
- "easyrt",
-]
-
-[[package]]
 name = "easy-virtio"
 version = "0.1.0"
 dependencies = [
