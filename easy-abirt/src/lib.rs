@@ -16,7 +16,13 @@
 //!     file-page cache (FCACHE), COW/huge split, `gread`/`gwrite`, ELF64
 //!     loading;
 //!   * [`ctx`]    — the x86_64 seL4 TrapFrame register-context conversions
-//!     (old trap-word order <-> logical user context <-> SYSCALL_MSG_CTX).
+//!     (old trap-word order <-> logical user context <-> SYSCALL_MSG_CTX);
+//!   * [`fault`]  — [`FaultPolicy`]: what a page fault means to the guest
+//!     (SIGSEGV / STATUS_ACCESS_VIOLATION / guard / commit);
+//!   * [`handle`] — [`HandleTable`]: dense reusable ids + dup/close/flags
+//!     (Linux fds, Windows HANDLEs, Mach ports);
+//!   * [`wait`]   — [`WaitSet`]/[`WaitQueue`]/[`WaitBackend`]: object waits
+//!     (epoll/kqueue/evport/IOCP) over a common park/wake/deadline model.
 //!
 //! What stays in each server: the ABI itself (syscall numbers, fd tables,
 //! signal/epoll/kqueue semantics, struct layouts, ELF interpreter paths).
@@ -28,9 +34,15 @@ extern crate alloc;
 
 pub mod sync;
 pub mod backend;
+pub mod fault;
+pub mod handle;
+pub mod wait;
 pub mod ctx;
 pub mod mem;
 pub mod slot;
 pub mod timer;
 
-pub use backend::{backend, set_backend, GuestBackend};
+pub use backend::{backend, set_backend, GuestBackend, TlsReg};
+pub use fault::{FaultAction, FaultEvent, FaultPolicy};
+pub use handle::HandleTable;
+pub use wait::{WaitBackend, WaitOutcome, WaitQueue, WaitSet, Waiter};

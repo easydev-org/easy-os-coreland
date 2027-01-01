@@ -257,25 +257,36 @@ pub fn frame_write(slot: usize, off: usize, data: &[u8]) {
 pub enum Backing {
     /// zero-filled anonymous page
     Anon,
-    /// virtual /dev/fb0: pages are pre-mapped SharedPages (Page.fb = true)
-    Fb,
-    /// shared memory object (memfd / /dev/shm): pages live in SHM_FILES and are
-    /// mapped into every process that maps the same object (MAP_SHARED).
-    Shm { id: usize },
-    /// phantom DRM dumb buffer mmap (drm_virt.rs): pages are the dumb
-    /// buffer's own Frames owned by DrmState (not the process, not pooled).
-    Drm { handle: u32 },
     /// bytes from VFS node `idx` at file offset `off + (va - vaddr)`,
     /// for the first `filesz` bytes of the region [vaddr, vaddr+filesz);
     /// `None` = INIT_GUEST_ELF (the compile-time single-guest fast path)
     File { idx: Option<usize>, vaddr: u64, off: u64, filesz: u64 },
+    /// ABI-server-specific backing resolved through [`GuestFs::external_page`]
+    /// (Linux: `/dev/fb0` shared pages, memfd/SysV shm objects, DRM dumb
+    /// buffers; other lators: their own shared/device mappings). The `tag`
+    /// encoding is private to the server's `GuestFs` implementation.
+    External { tag: u64 },
+}
+
+/// `Backing::External` tag namespace reserved by easy-abirt for the generic
+/// shared-memory object backing (a server that wants a different kind of
+/// external page picks tags >= `EXT_TAG_SERVER_BASE`).
+pub const EXT_TAG_SHARED_MEM: u64 = 1;
+pub const EXT_TAG_SERVER_BASE: u64 = 1 << 32;
+
+impl Backing {
+    /// True for a server-resolved external backing (`External`), which the
+    /// generic page materialiser must hand to `GuestFs::external_page`.
+    #[inline]
+    pub fn is_external(&self) -> bool { matches!(self, Backing::External { .. }) }
 }
 
 /// Clip a VMA to [new_start, new_end) (which must be inside the old range),
 /// adjusting file-backed offsets so a split piece still maps the right bytes.
 pub fn clip_vma(v: &Vma, new_start: u64, new_end: u64) -> Vma {
     let delta = new_start - v.start;
-    let mut out = Vma { start: new_start, end: new_end, rights: v.rights, backing: v.backing };
+    let mut out = Vma { start: new_start, end: new_end, rights: v.rights, backing: v.backing,
+                       flags: v.flags, committed: v.committed };
     if delta != 0 {
         if let Backing::File { idx, vaddr, off, filesz } = out.backing {
             let fsz = filesz.saturating_sub(delta);
@@ -294,6 +305,31 @@ pub struct Vma {
     pub end: u64,
     pub rights: u8,
     pub backing: Backing,
+    /// ABI-specific VMA flags (bit set defined by the lator): Linux `VM_*`,
+    /// Windows `MEM_RESERVE/MEM_COMMIT/MEM_GUARD`... The generic runtime only
+    /// interprets [`VMA_GUARD`] (no access, but a fault on the page raises a
+    /// guard fault) and [`VMA_NOACCESS`] (no access, plain fault).
+    pub flags: u32,
+    /// Windows-style reserve/commit: when false the range is only reserved
+    /// (a fault is a commit request reported to the lator, not a SIGSEGV);
+    /// true for ordinary mappings. Default `true`.
+    pub committed: bool,
+}
+
+/// VMA flag: Windows `PAGE_GUARD` style (fault is a guard-page exception).
+pub const VMA_GUARD: u32 = 1 << 0;
+/// VMA flag: explicit no-access protection (`PROT_NONE` / `PAGE_NOACCESS`).
+pub const VMA_NOACCESS: u32 = 1 << 1;
+
+impl Vma {
+    /// A plain anonymous VMA (no flags, committed).
+    pub const fn anon(start: u64, end: u64, rights: u8) -> Vma {
+        Vma { start, end, rights, backing: Backing::Anon, flags: 0, committed: true }
+    }
+    #[inline]
+    pub fn is_guard(&self) -> bool { self.flags & VMA_GUARD != 0 }
+    #[inline]
+    pub fn is_noaccess(&self) -> bool { self.flags & VMA_NOACCESS != 0 }
 }
 
 /// A materialised guest page: its Frame cap slot, object id (for reclaim),
@@ -356,13 +392,22 @@ pub trait GuestFs {
     /// instruction. `fpos` is the file offset of `buf[0]` (may be negative
     /// for a partial leading page). Returns true when the page was patched.
     fn patch_exec_page(&self, _buf: &mut [u8], _idx: Option<usize>, _fpos: i64) -> bool { false }
-    /// Server-specific shared backing for the `Backing::Drm` VMA pages (Linux
-    /// DRM dumb buffers); default = none.
-    fn drm_page_slot(&self, _handle: u32, _pg: u64) -> Option<usize> { None }
+    /// Resolve one page of a [`Backing::External`] VMA: return the Frame slot
+    /// to map at `page` (the server owns that Frame: it is never pooled or
+    /// freed by the generic runtime), or None when the page cannot be mapped.
+    /// `pg` is the page index within the VMA.
+    fn external_page(&self, _tag: u64, _pg: u64, _rights: u8) -> Option<usize> { None }
+    /// Optional server hook called before the generic runtime maps a fresh
+    /// zero page for a fault (Windows commit, custom fault accounting...).
+    /// Returning false makes the fault fall through to `FaultPolicy`.
+    fn pre_fault(&self, _page: u64, _is_write: bool) -> bool { true }
 }
 
-fn fs_drm_page(handle: u32, pg: u64) -> Option<usize> {
-    unsafe { match FS_HOOK { Some(f) => f.drm_page_slot(handle, pg), None => None } }
+fn fs_external_page(tag: u64, pg: u64, rights: u8) -> Option<usize> {
+    unsafe { match FS_HOOK { Some(f) => f.external_page(tag, pg, rights), None => None } }
+}
+fn fs_pre_fault(page: u64, is_write: bool) -> bool {
+    unsafe { match FS_HOOK { Some(f) => f.pre_fault(page, is_write), None => true } }
 }
 
 static mut FS_HOOK: Option<&'static dyn GuestFs> = None;
@@ -524,6 +569,7 @@ pub fn free_frame_maybe_huge(slot: usize, objid: u64) {
 /// Frames in user space before fork/COW or partial unmap (see split_huge_page).
 pub fn try_map_huge<P: AsCtx>(p: &mut P, page: u64, vma: &Vma) -> bool {
     if !matches!(vma.backing, Backing::Anon) { return false; }
+    if vma.flags != 0 || !vma.committed { return false; }
     let hb = page & !(0x20_0000u64 - 1);
     if hb < vma.start || hb + 0x20_0000 > vma.end { return false; }
     if p.huge().contains_key(&hb) { return true; }
@@ -717,7 +763,7 @@ pub fn ensure_pages<P: AsCtx>(p: &mut P, va: u64, len: usize) {
             continue;
         }
         let vma = match vma_for(p, page) { Some(v) => v, None => { page += 0x1000; continue; } };
-        if matches!(vma.backing, Backing::Drm { .. }) { page += 0x1000; continue; }
+        if vma.backing.is_external() { page += 0x1000; continue; }
         let end = core::cmp::min(last + 0x1000, vma.end);
         // Build one batch of up to 64 contiguous missing pages.
         let mut vas = [0u64; 64];
@@ -741,7 +787,7 @@ pub fn ensure_pages<P: AsCtx>(p: &mut P, va: u64, len: usize) {
                         }
                     } else { false }
                 }
-                Backing::Anon | Backing::Fb | Backing::Shm { .. } | Backing::Drm { .. } => false,
+                Backing::Anon | Backing::External { .. } => false,
             };
             let (slot, _) = match if full_page { alloc_frame_uninit() } else { alloc_frame_zeroed() } {
                 Some(x) => x,
@@ -962,7 +1008,7 @@ pub fn populate_page<P: AsCtx>(p: &mut P, page: u64) -> Option<usize> {
                 }
             } else { false }
         }
-        Backing::Anon | Backing::Fb | Backing::Shm { .. } | Backing::Drm { .. } => false,
+        Backing::Anon | Backing::External { .. } => false,
     };
     if full_page {
         if let Some(cslot) = fcache_for_vma(&vma, page) {
@@ -973,11 +1019,12 @@ pub fn populate_page<P: AsCtx>(p: &mut P, page: u64) -> Option<usize> {
             }
         }
     }
-    if let Backing::Drm { handle } = vma.backing {
-        // Server-specific shared-backing hook (Linux DRM dumb buffers): the
-        // server's GuestFs implementation returns the backing Frame slot.
+    if let Backing::External { tag } = vma.backing {
+        // Server-resolved external page (Linux fb/shm/DRM, other lators' own
+        // shared/device mappings): the server's GuestFs returns the backing
+        // Frame slot, which stays owned by the server (shm=true: not pooled).
         let pg = (page - vma.start) / 0x1000;
-        if let Some(slot) = fs_drm_page(handle, pg) {
+        if let Some(slot) = fs_external_page(tag, pg, vma.rights) {
             if backend().vspace_map_rights(p.vspace(), slot, page, vma.rights) {
                 p.pages_mut().insert(page, Page { slot, objid: 0, cow: false, fb: false, shm: true, fcache: false, patched: false });
                 return Some(slot);
@@ -988,7 +1035,7 @@ pub fn populate_page<P: AsCtx>(p: &mut P, page: u64) -> Option<usize> {
     let slot = if full_page { map_fresh_page_uninit(p, page, vma.rights)? }
                else { map_fresh_page(p, page, vma.rights)? };
     match vma.backing {
-        Backing::Anon | Backing::Fb | Backing::Shm { .. } | Backing::Drm { .. } => {}
+        Backing::Anon | Backing::External { .. } => {}
         Backing::File { idx, vaddr, off, filesz } => {
             let poff = page + 0x1000;
             let lo = core::cmp::max(page, vaddr);
@@ -1134,7 +1181,7 @@ pub fn load_elf_into<P: AsCtx>(p: &mut P, image: &[u8], elf_idx: Option<usize>, 
         if end > brk_end { brk_end = end; }
         // Lazy: register a VMA; pages are materialised on first access.
         push_vma(p, Vma {
-            start, end, rights,
+            start, end, rights, flags: 0, committed: true,
             backing: Backing::File { idx: elf_idx, vaddr: p_vaddr, off: p_offset, filesz: p_filesz },
         });
     }
@@ -1294,7 +1341,7 @@ pub fn destroy_proc_space<P: AsCtx>(p: &mut P) {
 /// Register the lazy stack region [top-pages*0x1000, top); return base.
 pub fn map_stack<P: AsCtx>(p: &mut P, top: u64, pages: u64) -> Option<u64> {
     let base = top - pages * 0x1000;
-    push_vma(p, Vma { start: base, end: top, rights: P_READ | P_WRITE | P_USER, backing: Backing::Anon });
+    push_vma(p, Vma { start: base, end: top, rights: P_READ | P_WRITE | P_USER, backing: Backing::Anon, flags: 0, committed: true });
     Some(base)
 }
 
