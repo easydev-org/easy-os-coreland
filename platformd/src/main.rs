@@ -60,6 +60,8 @@ struct PlatformSrv {
     nframes: usize,
     /// seL4 IRQControl capability (delegated by init; slot 3).
     irq_control: u64,
+    /// Bitmap of PCI functions seen by the last OP_HOTPLUG scan (dev*8+func).
+    hotplug_seen: u64,
     /// PCI ECAM config-space base VA (0 = no ECAM).
     ecam_va: u64,
     /// Size in bytes of the mapped ECAM window (0 = none).
@@ -156,6 +158,58 @@ impl Server for PlatformSrv {
                     }
                 }
             },
+            OP_IOPORT_ISSUE => unsafe {
+                // Forward to init's OP_IOPORT_ISSUE (the root task holds the
+                // IOPortControl cap) and pass the issued cap back to the caller.
+                if self.irq_control == 0 { Err(easy_svc::errno::ENOSYS) } else {
+                    let words = [req.word(0), req.word(1)];
+                    e::ipc_set_receive_slot(e::SELF_CNODE, easy_svc::ipc::RECV_SLOT, e::ROOT_DEPTH as u64);
+                    let info = e::mi_new(easy_svc::initctl::OP_IOPORT_ISSUE as u64, 0, 0, 2);
+                    e::call(self.irq_control, info, &words, &[]);
+                    let mut rep = [0u64; 2];
+                    let _ = e::ipc_get_msg(&mut rep);
+                    let r = session::Reply(rep[0]);
+                    if r.is_err() { Err(r.errno()) } else {
+                        let slot = easy_svc::ipc::RECV_SLOT;
+                        if e::debug_cap_identify(slot) != 19 {
+                            let _ = e::cnode_delete(slot, e::ROOT_DEPTH as u64);
+                            Err(easy_svc::errno::EINVAL)
+                        } else {
+                            return session::Action::ReplyCaps(session::Reply::ok(0), [slot, 0, 0], 1);
+                        }
+                    }
+                }
+            },
+            OP_HOTPLUG => {
+                if self.ecam_va == 0 { Ok(0) } else {
+                    // Scan all buses/devices/functions for present functions
+                    // (vendor != 0xffff) and count how many are new since the
+                    // last scan (kept in a small bitmap in PlatformSrv).
+                    let mut newly = 0u64;
+                    let mut seen = 0u64;
+                    for bus in 0..=0u8 {
+                        for dev in 0..32u8 {
+                            for func in 0..8u8 {
+                                let addr = platformd::PciAddr { bus, dev, func };
+                                let off = platformd::ecam_offset(addr, 0);
+                                if off + 4 > self.ecam_len { continue; }
+                                let d0 = unsafe { core::ptr::read_volatile((self.ecam_va + off) as *const u32) };
+                                if platformd::decode_vendor_device(d0).is_some() {
+                                    let bit = (dev as u64) * 8 + func as u64;
+                                    if bit < 64 {
+                                        let mask = 1u64 << bit;
+                                        if self.hotplug_seen & mask == 0 { newly += 1; }
+                                        self.hotplug_seen |= mask;
+                                        seen += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let _ = seen;
+                    Ok(newly)
+                }
+            }
             OP_PCI_READ => {
                 let (addr, reg) = platformd::decode_pci_word(req.word(0));
                 let width = req.word(1) as u8;
@@ -667,7 +721,7 @@ fn main() -> ! {
                 break;
             }
         }
-        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control, ecam_va, ecam_len, acpi, ios_space, domains, pci_rids, pci_rid_n })
+        session::serve(ep, rep, PlatformSrv { inv, frames, nframes, irq_control, hotplug_seen: 0, ecam_va, ecam_len, acpi, ios_space, domains, pci_rids, pci_rid_n })
     }
 }
 

@@ -65,6 +65,9 @@ pub const OP_SET_POLICY: u32 = 11;
 /// Query service health: word0 = service index ->
 /// `0` running, `1` exited/unhealthy, `2` stopped by policy.
 pub const OP_HEALTH: u32 = 12;
+/// Issue an x86 IOPort capability for [first_port, last_port] (root task
+/// holds the IOPortControl cap); the issued cap is transferred back.
+pub const OP_IOPORT_ISSUE: u32 = 13;
 
 /// Default restart budget before a service is marked unhealthy (stopped).
 pub const DEFAULT_MAX_RESTARTS: u32 = 5;
@@ -229,6 +232,7 @@ mod tests {
     fn set_policy_and_health_opcodes() {
         assert_eq!(OP_SET_POLICY, 11);
         assert_eq!(OP_HEALTH, 12);
+        assert_eq!(OP_IOPORT_ISSUE, 13);
         assert_eq!(DEFAULT_MAX_RESTARTS, 5);
     }
 

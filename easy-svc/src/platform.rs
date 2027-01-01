@@ -36,6 +36,10 @@ pub const OP_INFO: u32 = 4;
 /// layout; returns the caller's IRQHandler cap slot (x86 receiver slot) or an
 /// errno.
 pub const OP_IRQ_ISSUE: u32 = 5;
+/// Issue an x86 IOPort cap for [first, last] (transferred in the reply).
+pub const OP_IOPORT_ISSUE: u32 = 20;
+/// PCI hotplug scan -> number of newly appeared functions.
+pub const OP_HOTPLUG: u32 = 21;
 /// PCI/ECAM configuration-space read (issue #17): word0 = bus<<24 | dev<<16 |
 /// func<<8 | reg (0..0xff), word1 = width (1/2/4) -> register value.
 pub const OP_PCI_READ: u32 = 6;
@@ -184,6 +188,23 @@ impl PlatformClient {
             Some(_) => Ok(m.cap_slot().unwrap_or(0)),
             None => Err(errno::EINVAL),
         }
+    }
+
+    /// Issue an x86 IOPort capability for [first, last]; the issued cap is
+    /// delivered in this client's receive slot (returns its raw slot).
+    pub fn ioport_issue(&self, first: u16, last: u16) -> Result<u64, u32> {
+        let m = self.ep.call(OP_IOPORT_ISSUE as u64, &[first as u64, last as u64]);
+        let r = Reply(m.word(0));
+        if r.is_err() { return Err(r.errno()); }
+        match m.cap {
+            Some(_) => Ok(m.cap_slot().unwrap_or(0)),
+            None => Err(errno::EINVAL),
+        }
+    }
+
+    /// Re-scan the PCI bus; returns the number of newly appeared functions.
+    pub fn hotplug_scan(&self) -> Result<u64, u32> {
+        self.call(OP_HOTPLUG, &[])
     }
 
     /// Read a PCI configuration-space register through the platform service's

@@ -77,6 +77,14 @@ pub const OP_DEVICE_RID: u32 = 18;
 /// context entry and issues the IOTLB invalidation). Used by `zoned` when a
 /// zone exits (P1.2: IOMMU domain x zone).
 pub const OP_DOMAIN_DESTROY: u32 = 19;
+/// Issue an x86 IOPort capability for [first_port, last_port] (moe-style I/O
+/// port broker): forwards to `init` OP_IOPORT_ISSUE and returns the cap in
+/// the caller's receive slot.
+pub const OP_IOPORT_ISSUE: u32 = 20;
+/// PCI hotplug scan: re-enumerates the ECAM bus and returns the number of
+/// newly appeared functions (since the last scan). 0 when ECAM is absent.
+pub const OP_HOTPLUG: u32 = 21;
+
 /// virtio PCI vendor id (transitional 0x1000 + device id, modern 0x1040 + did).
 pub const VIRTIO_PCI_VENDOR: u16 = 0x1af4;
 pub const PROTOCOL_VERSION: u64 = 1;

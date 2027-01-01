@@ -428,6 +428,32 @@ fn main() -> ! {
                 }
                 Err(_) => fail(b"platform irq issue"),
             }
+            // P1-1 moe-equivalent brokers: IOPort issue (x86) and PCI hotplug scan.
+            #[cfg(target_arch = "x86_64")]
+            {
+                match pl.ioport_issue(0x60, 0x64) {
+                    Ok(slot) => {
+                        if slot == 0 { fail(b"ioport slot"); }
+                        // Use the issued IOPort cap: read the keyboard status port.
+                        let v = unsafe { e::ioport_in8(slot, 0x64) };
+                        if v.is_err() { fail(b"ioport in8"); }
+                        let _ = unsafe { e::cnode_delete(slot, e::ROOT_DEPTH as u64) };
+                        e::console_write(b"[dynprobe] platform ioport issue ok\n");
+                    }
+                    Err(_) => fail(b"platform ioport issue"),
+                }
+            }
+            let hp = match pl.hotplug_scan() {
+                Ok(n) => n,
+                Err(_) => fail(b"platform hotplug scan"),
+            };
+            // First scan reports the already-present functions; a second scan
+            // must report 0 new ones.
+            let hp2 = match pl.hotplug_scan() { Ok(n) => n, Err(_) => fail(b"hotplug #2") };
+            if hp == 0 && pl.pci_enum(0, 0, 0).is_ok() { fail(b"hotplug first scan"); }
+            if hp2 != 0 { fail(b"hotplug second scan"); }
+            e::console_write(b"[dynprobe] platform hotplug ok new="); put_num(hp);
+            e::console_write(b"\n");
         }
         // Issue #15: OP_SPAWN with SPAWN_HAS_STARTUP (manifest mode, single
         // startup-strings frame in cap0) must deliver argv/env to the child.

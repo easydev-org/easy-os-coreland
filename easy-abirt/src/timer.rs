@@ -24,22 +24,32 @@ fn st() -> &'static mut TimerState { unsafe { &mut *STATE.get() } }
 /// None when the kernel extension is unavailable (strict seL4 build).
 pub fn init() -> Option<usize> {
     unsafe {
+        // seL4 CNode_Mint requires an empty destination slot (an occupied
+        // destination is DeleteFirst); CNode_Mutate in place is not allowed
+        // either (issue #28: timer never activated in linuxserver). Retype the
+        // Notification into `slot`, mint a badged copy into a second slot
+        // (all rights + TIMER_BADGE), delete the unbadged original, then bind
+        // the badged cap to our TCB.
         let slot = crate::slot::alloc();
         if !crate::slot::create_notification_at(slot) {
             crate::slot::free(slot);
             return None;
         }
-        if rt::cnode_mutate(slot, rt::ROOT_DEPTH as u64, rt::SELF_CNODE, slot,
-                            rt::ROOT_DEPTH as u64, TIMER_BADGE, rt::SELF_CNODE).is_err() {
+        let badged = crate::slot::alloc();
+        let rights = rt::CAP_READ | rt::CAP_WRITE | rt::CAP_GRANT;
+        if rt::cnode_mint(badged, rt::ROOT_DEPTH as u64, rt::SELF_CNODE, slot,
+                          rt::ROOT_DEPTH as u64, rights, TIMER_BADGE, rt::SELF_CNODE).is_err() {
+            crate::slot::free(badged);
             crate::slot::free(slot);
             return None;
         }
-        if rt::tcb_bind_notification(rt::SELF_TCB, slot).is_err() {
-            crate::slot::free(slot);
+        crate::slot::free(slot);
+        if rt::tcb_bind_notification(rt::SELF_TCB, badged).is_err() {
+            crate::slot::free(badged);
             return None;
         }
-        st().slot = slot;
-        Some(slot as usize)
+        st().slot = badged;
+        Some(badged as usize)
     }
 }
 

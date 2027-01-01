@@ -2688,6 +2688,29 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
                 2
             }
         }
+        initctl::OP_IOPORT_ISSUE => {
+            // seL4 X86IOPortControlIssue: the root task holds the IOPortControl
+            // cap; issue an IOPort cap for [first, last] and transfer it back.
+            #[cfg(target_arch = "x86_64")]
+            {
+                let first = words[0];
+                let last = words[1];
+                let dest = easy_svc::caps::alloc_slot();
+                let res = e::ioport_control_issue(first, last, e::SELF_CNODE, dest, e::ROOT_DEPTH as u64);
+                if res.is_err() {
+                    let _ = e::cnode_delete(dest, e::ROOT_DEPTH as u64);
+                    out[0] = reply_err(EINVAL_ERR);
+                    out[1] = 0;
+                    1
+                } else {
+                    out[0] = reply_result(Ok(0));
+                    out[1] = dest;
+                    2
+                }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            { out[0] = reply_err(ENOSYS_ERR); 1 }
+        }
         initctl::OP_EXIT => {
             let idx = arg as usize;
             let Some(di) = idx.checked_sub(MANIFEST_N.min(MAX_SVC)) else { out[0] = reply_err(EINVAL_ERR); return 1; };
@@ -2960,7 +2983,7 @@ fn main() -> ! {
                 // Release any capability installed into the receive slot
                 // before replying (otherwise the next receive cannot install).
                 if n_installed > 0 { easy_svc::session::release_recv_slot(); }
-                if op == initctl::OP_IRQ_ISSUE as u64 && nout == 2 && out[1] != 0 {
+                if (op == initctl::OP_IRQ_ISSUE as u64 || op == initctl::OP_IOPORT_ISSUE as u64) && nout == 2 && out[1] != 0 {
                     let cap_slot = out[1];
                     let oinfo = e::mi_new(0, 0, 1, 1);
                     e::reply_send(FAULT_REPLY, oinfo, &out[..1], &[cap_slot]);
