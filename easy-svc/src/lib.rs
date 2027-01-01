@@ -23,6 +23,7 @@ pub mod caps;
 pub mod ipc;
 pub mod zone;
 pub mod futex;
+pub mod input;
 pub mod filemap;
 pub mod session;
 pub mod startup;
