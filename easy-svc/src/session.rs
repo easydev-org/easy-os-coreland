@@ -103,10 +103,18 @@ pub fn serve<S: Server>(ep: u64, reply_cap: u64, mut srv: S) -> ! {
         match action {
             Action::Reply(r) => unsafe { ipc::reply(reply_cap, 0, &[r.word()]) },
             Action::ReplyCaps(r, caps, n) => unsafe {
-                ipc::reply_caps(reply_cap, 0, &[r.word()], &caps[..n.min(e::MSG_MAX_EXTRA_CAPS)])
+                let k = n.min(e::MSG_MAX_EXTRA_CAPS);
+                ipc::reply_caps(reply_cap, 0, &[r.word()], &caps[..k]);
+                // A cap transferred from our own receive slot (e.g. an
+                // issued IRQHandler / IOPort) is a copy: the local slot stays
+                // occupied and would block the next receive from installing a
+                // new capability. Release it after the reply.
+                if caps[..k].contains(&ipc::RECV_SLOT) { release_recv_slot(); }
             },
             Action::ReplyCapsWord(r, caps, n, extra) => unsafe {
-                ipc::reply_caps(reply_cap, 0, &[r.word(), extra], &caps[..n.min(e::MSG_MAX_EXTRA_CAPS)])
+                let k = n.min(e::MSG_MAX_EXTRA_CAPS);
+                ipc::reply_caps(reply_cap, 0, &[r.word(), extra], &caps[..k]);
+                if caps[..k].contains(&ipc::RECV_SLOT) { release_recv_slot(); }
             },
             Action::Stop => e::exit(0),
         }

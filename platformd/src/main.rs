@@ -20,7 +20,7 @@ use easy_svc::{session, startup, Request, Server};
 use platformd::{Inventory, OP_ACPI_FIND, OP_ACPI_READ, OP_ACPI_RSDP, OP_DEVICE_BY_ID,
                OP_DEVICE_COUNT, OP_DOMAIN_CREATE, OP_DOMAIN_DESTROY, OP_DOMAIN_FAULT, OP_DOMAIN_INFO,
                OP_DOMAIN_MAP, OP_DOMAIN_UNMAP, OP_DEVICE_RID, OP_INFO, OP_IRQ_ISSUE, OP_LIST,
-               OP_PCI_ENUM, OP_PCI_READ, OP_POWER_OFF, OP_RESET};
+               OP_IOPORT_ISSUE, OP_HOTPLUG, OP_PCI_ENUM, OP_PCI_READ, OP_POWER_OFF, OP_RESET};
 use acpi::AcpiState;
 
 /// Fixed VA where the platform service maps the PCI ECAM config-space Frame
@@ -627,7 +627,7 @@ fn main() -> ! {
                 if easy_svc::caps::frame_map(cap, e::SELF_VSPACE, ECAM_VA, e::CAP_READ_WRITE, 0).is_ok() {
                     ecam_va = ECAM_VA;
                     ecam_len = 4096;
-                }
+                } else { e::console_write(b"[platformd] ecam map failed\n"); }
             }
         }
         // ACPI discovery + power management (issue #19): init grants the
