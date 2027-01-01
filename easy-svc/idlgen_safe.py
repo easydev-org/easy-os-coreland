@@ -69,6 +69,10 @@ def parse(text):
             return 32
         if t in structs:
             return sum(width(ft) for _, ft in structs[t])
+        # `buffer` (variable-length byte slice) and `cap` (capability slot
+        # handle) travel as one word each in the wide transport.
+        if t == "buffer" or t == "cap":
+            return 64
         raise SystemExit(f"idlgen_safe: unknown type {t}")
 
     methods = []
@@ -309,11 +313,20 @@ def gen(name, methods, structs, enums, width):
             if is_struct(pt) and wide_struct(pt):
                 cnt = nwords_of(pt)
                 words.append(("struct_w", pn, pt, cnt))
+            elif pt == "buffer":
+                # A `buffer` param is variable length: one length word + up to
+                # 56 bytes packed 8 per word (same layout as the old generator).
+                cnt = 8
+                words.append(("buffer", pn, pt, cnt))
             else:
                 cnt = 1
                 words.append(("one", pn, pt, cnt))
             total += cnt
-        sig = ", ".join(f"{pn}: {pt}" for pn, pt in mth.params)
+        def rust_ty(t):
+            if t == "buffer": return "&[u8]"
+            if t == "cap": return "u64"
+            return t
+        sig = ", ".join(f"{pn}: {rust_ty(pt)}" for pn, pt in mth.params)
         a(f"pub fn enc_{mth.name}({sig}) -> [u64; {total}] {{")
         a(f"    let mut w = [0u64; {total}];")
         idx = 0
@@ -322,6 +335,11 @@ def gen(name, methods, structs, enums, width):
                 a(f"    let t = pack_{pt}_w({pn});")
                 a(f"    w[{idx}..{idx+cnt}].copy_from_slice(&t);")
                 idx += cnt
+            elif kind == "buffer":
+                a(f"    let n = {pn}.len().min(56);")
+                a(f"    w[{idx}] = n as u64;")
+                a(f"    let mut i = 0usize; while i < n {{ w[{idx} + 1 + i/8] |= ({pn}[i] as u64) << ((i % 8) * 8); i += 1; }}")
+                idx += cnt
             else:
                 expr = f"pack_{pt}({pn}) as u64" if is_packable(pt) else f"{pn} as u64"
                 a(f"    w[{idx}] = {expr};")
@@ -329,7 +347,8 @@ def gen(name, methods, structs, enums, width):
         a("    w")
         a("}")
         rt = mth.ret
-        a(f"pub fn dec_{mth.name}(w: &[u64]) -> {rt} {{")
+        rt_rs = "u64" if rt == "cap" else rt
+        a(f"pub fn dec_{mth.name}(w: &[u64]) -> {rt_rs} {{")
         if is_struct(rt) and wide_struct(rt):
             a(f"    unpack_{rt}_w(w)")
         elif is_struct(rt) or is_enum(rt):
@@ -339,7 +358,7 @@ def gen(name, methods, structs, enums, width):
         a("}")
         a("")
         # Client-side expected reply encoder for host codec round-trip tests.
-        a(f"pub fn expect_{mth.name}(v: {rt}) -> [u64; {max(1, nwords_of(rt))}] {{")
+        a(f"pub fn expect_{mth.name}(v: {rt_rs}) -> [u64; {max(1, nwords_of(rt))}] {{")
         if is_struct(rt) and wide_struct(rt):
             a(f"    pack_{rt}_w(v)")
         elif is_struct(rt) or is_enum(rt):
@@ -392,10 +411,14 @@ def gen(name, methods, structs, enums, width):
             a("    }")
             a("")
             continue
-        sig = ", ".join(f"{pn}: {pt}" for pn, pt in mth.params)
+        def rust_ty(t):
+            if t == "buffer": return "&[u8]"
+            if t == "cap": return "u64"
+            return t
+        sig = ", ".join(f"{pn}: {rust_ty(pt)}" for pn, pt in mth.params)
         call_args = ", ".join(pn for pn, _ in mth.params)
         self_sig = ("&self, " + sig) if sig else "&self"
-        rt = mth.ret
+        rt = rust_ty(mth.ret)
         if is_wide(mth):
             if mth.throws:
                 a(f"    pub fn {mth.name}({self_sig}) -> Result<{rt}, u32> {{")
