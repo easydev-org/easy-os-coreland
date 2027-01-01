@@ -134,6 +134,43 @@ fn main() -> ! {
             e::console_write(b"[vfsprobe] overlay symlink ok\n");
         }
         e::console_write(b"[vfsprobe] overlay dump ok\n");
+        // P2-5: chmod + statfs through FsSession (vfsd overlay).
+        {
+            let mut fs6 = match easy_svc::fs::FsClient::open(fs_ep) {
+                Some(f) => f,
+                None => fail(b"FsClient::open(vfsd) #6"),
+            };
+            if fs6.chmod(b"/ov/dump.txt", 0o600).is_err() { fail(b"vfsd chmod"); }
+            if fs6.chmod(b"/no/such/file", 0o600) != Err(easy_svc::errno::ENOENT) { fail(b"chmod missing"); }
+            // The overlay dump now carries the chmod mode 0o100600.
+            let mut d3 = [0u8; 4096];
+            let dn3 = match fs6.dump_overlay(&mut d3) { Ok(n) => n, Err(_) => fail(b"overlay dump3") };
+            let cnt3 = u32::from_le_bytes(d3[10..14].try_into().unwrap()) as usize;
+            let mut o3 = 14usize;
+            let mut mode_ok = false;
+            for _ in 0..cnt3 {
+                if o3 + 2 > dn3 { break; }
+                let pl = u16::from_le_bytes(d3[o3..o3 + 2].try_into().unwrap()) as usize; o3 += 2;
+                if o3 + pl + 9 > dn3 { break; }
+                let path = &d3[o3..o3 + pl]; o3 += pl;
+                let _kind = d3[o3]; o3 += 1;
+                let mode = u32::from_le_bytes(d3[o3..o3 + 4].try_into().unwrap()); o3 += 4;
+                let dl = u32::from_le_bytes(d3[o3..o3 + 4].try_into().unwrap()) as usize; o3 += 4;
+                if o3 + dl > dn3 { break; }
+                if path == b"/ov/dump.txt" && mode == 0o100600 { mode_ok = true; }
+                o3 += dl;
+            }
+            if !mode_ok { fail(b"chmod mode in overlay dump"); }
+            // statfs: total = used + free, used entries >= 2, max = 1024.
+            let total = match fs6.statfs_field(0) { Ok(v) => v, Err(_) => fail(b"statfs total") };
+            let used = match fs6.statfs_field(1) { Ok(v) => v, Err(_) => fail(b"statfs used") };
+            let free = match fs6.statfs_field(2) { Ok(v) => v, Err(_) => fail(b"statfs free") };
+            if total != used + free || total == 0 { fail(b"statfs bytes"); }
+            let ents = match fs6.statfs_field(3) { Ok(v) => v, Err(_) => fail(b"statfs entries") };
+            let maxe = match fs6.statfs_field(4) { Ok(v) => v, Err(_) => fail(b"statfs max") };
+            if ents < 2 || maxe != 1024 { fail(b"statfs entries value"); }
+            e::console_write(b"[vfsprobe] chmod+statfs ok\n");
+        }
         // P1-5 / file-backed mmap end-to-end: a FileMap page (a real 4 KiB
         // Frame mapped into this task's VSpace) loaded from a file through the
         // FsSession OP_PAGE_GET path, written in place, marked dirty and

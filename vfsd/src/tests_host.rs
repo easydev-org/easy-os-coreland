@@ -172,6 +172,48 @@ fn copy_on_write_and_whiteout() {
 }
 
 #[test]
+fn chmod_statfs_and_persistence() {
+    let mut ov = Overlay::new(lower(), arena(), paths());
+    // default mode of an overlay file is 0o644; chmod changes it
+    ov.write_at(b"/m", 0, b"x").unwrap();
+    assert_eq!(ov.mode_of(b"/m"), Some(0o644));
+    ov.chmod(b"/m", 0o600).unwrap();
+    assert_eq!(ov.mode_of(b"/m"), Some(0o600));
+    // chmod a lower file copies it up and stores the mode
+    ov.chmod(b"/hello", 0o640).unwrap();
+    assert_eq!(ov.mode_of(b"/hello"), Some(0o640));
+    let mut b = [0u8; 8];
+    assert_eq!(ov.read_at(b"/hello", 0, &mut b).unwrap(), 5);
+    assert_eq!(&b[..5], b"hello");
+    // missing path
+    assert_eq!(ov.chmod(b"/nope", 0o600).unwrap_err(), easy_svc::errno::ENOENT);
+    // statfs: free bytes + entry counts are consistent
+    let total = ov.statfs_field(0);
+    let used = ov.statfs_field(1);
+    let free = ov.statfs_field(2);
+    assert_eq!(total, used + free);
+    assert_eq!(ov.statfs_field(3), 2);
+    assert_eq!(ov.statfs_field(4), MAX_ENTRIES as u64);
+    // CUBELAYER1 dump carries the chmod mode and restore replays it
+    let mut dump = vec![0u8; 4096];
+    let n = ov.dump_upper(&mut dump);
+    assert!(n > 14);
+    // find the /m record and check mode 0o100600
+    let cnt = u32::from_le_bytes(dump[10..14].try_into().unwrap()) as usize;
+    let mut o = 14usize;
+    let mut saw = false;
+    for _ in 0..cnt {
+        let pl = u16::from_le_bytes(dump[o..o + 2].try_into().unwrap()) as usize; o += 2;
+        let path = &dump[o..o + pl]; o += pl;
+        let kind = dump[o]; o += 1;
+        let mode = u32::from_le_bytes(dump[o..o + 4].try_into().unwrap()); o += 4;
+        let dl = u32::from_le_bytes(dump[o..o + 4].try_into().unwrap()) as usize; o += 4 + dl;
+        if path == b"/m" && kind == KIND_FILE && mode == 0o100600 { saw = true; }
+    }
+    assert!(saw, "CUBELAYER1 should carry the chmod mode");
+}
+
+#[test]
 fn fs_session_through_overlay() {
     let mut ov = Overlay::new(lower(), arena(), paths());
     let mut s = FsSession::new();

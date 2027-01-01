@@ -32,6 +32,9 @@ pub const MAX_ENTRIES: usize = 1024;
 struct OvEnt {
     used: bool,
     kind: u8,
+    /// Permission bits + type (P2-5): 0o644 files, 0o755 dirs, 0o777
+    /// symlinks by default; changed by OP_CHMOD and persisted in CUBELAYER1.
+    mode: u16,
     name_off: u32,
     name_len: u32,
     data_off: usize,
@@ -41,7 +44,11 @@ struct OvEnt {
 /// insert when adjacent.
 #[derive(Clone, Copy)]
 struct FreeRange { off: u32, len: u32 }
-const EMPTY_ENT: OvEnt = OvEnt { used: false, kind: 0, name_off: 0, name_len: 0, data_off: 0, data_len: 0 };
+const EMPTY_ENT: OvEnt = OvEnt { used: false, kind: 0, mode: 0, name_off: 0, name_len: 0, data_off: 0, data_len: 0 };
+/// Default permission bits for a new overlay entry of `kind`.
+const fn default_mode(kind: u8) -> u16 {
+    match kind { KIND_DIR => 0o755, KIND_SYMLINK => 0o777, KIND_WHITEOUT => 0, _ => 0o644 }
+}
 
 /// Overlay root + writable byte arena. All entries are addressed by canonical
 /// absolute paths ("/etc/hosts").
@@ -173,14 +180,14 @@ impl<L: Lower> Overlay<L> {
             None => { self.free_path(o, l); return Err(errno::ENOSPC); }
         };
         self.arena[data_off..data_off + data.len()].copy_from_slice(data);
-        self.entries[idx] = OvEnt { used: true, kind, name_off: o, name_len: l, data_off, data_len: data.len() };
+        self.entries[idx] = OvEnt { used: true, kind, mode: default_mode(kind), name_off: o, name_len: l, data_off, data_len: data.len() };
         Ok(())
     }
     fn set_kind_only(&mut self, path: &[u8], kind: u8) -> Result<(), u32> {
         let idx = match self.find_index(path) { Some(i) => i, None => self.alloc_entry().ok_or(errno::ENOSPC)? };
         if !self.entries[idx].used {
             let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
-            self.entries[idx] = OvEnt { used: true, kind, name_off: o, name_len: l, data_off: 0, data_len: 0 };
+            self.entries[idx] = OvEnt { used: true, kind, mode: default_mode(kind), name_off: o, name_len: l, data_off: 0, data_len: 0 };
         } else {
             let e = &mut self.entries[idx];
             e.used = true; e.kind = kind;
@@ -231,7 +238,7 @@ impl<L: Lower> Overlay<L> {
             Some(v) => v,
             None => { self.free_arena_range(start, done); self.entries[idx].used = false; return Err(errno::ENOSPC); }
         };
-        self.entries[idx] = OvEnt { used: true, kind, name_off: o, name_len: l, data_off: start, data_len: done };
+        self.entries[idx] = OvEnt { used: true, kind, mode: default_mode(kind), name_off: o, name_len: l, data_off: start, data_len: done };
         Ok(idx)
     }
     fn lower_has_dir(&mut self, canon: &[u8]) -> bool {
@@ -267,10 +274,12 @@ impl<L: Lower> Overlay<L> {
             out[o..o + 2].copy_from_slice(&pl.to_le_bytes()); o += 2;
             out[o..o + name.len()].copy_from_slice(name); o += name.len();
             out[o] = e.kind; o += 1;
+            let perm: u32 = if e.mode == 0 { default_mode(e.kind) as u32 } else { e.mode as u32 };
             let mode: u32 = match e.kind {
-                KIND_DIR => 0o040755,
-                KIND_SYMLINK => 0o120777,
-                _ => 0o100644,
+                KIND_DIR => 0o040000 | (perm & 0o7777),
+                KIND_SYMLINK => 0o120000 | (perm & 0o7777),
+                KIND_WHITEOUT => 0,
+                _ => 0o100000 | (perm & 0o7777),
             };
             out[o..o + 4].copy_from_slice(&mode.to_le_bytes()); o += 4;
             let data_len = if e.kind == KIND_WHITEOUT { 0 } else { e.data_len };
@@ -310,7 +319,7 @@ impl<L: Lower> Overlay<L> {
             if o + pl + 9 > n { break; }
             let pathb = &scratch[o..o + pl]; o += pl;
             let kind = scratch[o]; o += 1;
-            let _mode = u32::from_le_bytes(scratch[o..o + 4].try_into().unwrap()); o += 4;
+            let mode = u32::from_le_bytes(scratch[o..o + 4].try_into().unwrap()); o += 4;
             let dl = u32::from_le_bytes(scratch[o..o + 4].try_into().unwrap()) as usize; o += 4;
             if o + dl > n { break; }
             let data = &scratch[o..o + dl]; o += dl;
@@ -327,9 +336,59 @@ impl<L: Lower> Overlay<L> {
                     }
                 }
             }
+            if kind != KIND_WHITEOUT && mode != 0 {
+                let _ = Lower::chmod(self, pathb, (mode & 0o7777) as u16);
+            }
             applied += 1;
         }
         Ok(applied)
+    }
+
+    /// Change permission bits (P2-5, `OP_CHMOD`). A lower entry is copied up
+    /// first (files via `materialize`, dirs/symlinks as an overlay entry of
+    /// the same kind) so the new mode is stored in the overlay and exported
+    /// in CUBELAYER1. Returns ENOENT when the path does not exist.
+    pub fn chmod(&mut self, path: &[u8], mode: u16) -> Result<(), u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        let (kind, _) = self.stat(canon)?;
+        if kind == KIND_WHITEOUT { return Err(errno::ENOENT); }
+        let idx = if kind == KIND_FILE {
+            self.materialize(canon)?
+        } else {
+            if self.find_index(canon).is_none() { self.set_kind_only(canon, kind)?; }
+            self.find_index(canon).ok_or(errno::ENOENT)?
+        };
+        self.entries[idx].mode = (mode & 0o7777) | (default_mode(kind) & 0o7000);
+        Ok(())
+    }
+
+    /// Permission bits of `path` (0 when the entry is in the lower only and
+    /// its mode is unknown to the overlay; defaults for overlay entries).
+    pub fn mode_of(&mut self, path: &[u8]) -> Option<u16> {
+        let (p, n) = fs::norm_path(path)?;
+        let canon = &p[..n];
+        let i = self.find_index(canon)?;
+        let e = self.entries[i];
+        Some(if e.mode == 0 { default_mode(e.kind) } else { e.mode })
+    }
+
+    /// statfs fields (P2-5, `OP_STATFS`):
+    ///   0 = total arena bytes, 1 = arena used, 2 = arena free,
+    ///   3 = used overlay entries, 4 = max overlay entries,
+    ///   5 = total path bytes, 6 = path bytes used.
+    pub fn statfs_field(&self, field: u8) -> u64 {
+        let entries_used = self.entries.iter().filter(|e| e.used).count() as u64;
+        match field {
+            0 => self.arena.len() as u64,
+            1 => self.arena_used as u64,
+            2 => (self.arena.len() - self.arena_used) as u64,
+            3 => entries_used,
+            4 => MAX_ENTRIES as u64,
+            5 => self.paths.len() as u64,
+            6 => self.path_used as u64,
+            _ => 0,
+        }
     }
 
     /// Create a symlink `path -> target` in the overlay (issue #22). Fails
@@ -360,6 +419,8 @@ impl<L: Lower> Lower for Overlay<L> {
         Overlay::restore_from_lower(self, path, scratch)
     }
     fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<(), u32> { Overlay::symlink(self, path, target) }
+    fn chmod(&mut self, path: &[u8], mode: u16) -> Result<(), u32> { Overlay::chmod(self, path, mode) }
+    fn statfs(&self, field: u8) -> Option<u64> { Some(self.statfs_field(field)) }
 
     fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
         let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;

@@ -73,6 +73,11 @@ pub const OP_PAGE_PUT: u32 = 0x67;
 /// Change the permission bits of `path` (word0 = mode, low 9 bits + type
 /// preserved by the backend). (P3.13)
 pub const OP_CHMOD: u32 = 0x62;
+/// Filesystem statistics (P2-5): `word0` selects the field:
+/// 0 total data bytes, 1 used data bytes, 2 free data bytes,
+/// 3 used entries, 4 max entries, 5 total path bytes, 6 used path bytes.
+/// Backends without an overlay return ENOSYS.
+pub const OP_STATFS: u32 = 0x68;
 
 /// Bytes reserved at the start of a buffer for the path/filename header.
 pub const SESS_HDR: usize = 256;
@@ -230,6 +235,12 @@ pub trait Lower {
     fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), u32> {
         let _ = (from, to);
         Err(crate::errno::EROFS)
+    }
+    /// statfs field `field` (see `OP_STATFS`). None when the backend has no
+    /// overlay/statistics.
+    fn statfs(&self, field: u8) -> Option<u64> {
+        let _ = field;
+        None
     }
     /// Set the modification time of `path` (ns since the epoch). Backends
     /// that do not store mtimes return EROFS. `persist::sync` uses this to
@@ -678,6 +689,14 @@ impl FsClient {
     pub fn chmod(&mut self, path: &[u8], mode: u16) -> Result<(), u32> {
         self.put_path(path)?;
         self.call(OP_CHMOD, mode as u64, 0, 0).map(|_| ())
+    }
+
+    /// statfs field (P2-5, see `OP_STATFS`): `field` selects total/used/free
+    /// data bytes, entries, or path bytes. Returns ENOSYS when the server
+    /// backend has no overlay statistics.
+    pub fn statfs_field(&mut self, field: u8) -> Result<u64, u32> {
+        self.put_path(b"/")?;
+        self.call(OP_STATFS, 0, field as u64, 0)
     }
 
     /// Rename `from` to `to`; the destination path travels as a NUL-terminated
