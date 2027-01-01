@@ -84,6 +84,10 @@ pub const OP_IOPORT_ISSUE: u32 = 20;
 /// PCI hotplug scan: re-enumerates the ECAM bus and returns the number of
 /// newly appeared functions (since the last scan). 0 when ECAM is absent.
 pub const OP_HOTPLUG: u32 = 21;
+/// ACPI power-management status: packed word
+///   bit0 rsdp present | bit1 FADT parsed | bits 8..15 (s5_slp_typ + 1, 0=none)
+///   | bits 16..23 table pages.
+pub const OP_POWER_INFO: u32 = 22;
 
 /// virtio PCI vendor id (transitional 0x1000 + device id, modern 0x1040 + did).
 pub const VIRTIO_PCI_VENDOR: u16 = 0x1af4;

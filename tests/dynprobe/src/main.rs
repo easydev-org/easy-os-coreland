@@ -579,6 +579,21 @@ fn main() -> ! {
             put_hex_small(reset_addr);
             e::console_write(b"\n");
         }
+        // P2-4: ACPI power-management status via the platform service.
+        {
+            let pslot2 = startup::cap_slot(8).unwrap_or(0);
+            if pslot2 != 0 {
+                if let Ok(pl2) = easy_svc::platform::PlatformClient::from_slot(pslot2) {
+                    match pl2.power_info() {
+                        Ok((rsdp, _fadt, _s5, pages)) => {
+                            if !rsdp || pages == 0 { fail(b"power_info acpi"); }
+                            e::console_write(b"[dynprobe] power info ok\n");
+                        }
+                        Err(_) => fail(b"power_info"),
+                    }
+                }
+            }
+        }
         e::console_write(b"[dynprobe] spawn/wait/kill + typed clients ok\n");
         e::console_write(b"DYNPROBE_OK\n");
     }

@@ -40,6 +40,8 @@ pub const OP_IRQ_ISSUE: u32 = 5;
 pub const OP_IOPORT_ISSUE: u32 = 20;
 /// PCI hotplug scan -> number of newly appeared functions.
 pub const OP_HOTPLUG: u32 = 21;
+/// ACPI power-management status word (rsdp/fadt/s5_slp_typ/table pages).
+pub const OP_POWER_INFO: u32 = 22;
 /// PCI/ECAM configuration-space read (issue #17): word0 = bus<<24 | dev<<16 |
 /// func<<8 | reg (0..0xff), word1 = width (1/2/4) -> register value.
 pub const OP_PCI_READ: u32 = 6;
@@ -205,6 +207,13 @@ impl PlatformClient {
     /// Re-scan the PCI bus; returns the number of newly appeared functions.
     pub fn hotplug_scan(&self) -> Result<u64, u32> {
         self.call(OP_HOTPLUG, &[])
+    }
+
+    /// ACPI power status: `(rsdp_present, fadt_ok, s5_slp_typ, table_pages)`.
+    pub fn power_info(&self) -> Result<(bool, bool, Option<u8>, u64), u32> {
+        let w = self.call(OP_POWER_INFO, &[])?;
+        let s5 = ((w >> 8) & 0xff) as u8;
+        Ok((w & 1 != 0, w & 2 != 0, if s5 == 0 { None } else { Some(s5 - 1) }, (w >> 16) & 0xff))
     }
 
     /// Read a PCI configuration-space register through the platform service's

@@ -20,7 +20,7 @@ use easy_svc::{session, startup, Request, Server};
 use platformd::{Inventory, OP_ACPI_FIND, OP_ACPI_READ, OP_ACPI_RSDP, OP_DEVICE_BY_ID,
                OP_DEVICE_COUNT, OP_DOMAIN_CREATE, OP_DOMAIN_DESTROY, OP_DOMAIN_FAULT, OP_DOMAIN_INFO,
                OP_DOMAIN_MAP, OP_DOMAIN_UNMAP, OP_DEVICE_RID, OP_INFO, OP_IRQ_ISSUE, OP_LIST,
-               OP_IOPORT_ISSUE, OP_HOTPLUG, OP_PCI_ENUM, OP_PCI_READ, OP_POWER_OFF, OP_RESET};
+               OP_IOPORT_ISSUE, OP_HOTPLUG, OP_PCI_ENUM, OP_PCI_READ, OP_POWER_OFF, OP_POWER_INFO, OP_RESET};
 use acpi::AcpiState;
 
 /// Fixed VA where the platform service maps the PCI ECAM config-space Frame
@@ -270,6 +270,14 @@ impl Server for PlatformSrv {
                 else if off >= 0x1000 { Err(easy_svc::errno::EINVAL) }
                 else { self.acpi.read(pa + off, width).map(|v| v as u64) }
             },
+            OP_POWER_INFO => {
+                let mut w = 0u64;
+                if self.acpi.rsdp_pa != 0 { w |= 1; }
+                if self.acpi.fadt.is_some() { w |= 2; }
+                if let Some(t) = self.acpi.s5_slp_typ { w |= ((t as u64) + 1) << 8; }
+                w |= (self.acpi.table_pages & 0xff) << 16;
+                Ok(w)
+            }
             OP_POWER_OFF => unsafe {
                 // On success the machine powers off (QEMU exits) and the reply
                 // never arrives; an Err is returned when no sleep register exists.
