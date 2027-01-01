@@ -22,6 +22,8 @@ use easy_svc::{ipc, session, startup};
 const OP_PING: u32 = 1;
 const OP_VM_CREATE: u32 = 2;
 const OP_VCPU_RUN: u32 = 3;
+const OP_VCPU_INJECT: u32 = 6;
+const OP_VCPU_INJECTED: u32 = 7;
 const OP_VCPU_EXITINFO: u32 = 4;
 const OP_VM_DESTROY: u32 = 5;
 const PING_MAGIC: u64 = 0x564d_4d31;
@@ -71,6 +73,10 @@ fn main() -> ! {
         let idx1 = match ok(call(vmm, OP_VM_CREATE, &[2])) { Ok(v) => v, Err(_) => fail(b"vm_create 1") };
         if idx1 == idx0 { fail(b"vm index distinct"); }
         if ok(call(vmm, OP_VCPU_RUN, &[idx1, 0])) != Ok(10) { fail(b"run vm1 cpuid"); }
+        // P2-2: virtual interrupt injection into a VCPU (x86: VM-entry
+        // interruption-information field); query returns the injected vector.
+        if ok(call(vmm, OP_VCPU_INJECT, &[idx1, 0x30])) != Ok(0) { fail(b"vcpu inject"); }
+        if ok(call(vmm, OP_VCPU_INJECTED, &[idx1])) != Ok(0x30) { fail(b"vcpu injected query"); }
         // Destroy VM idx0: its VCPU is gone.
         if ok(call(vmm, OP_VM_DESTROY, &[idx0])) != Ok(0) { fail(b"destroy"); }
         if ok(call(vmm, OP_VCPU_RUN, &[idx0, 0])) != Ok(u64::MAX & 0x7fff_ffff_ffff_ffff) { fail(b"run destroyed"); }

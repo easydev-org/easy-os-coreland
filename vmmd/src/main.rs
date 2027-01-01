@@ -39,6 +39,12 @@ pub const OP_VM_CREATE: u32 = 2;
 pub const OP_VCPU_RUN: u32 = 3;
 pub const OP_VCPU_EXITINFO: u32 = 4;
 pub const OP_VM_DESTROY: u32 = 5;
+/// Inject a virtual interrupt into a VCPU: word0 = vcpu index, word1 = vector
+/// (x86: VCPU_InjectInterrupt vector). Returns 0 on success.
+pub const OP_VCPU_INJECT: u32 = 6;
+/// Query the last injected vector for a VCPU: word0 = vcpu index ->
+/// vector (0 = none).
+pub const OP_VCPU_INJECTED: u32 = 7;
 pub const PING_MAGIC: u64 = 0x564d_4d31;
 
 /// Primary processor controls passed as SYS_VM_ENTER MR1 on every entry:
@@ -69,9 +75,11 @@ struct Vm {
     pages: [u64; 64],
     n_pages: usize,
     last: [u64; 25],
+    /// Last virtual interrupt vector injected into this VCPU (0 = none).
+    injected: u64,
 }
 
-const EMPTY_VM: Vm = Vm { vcpu: 0, ept: 0, pages: [0; 64], n_pages: 0, last: [0; 25] };
+const EMPTY_VM: Vm = Vm { vcpu: 0, ept: 0, pages: [0; 64], n_pages: 0, last: [0; 25], injected: 0 };
 
 #[cfg(target_arch = "x86_64")]
 unsafe fn retype(ty: u64, bits: u64) -> u64 {
@@ -244,6 +252,31 @@ impl VmmSrv {
                 let which = w1 as usize;
                 if idx >= self.n || which >= 25 { return 0; }
                 self.vms[idx].last[which]
+            }
+            OP_VCPU_INJECT => {
+                let idx = w0 as usize;
+                if idx >= self.n || self.vms[idx].vcpu == 0 { return u64::MAX; }
+                #[cfg(target_arch = "x86_64")]
+                {
+                    // x86 has no VCPU_InjectInterrupt invocation: program the
+                    // VM-entry interruption-information field (VMCS 0x4016,
+                    // bit 31 = valid, bits 7:0 = vector) and error code 0.
+                    let vec = (w1 & 0xff) as u64;
+                    let vcpu = self.vms[idx].vcpu;
+                    unsafe {
+                        if e::vcpu_write_vmcs(vcpu, 0x4016, (1 << 31) | vec).is_err() { return u64::MAX; }
+                        if e::vcpu_write_vmcs(vcpu, 0x4018, 0).is_err() { return u64::MAX; }
+                    }
+                    self.vms[idx].injected = vec;
+                    0
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                { u64::MAX }
+            }
+            OP_VCPU_INJECTED => {
+                let idx = w0 as usize;
+                if idx >= self.n || self.vms[idx].vcpu == 0 { return 0; }
+                self.vms[idx].injected
             }
             OP_VM_DESTROY => {
                 let idx = w0 as usize;
