@@ -130,6 +130,12 @@ struct Stack {
     dns_server: Option<Ipv4Address>,
     /// Per-client (badge) ACL + concurrent-socket quota. Default allow-all.
     policy: NetPolicy,
+    /// P0-1 multi-NIC: this netd instance's NIC index (0 = primary, 1.. =
+    /// secondary instances started with env NETD_NIC=<n> and a distinct
+    /// virtio-net device; each instance has its own smoltcp Interface).
+    nic: u32,
+    /// MAC of this NIC (from the virtio-net device, 0 when absent).
+    mac: [u8; 6],
 }
 
 impl Stack {
@@ -435,6 +441,13 @@ impl Stack {
                 });
                 session::Reply::ok(0)
             }
+            net::OP_NIC_INFO => {
+                // P0-1 multi-NIC: reply = nic index | (ipv4 << 32) when ipv4
+                // configured. Lets clients enumerate the NICs (each netd
+                // instance is one NIC with its own endpoint).
+                let ip = self.ipv4.map(|c| u32::from_le_bytes(c.address().0)).unwrap_or(0);
+                session::Reply::ok((self.nic as u64) | ((ip as u64) << 32))
+            }
             _ => session::Reply::err(errno::ENOSYS),
         }
     }
@@ -513,13 +526,41 @@ fn main() -> ! {
             VirtioNet { ep: 0, scratch_cap: 0, scratch_va: core::ptr::null_mut() }
         };
         let mac = dev.mac();
+        // P0-1 multi-NIC: this instance's NIC index and static IPv4 address
+        // come from startup env (`NETD_NIC=<n>`, `NETD_IP=<a.b.c.d>/<prefix>`).
+        // NIC 0 defaults to 10.0.2.15/24 (QEMU user net); NIC 1 to
+        // 10.0.3.15/24 so two netd instances form two independent interfaces.
+        let mut nic: u32 = 0;
+        let mut ip4 = [10u8, 0, 2, 15];
+        let mut prefix: u8 = 24;
+        for i in 0..32 {
+            let mut buf = [0u8; 64];
+            let n = startup::env(i, &mut buf);
+            if n == 0 { break; }
+            if let Some(rest) = buf[..n].strip_prefix(b"NETD_NIC=") {
+                let mut v = 0u32;
+                for &c in rest { if c.is_ascii_digit() { v = v * 10 + (c - b'0') as u32; } }
+                nic = v;
+                if v != 0 && v <= 254 { ip4 = [10, 0, 2u8.wrapping_add(v as u8), 15]; }
+            } else if let Some(rest) = buf[..n].strip_prefix(b"NETD_IP=") {
+                // a.b.c.d/prefix
+                let mut parts = [0u8; 4]; let mut pi = 0usize; let mut cur = 0u32; let mut slash = 0u8; let mut has = false;
+                for &c in rest {
+                    if c == b'.' { if pi < 4 { parts[pi] = cur as u8; } pi += 1; cur = 0; has = true; }
+                    else if c == b'/' { if pi < 4 { parts[pi] = cur as u8; } pi = 4; cur = 0; }
+                    else if c.is_ascii_digit() { cur = cur * 10 + (c - b'0') as u32; }
+                }
+                if pi == 4 { slash = cur as u8; } else if pi == 3 { parts[3] = cur as u8; }
+                if pi >= 3 && has { ip4 = parts; if slash > 0 && slash <= 32 { prefix = slash; } }
+            }
+        }
         let mut cfg = Config::new(HardwareAddress::Ethernet(EthernetAddress(mac)));
         cfg.random_seed = (now_ms() as u64) | 1;
         let mut iface = Interface::new(cfg, &mut dev, now());
         iface.update_ip_addrs(|addrs| {
-            let _ = addrs.push(IpCidr::new(IpAddress::v4(10, 0, 2, 15), 24));
+            let _ = addrs.push(IpCidr::new(IpAddress::v4(ip4[0], ip4[1], ip4[2], ip4[3]), prefix));
         });
-        let _ = iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(10, 0, 2, 2));
+        let _ = iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(ip4[0], ip4[1], ip4[2], 2));
 
         let mut handles = [SocketHandle::default(); MAX_SOCKETS];
         let mut udp_handles = [SocketHandle::default(); MAX_SOCKETS];
@@ -574,6 +615,8 @@ fn main() -> ! {
             dhcp, dns,
             ipv4: None, gateway: None, dns_server: None,
             policy: NetPolicy::new(),
+            nic,
+            mac,
         };
 
         // Main loop: poll the stack and handle one pending request per pass.

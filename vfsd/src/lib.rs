@@ -44,6 +44,11 @@ struct OvEnt {
 /// insert when adjacent.
 #[derive(Clone, Copy)]
 struct FreeRange { off: u32, len: u32 }
+/// One advisory lock entry (P0-2): canonical path + owner badge + kind
+/// (0 = free, 1 = shared, 2 = exclusive).
+#[derive(Clone, Copy)]
+struct FileLock { used: bool, kind: u8, owner: u64, path_off: u32, path_len: u32 }
+const EMPTY_LOCK: FileLock = FileLock { used: false, kind: 0, owner: 0, path_off: 0, path_len: 0 };
 const EMPTY_ENT: OvEnt = OvEnt { used: false, kind: 0, mode: 0, name_off: 0, name_len: 0, data_off: 0, data_len: 0 };
 /// Default permission bits for a new overlay entry of `kind`.
 const fn default_mode(kind: u8) -> u16 {
@@ -63,13 +68,21 @@ pub struct Overlay<L: Lower> {
     nfree: usize,
     free_arena: [FreeRange; 128],
     nfree_arena: usize,
+    /// Advisory locks (P0-2): per-path (kind 1=shared, 2=exclusive) + owner
+    /// badge. `kind 0` = free slot.
+    locks: [FileLock; 32],
+    /// Overlay quota limits (P0-2): 0 = unlimited. `quota_bytes` caps
+    /// `arena_used`, `quota_entries` caps used overlay entries.
+    quota_bytes: u64,
+    quota_entries: u64,
 }
 
 impl<L: Lower> Overlay<L> {
     pub fn new(lower: L, arena: &'static mut [u8], paths: &'static mut [u8]) -> Overlay<L> {
         Overlay { lower, entries: [EMPTY_ENT; MAX_ENTRIES], arena, arena_used: 0, paths, path_used: 0,
                    free_paths: [FreeRange { off: 0, len: 0 }; 128], nfree: 0,
-                   free_arena: [FreeRange { off: 0, len: 0 }; 128], nfree_arena: 0 }
+                   free_arena: [FreeRange { off: 0, len: 0 }; 128], nfree_arena: 0,
+                   locks: [EMPTY_LOCK; 32], quota_bytes: 0, quota_entries: 0 }
     }
 
     fn name_of(&self, e: &OvEnt) -> &[u8] {
@@ -92,6 +105,7 @@ impl<L: Lower> Overlay<L> {
             }
         }
         if self.arena_used + len > self.arena.len() { return None; }
+        if self.quota_bytes != 0 && (self.arena_used + len) as u64 > self.quota_bytes { return None; }
         let off = self.arena_used;
         self.arena_used += len;
         Some(off)
@@ -173,6 +187,9 @@ impl<L: Lower> Overlay<L> {
             e.used = true; e.kind = kind; e.data_off = data_off; e.data_len = data.len();
             return Ok(());
         }
+        if self.quota_entries != 0 && self.entries.iter().filter(|e| e.used).count() as u64 >= self.quota_entries {
+            return Err(errno::ENOSPC);
+        }
         let idx = self.alloc_entry().ok_or(errno::ENOSPC)?;
         let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
         let data_off = match self.alloc_arena(data.len()) {
@@ -184,7 +201,13 @@ impl<L: Lower> Overlay<L> {
         Ok(())
     }
     fn set_kind_only(&mut self, path: &[u8], kind: u8) -> Result<(), u32> {
-        let idx = match self.find_index(path) { Some(i) => i, None => self.alloc_entry().ok_or(errno::ENOSPC)? };
+        let existing = self.find_index(path);
+        if existing.is_none() && self.quota_entries != 0
+            && self.entries.iter().filter(|e| e.used).count() as u64 >= self.quota_entries
+        {
+            return Err(errno::ENOSPC);
+        }
+        let idx = match existing { Some(i) => i, None => self.alloc_entry().ok_or(errno::ENOSPC)? };
         if !self.entries[idx].used {
             let (o, l) = self.store_path(path).ok_or(errno::ENOSPC)?;
             self.entries[idx] = OvEnt { used: true, kind, mode: default_mode(kind), name_off: o, name_len: l, data_off: 0, data_len: 0 };
@@ -391,6 +414,52 @@ impl<L: Lower> Overlay<L> {
         }
     }
 
+    /// Advisory lock (P0-2): `op` 1 = shared, 2 = exclusive, 3 = unlock.
+    /// Locks are keyed by canonical path and owner badge. A shared lock may
+    /// coexist with other shared locks; an exclusive lock conflicts with any
+    /// other owner's lock (shared or exclusive) -> EAGAIN. Unlock only
+    /// releases the caller's own lock.
+    pub fn flock(&mut self, path: &[u8], owner: u64, op: u8) -> Result<u64, u32> {
+        let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;
+        let canon = &p[..n];
+        if self.stat(canon).is_err() { return Err(errno::ENOENT); }
+        // Drop this owner's previous lock on the same path (upgrade/downgrade).
+        for i in 0..self.locks.len() {
+            let l = self.locks[i];
+            if l.used && l.owner == owner && &self.paths[l.path_off as usize..l.path_off as usize + l.path_len as usize] == canon {
+                self.locks[i].used = false;
+            }
+        }
+        if op == 3 { return Ok(0); }
+        let want_excl = op == 2;
+        if op != 1 && op != 2 { return Err(errno::EINVAL); }
+        for i in 0..self.locks.len() {
+            let l = self.locks[i];
+            if !l.used { continue; }
+            if &self.paths[l.path_off as usize..l.path_off as usize + l.path_len as usize] != canon { continue; }
+            if l.owner == owner { continue; }
+            if want_excl || l.kind == 2 { return Err(errno::EAGAIN); }
+        }
+        // Find a free lock slot; store the canonical path in the path arena.
+        let mut slot = None;
+        for i in 0..self.locks.len() { if !self.locks[i].used { slot = Some(i); break; } }
+        let idx = slot.ok_or(errno::ENOSPC)?;
+        let (po, pl) = self.store_path(canon).ok_or(errno::ENOSPC)?;
+        self.locks[idx] = FileLock { used: true, kind: if want_excl { 2 } else { 1 }, owner, path_off: po, path_len: pl };
+        Ok(0)
+    }
+
+    /// Quota (P0-2): field 0 = max data bytes, 1 = max entries. `limit` 0 =
+    /// query; returns the effective limit (0 = unlimited). The overlay cannot
+    /// shrink below current usage (the new limit still applies to growth).
+    pub fn quota(&mut self, field: u8, limit: u64) -> u64 {
+        match field {
+            0 => { if limit != 0 || self.quota_bytes == 0 { self.quota_bytes = limit; } self.quota_bytes }
+            1 => { if limit != 0 || self.quota_entries == 0 { self.quota_entries = limit; } self.quota_entries }
+            _ => 0,
+        }
+    }
+
     /// Create a symlink `path -> target` in the overlay (issue #22). Fails
     /// with EEXIST when `path` already exists (overlay or lower), ENOENT when
     /// the parent directory is missing, ENOTDIR when the parent is a file.
@@ -421,6 +490,8 @@ impl<L: Lower> Lower for Overlay<L> {
     fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<(), u32> { Overlay::symlink(self, path, target) }
     fn chmod(&mut self, path: &[u8], mode: u16) -> Result<(), u32> { Overlay::chmod(self, path, mode) }
     fn statfs(&self, field: u8) -> Option<u64> { Some(self.statfs_field(field)) }
+    fn flock(&mut self, path: &[u8], owner: u64, op: u8) -> Result<u64, u32> { Overlay::flock(self, path, owner, op) }
+    fn quota(&mut self, field: u8, limit: u64) -> u64 { Overlay::quota(self, field, limit) }
 
     fn stat(&mut self, path: &[u8]) -> Result<(u8, u64), u32> {
         let (p, n) = fs::norm_path(path).ok_or(errno::ENAMETOOLONG)?;

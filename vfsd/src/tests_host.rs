@@ -214,6 +214,38 @@ fn chmod_statfs_and_persistence() {
 }
 
 #[test]
+fn flock_and_quota() {
+    let mut ov = Overlay::new(lower(), arena(), paths());
+    ov.write_at(b"/f", 0, b"abc").unwrap();
+    // shared locks from two owners coexist
+    assert_eq!(ov.flock(b"/f", 1, 1).unwrap(), 0);
+    assert_eq!(ov.flock(b"/f", 2, 1).unwrap(), 0);
+    // exclusive conflicts with shared
+    assert_eq!(ov.flock(b"/f", 3, 2).unwrap_err(), easy_svc::errno::EAGAIN);
+    // unlock owner 1 and 2, then exclusive succeeds
+    assert_eq!(ov.flock(b"/f", 1, 3).unwrap(), 0);
+    assert_eq!(ov.flock(b"/f", 2, 3).unwrap(), 0);
+    assert_eq!(ov.flock(b"/f", 3, 2).unwrap(), 0);
+    // another owner's shared conflicts with exclusive
+    assert_eq!(ov.flock(b"/f", 4, 1).unwrap_err(), easy_svc::errno::EAGAIN);
+    // same owner can upgrade/downgrade
+    assert_eq!(ov.flock(b"/f", 3, 1).unwrap(), 0);
+    // missing path -> ENOENT
+    assert_eq!(ov.flock(b"/nope", 1, 1).unwrap_err(), easy_svc::errno::ENOENT);
+    // quota: bytes limit blocks growth (ENOSPC) while under the limit works
+    assert_eq!(ov.quota(0, 4096), 4096);
+    assert_eq!(ov.quota(0, 0), 4096); // limit 0 = query: returns the effective limit
+    let big = vec![0u8; 8192];
+    assert_eq!(ov.write_at(b"/big", 0, &big).unwrap_err(), easy_svc::errno::ENOSPC);
+    // entry quota: limit to the current entry count, a new entry is refused
+    let used = ov.entries.iter().filter(|e| e.used).count() as u64;
+    assert_eq!(ov.quota(1, used), used);
+    assert_eq!(ov.write_at(b"/another", 0, b"x").unwrap_err(), easy_svc::errno::ENOSPC);
+    assert_eq!(ov.quota(1, 0), used); // query only
+    assert_eq!(ov.quota(0, 0), 4096);
+}
+
+#[test]
 fn fs_session_through_overlay() {
     let mut ov = Overlay::new(lower(), arena(), paths());
     let mut s = FsSession::new();

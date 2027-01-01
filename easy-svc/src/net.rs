@@ -57,6 +57,10 @@ pub const OP_UDP_RECV: u32 = 16;
 pub const OP_IPV6_ADD: u32 = 17;
 /// Gateway + DNS: -> gateway ipv4 (LE) | dns ipv4 (LE) << 32.
 pub const OP_GWINFO: u32 = 18;
+/// P0-1 multi-NIC: -> nic index | ipv4 (LE) << 32. Each netd instance owns one
+/// NIC (one virtio-net device + one smoltcp Interface); clients reach another
+/// NIC through that instance's endpoint.
+pub const OP_NIC_INFO: u32 = 19;
 
 /// Maximum number of concurrent TCP terminal sockets in one netstack server.
 pub const MAX_SOCKETS: usize = 16;
@@ -188,6 +192,12 @@ impl NetClient {
             &[handle as u64, len as u64], &[frame.slot()]);
         decode(m).map(|v| v as usize)
     }
+    /// P0-1 multi-NIC: this endpoint's NIC index and current IPv4 (LE bytes).
+    pub fn nic_info(&self) -> Result<(u32, u32), u32> {
+        let w = self.call(OP_NIC_INFO, &[])?;
+        Ok((w as u32, (w >> 32) as u32))
+    }
+
     /// Configure an IPv6 address on the interface (16-byte address).
     pub fn ipv6_add(&self, addr: [u8; 16], prefix: u8) -> Result<(), u32> {
         let mut w = [0u64; 3];
@@ -342,6 +352,11 @@ mod keystest {
         assert_eq!((w >> 24) & 1, 1);
         let w2 = pack_rule(443, 0, false);
         assert_eq!((w2 >> 24) & 1, 0);
+    }
+
+    #[test]
+    fn nic_info_opcode() {
+        assert_eq!(OP_NIC_INFO, 19);
     }
 
     #[test]

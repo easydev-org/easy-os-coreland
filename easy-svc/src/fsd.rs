@@ -284,6 +284,8 @@ impl FsSession {
                 Some(v) => Ok(v),
                 None => Err(errno::ENOSYS),
             },
+            fs::OP_FLOCK => b.flock(canon, req.word(0), req.word(1) as u8),
+            fs::OP_QUOTA => Ok(b.quota(req.word(0) as u8, req.word(1))),
             fs::OP_UNLINK => b.unlink(canon).map(|_| 0),
             fs::OP_RENAME => {
                 // Destination path is stored in the data area as a C string.

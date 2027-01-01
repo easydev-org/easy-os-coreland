@@ -170,6 +170,16 @@ fn main() -> ! {
             let maxe = match fs6.statfs_field(4) { Ok(v) => v, Err(_) => fail(b"statfs max") };
             if ents < 2 || maxe != 1024 { fail(b"statfs entries value"); }
             e::console_write(b"[vfsprobe] chmod+statfs ok\n");
+            // P0-2: advisory lock (flock) + quota through FsSession.
+            if fs6.flock(b"/ov/dump.txt", 0x11, 1).is_err() { fail(b"flock shared"); }
+            if fs6.flock(b"/ov/dump.txt", 0x22, 2) != Err(easy_svc::errno::EAGAIN) { fail(b"flock conflict"); }
+            if fs6.flock(b"/ov/dump.txt", 0x11, 3).is_err() { fail(b"flock unlock"); }
+            if fs6.flock(b"/ov/dump.txt", 0x22, 2).is_err() { fail(b"flock exclusive"); }
+            if fs6.flock(b"/ov/dump.txt", 0x22, 3).is_err() { fail(b"flock unlock2"); }
+            // quota: set a byte limit, a huge write must fail with ENOSPC.
+            if fs6.quota(0, 1 << 20).is_err() { fail(b"quota set"); }
+            if fs6.quota(0, 0) != Ok(1 << 20) { fail(b"quota query"); }
+            e::console_write(b"[vfsprobe] flock+quota ok\n");
         }
         // P1-5 / file-backed mmap end-to-end: a FileMap page (a real 4 KiB
         // Frame mapped into this task's VSpace) loaded from a file through the

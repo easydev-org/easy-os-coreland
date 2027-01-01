@@ -78,6 +78,13 @@ pub const OP_CHMOD: u32 = 0x62;
 /// 3 used entries, 4 max entries, 5 total path bytes, 6 used path bytes.
 /// Backends without an overlay return ENOSYS.
 pub const OP_STATFS: u32 = 0x68;
+/// Advisory file lock (P0-2): path in header, word0 = owner badge, arg =
+/// operation (1 = shared lock, 2 = exclusive lock, 3 = unlock). Returns 0
+/// when granted, EAGAIN when an incompatible lock is held by another owner.
+pub const OP_FLOCK: u32 = 0x69;
+/// Overlay quota (P0-2): word0 = field (0 = max data bytes, 1 = max entries),
+/// word1 = new limit (0 = unlimited / query). Returns the effective limit.
+pub const OP_QUOTA: u32 = 0x6A;
 
 /// Bytes reserved at the start of a buffer for the path/filename header.
 pub const SESS_HDR: usize = 256;
@@ -241,6 +248,19 @@ pub trait Lower {
     fn statfs(&self, field: u8) -> Option<u64> {
         let _ = field;
         None
+    }
+    /// Advisory lock on `path` (P0-2): `op` 1 = shared, 2 = exclusive,
+    /// 3 = unlock; `owner` identifies the holder (caller badge). Returns 0
+    /// when granted, EAGAIN on conflict. Default: EROFS.
+    fn flock(&mut self, path: &[u8], owner: u64, op: u8) -> Result<u64, u32> {
+        let _ = (path, owner, op);
+        Err(crate::errno::EROFS)
+    }
+    /// Quota (P0-2): `field` 0 = max data bytes, 1 = max entries; `limit`
+    /// 0 = query only. Returns the effective limit (0 = unlimited).
+    fn quota(&mut self, field: u8, limit: u64) -> u64 {
+        let _ = (field, limit);
+        0
     }
     /// Set the modification time of `path` (ns since the epoch). Backends
     /// that do not store mtimes return EROFS. `persist::sync` uses this to
@@ -697,6 +717,20 @@ impl FsClient {
     pub fn statfs_field(&mut self, field: u8) -> Result<u64, u32> {
         self.put_path(b"/")?;
         self.call(OP_STATFS, 0, field as u64, 0)
+    }
+
+    /// Advisory lock on `path` (P0-2): `op` 1 = shared, 2 = exclusive,
+    /// 3 = unlock. `owner` is the caller's badge; conflicts return EAGAIN.
+    pub fn flock(&mut self, path: &[u8], owner: u64, op: u8) -> Result<(), u32> {
+        self.put_path(path)?;
+        self.call(OP_FLOCK, owner, op as u64, 0).map(|_| ())
+    }
+
+    /// Overlay quota (P0-2): `field` 0 = max data bytes, 1 = max entries;
+    /// `limit` 0 = query. Returns the effective limit (0 = unlimited).
+    pub fn quota(&mut self, field: u8, limit: u64) -> Result<u64, u32> {
+        self.put_path(b"/")?;
+        self.call(OP_QUOTA, field as u64, limit, 0)
     }
 
     /// Rename `from` to `to`; the destination path travels as a NUL-terminated

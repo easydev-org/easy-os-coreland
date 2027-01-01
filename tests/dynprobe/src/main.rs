@@ -271,6 +271,33 @@ fn main() -> ! {
             let _ = net.resolve(b"nonexistent.invalid");
             let _ = net.dhcp(1);
             e::console_write(b"[dynprobe] net protocol breadth ok\n");
+            // P0-1: multi-NIC identity (each netd instance is one NIC) and a
+            // second netd instance spawned on demand from the manifest image
+            // (NETD_NIC defaults to 0 for the manifest instance; the second
+            // instance is a second NIC endpoint owned by its own process).
+            match net.nic_info() {
+                Ok((nic, ip)) => {
+                    if ip == 0 { fail(b"nic_info ip"); }
+                    let _ = nic;
+                }
+                Err(_) => fail(b"nic_info"),
+            }
+            {
+                let nh = initctl::name_hash(b"netd") as u64;
+                let caps = [easy_svc::service::CAP_OWN_EP, easy_svc::service::CAP_OWN_REPLY];
+                let w = initctl::spawn_words(initctl::SPAWN_FROM_MANIFEST, 0, nh, 100, 100, 100, &caps);
+                let sm = ipc::call(ctl_ep, initctl::OP_SPAWN as u64, &w, &[]);
+                let sr = session::Reply(sm.get(0));
+                if sr.is_err() { fail(b"spawn netd #2"); }
+                let pid = sr.value();
+                // Give it a moment to start, then check it is alive (OP_WAIT 0).
+                for _ in 0..2000 { unsafe { e::yield_now(); } }
+                let wm = ipc::call(ctl_ep, initctl::OP_WAIT as u64, &[pid], &[]);
+                let wr = session::Reply(wm.get(0));
+                if wr.is_err() || wr.value() != 0 { fail(b"second netd not running"); }
+                let _ = ipc::call(ctl_ep, initctl::OP_KILL as u64, &[pid], &[]);
+                e::console_write(b"[dynprobe] net nic info ok\n");
+            }
 
         }
         // Issue #1: platform device-inventory client (IF_PLATFORM = 22).
