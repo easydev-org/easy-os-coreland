@@ -118,6 +118,9 @@ pub mod proto {
     pub const IF_AF_UNIX: u16 = 25;
     /// Userland Wayland compositor policy server (provides).
     pub const IF_COMPOSITOR: u16 = 26;
+    /// Configuration re-evaluation service (reconfigured): a lator-side
+    /// `configuration.ncl` evaluator exposed over the service protocol.
+    pub const IF_RECONFIG: u16 = 27;
 
     /// seL4_FaultType tag values (MCS): Null=0, CapFault=1, UnknownSyscall=2,
     /// UserException=3, Timeout=5, VMFault=6. A `TCB_SetTimeoutEndpoint`

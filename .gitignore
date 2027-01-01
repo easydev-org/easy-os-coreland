@@ -10,3 +10,4 @@ core.*
 
 # host manifest tool build output
 /easy-manifests/target
+tools/reconfigured/target/

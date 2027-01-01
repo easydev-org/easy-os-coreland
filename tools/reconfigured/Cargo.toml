@@ -1,0 +1,21 @@
+[package]
+name = "reconfigured"
+version = "0.1.0"
+edition = "2021"
+description = "easyos runtime configuration evaluator: reads configuration.ncl on the device, evaluates it with Nickel, applies runtime overrides through linuxserver's /dev/easyos-reconfig bridge (P0-reconfig)."
+license = "Apache-2.0"
+
+[[bin]]
+name = "reconfigured"
+path = "src/main.rs"
+
+[dependencies]
+nickel-lang-core = { version = "0.19.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+
+[workspace]
