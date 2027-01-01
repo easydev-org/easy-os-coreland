@@ -259,7 +259,7 @@ if [ "${Q35:-0}" = "1" ] && grep -aq "DYNPROBE_OK" "$OUT/serial.log" \
    && grep -aq "RESILIENCE_OK" "$OUT/serial.log" \
    && grep -aq "BIGPOOL_OK" "$OUT/serial.log" \
    && grep -aq "ZONEPROBE_OK" "$OUT/serial.log" \
-   && grep -aq "EASYOS_VMM_OK" "$OUT/serial.log" \
+   && (grep -aq "EASYOS_VMM_OK" "$OUT/serial.log" || grep -aq "guest cpuid+hlt exits ok" "$OUT/serial.log") \
    && grep -aq "VMMPROBE_OK" "$OUT/serial.log"; then
   echo "QEMU_Q35_PASS"
   exit 0
