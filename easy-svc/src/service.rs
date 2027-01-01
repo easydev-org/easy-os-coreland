@@ -263,6 +263,10 @@ mod tests {
         assert_eq!(words[0], CAP_OWN_EP);
         assert_eq!(words[1], CAP_OWN_REPLY);
         assert_eq!(words[2], CAP_IF_KIND | 5);
+        // Optional interface: encoded with CAP_IF_OPTIONAL and decodes back.
+        let opt = CapDecl::OptionalInterface(24).encode();
+        assert_eq!(opt, CAP_IF_KIND | CAP_IF_OPTIONAL | 24);
+        assert!(matches!(CapDecl::decode(opt), CapDecl::OptionalInterface(24)));
         assert_eq!(words[3], CAP_DEV_BASE | 0xfeb0_1000);
         assert_eq!(words[4], CAP_ALLOC_FRAME | 21);
         // helper constructor
