@@ -271,6 +271,21 @@ fn main() -> ! {
             let _ = net.resolve(b"nonexistent.invalid");
             let _ = net.dhcp(1);
             e::console_write(b"[dynprobe] net protocol breadth ok\n");
+            // P2-3: input routing protocol (subscribe/focus) on the IF_INPUT
+            // cap (startup slot 4 in dynprobe's requires order? it is the
+            // displayd slot; input is not in dynprobe's manifest) -> skip when
+            // no IF_INPUT cap is granted.
+            let inp_slot = startup::cap_slot(9).unwrap_or(0);
+            if inp_slot != 0 {
+                if let Ok(ic) = easy_svc::input::InputClient::from_slot(inp_slot) {
+                    if ic.subscribe(0x77).is_ok() {
+                        if ic.set_focus(0x77).is_ok() && ic.focus() == Ok(0x77) {
+                            let _ = ic.unsubscribe(0x77);
+                            e::console_write(b"[dynprobe] input routing ok\n");
+                        } else { fail(b"input focus"); }
+                    } else { fail(b"input subscribe"); }
+                }
+            }
         }
         // Issue #1: platform device-inventory client (IF_PLATFORM = 22).
         {

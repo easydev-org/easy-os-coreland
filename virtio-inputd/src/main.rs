@@ -17,13 +17,38 @@ use easy_svc::{session, Request, Server};
 const OP_INFO: u32 = 0x30;
 const OP_READ: u32 = 0x31;
 const OP_WAIT: u32 = 0x32;
+/// P2-3 input routing: subscribe / unsubscribe / focus (multi-client).
+const OP_SUBSCRIBE: u32 = 0x33;
+const OP_UNSUBSCRIBE: u32 = 0x34;
+const OP_SET_FOCUS: u32 = 0x35;
+const OP_GET_FOCUS: u32 = 0x36;
 
-struct InputSrv;
+struct InputSrv {
+    /// Client badge -> subscribed; one client holds the input focus.
+    router: easy_svc::input::InputRouter,
+}
+
+impl InputSrv {
+    const fn new() -> InputSrv { InputSrv { router: easy_svc::input::InputRouter::new() } }
+}
 
 impl Server for InputSrv {
     fn handle(&mut self, req: Request) -> session::Action {
         let r: Result<u64, u32> = unsafe {
             match req.op {
+                OP_SUBSCRIBE => {
+                    let b = req.word(0);
+                    if self.router.subscribe(b) { Ok(0) } else { Err(easy_svc::errno::ENOSPC) }
+                }
+                OP_UNSUBSCRIBE => {
+                    let b = req.word(0);
+                    if self.router.unsubscribe(b) { Ok(0) } else { Err(easy_svc::errno::ENOENT) }
+                }
+                OP_SET_FOCUS => {
+                    let b = req.word(0);
+                    match self.router.set_focus(b) { Some(_) => Ok(0), None => Err(easy_svc::errno::EINVAL) }
+                }
+                OP_GET_FOCUS => Ok(self.router.focus()),
                 OP_INFO => {
                     let mut ids = [0u32; 2];
                     let _ = virtio_core::input_dev::virtio_input_devids(ids.as_mut_ptr() as *mut _);
@@ -68,7 +93,7 @@ fn main() -> ! {
         Some(v) => v,
         None => { e::console_write(b"[virtio-inputd] missing server caps\n"); e::exit(1); }
     };
-    session::serve(ep, rep, InputSrv)
+    session::serve(ep, rep, InputSrv::new())
 }
 
 e::easy_entry!(main);
