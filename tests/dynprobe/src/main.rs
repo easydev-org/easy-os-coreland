@@ -97,6 +97,47 @@ fn main() -> ! {
 
         e::console_write(b"[dynprobe] spawn/wait/kill ok\n");
 
+        // P1-4 dynamic configuration: OP_SET_POLICY / OP_HEALTH on a manifest
+        // service (timerd, index 0 in qemu_system.ncl ordering -> look it up
+        // by name hash via OP_SERVICE_INFO is index-based; timerd is index 4
+        // in qemu_system.ncl: platformd,stored,consoled,bigpool,timerd).
+        // Find the timerd index by scanning names with OP_SERVICE_NAME.
+        {
+            let stat = ipc::call(ctl_ep, initctl::OP_STAT as u64, &[], &[]);
+            let sr = session::Reply(stat.get(0));
+            if sr.is_err() { fail(b"OP_STAT"); }
+            let count = (sr.value() & 0xffff) as usize;
+            let mut timer_idx = usize::MAX;
+            for i in 0..count {
+                let nm = ipc::call(ctl_ep, initctl::OP_SERVICE_NAME as u64, &[i as u64], &[]);
+                let nr = session::Reply(nm.get(0));
+                if nr.is_err() { continue; }
+                let n = (nr.value() as usize).min(24);
+                let mut buf = [0u8; 24];
+                for k in 0..n {
+                    let w = nm.get(1 + k / 8).to_le_bytes();
+                    buf[k] = w[k % 8];
+                }
+                if &buf[..n] == b"timerd" { timer_idx = i; break; }
+            }
+            if timer_idx == usize::MAX { fail(b"timerd not in manifest"); }
+            // Health of a running manifest service -> 0.
+            let hm = ipc::call(ctl_ep, initctl::OP_HEALTH as u64, &[timer_idx as u64], &[]);
+            let hr = session::Reply(hm.get(0));
+            if hr.is_err() || hr.value() != 0 { fail(b"OP_HEALTH running"); }
+            // Set policy = RESTART_NEVER with budget 1 -> health still 0.
+            let pm = ipc::call(ctl_ep, initctl::OP_SET_POLICY as u64,
+                               &[timer_idx as u64, easy_svc::service::RESTART_NEVER as u64, 1], &[]);
+            if session::Reply(pm.get(0)).is_err() { fail(b"OP_SET_POLICY"); }
+            let hm2 = ipc::call(ctl_ep, initctl::OP_HEALTH as u64, &[timer_idx as u64], &[]);
+            let hr2 = session::Reply(hm2.get(0));
+            if hr2.is_err() || hr2.value() != 0 { fail(b"OP_HEALTH after policy"); }
+            // Invalid index -> error.
+            let bad = ipc::call(ctl_ep, initctl::OP_HEALTH as u64, &[9999], &[]);
+            if !session::Reply(bad.get(0)).is_err() { fail(b"OP_HEALTH bad idx"); }
+            e::console_write(b"[dynprobe] dynamic policy/health ok\n");
+        }
+
         // Issue #9: typed clients in easy-svc over the same capabilities.
         // DisplayClient: geometry + acquire + get_frame (Frame cap transfer).
         {

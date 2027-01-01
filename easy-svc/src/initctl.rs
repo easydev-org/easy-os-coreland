@@ -59,6 +59,15 @@ pub const OP_EXIT: u32 = 9;
 /// capability. word0 = irq, word1 = flags (arch payload), word2 = dest slot
 /// hint; the issued IRQHandler capability is transferred back in the reply.
 pub const OP_IRQ_ISSUE: u32 = 10;
+/// Dynamic configuration: word0 = service index, word1 = restart policy
+/// (`RESTART_*`), word2 = max restarts (0 = default). Returns 0.
+pub const OP_SET_POLICY: u32 = 11;
+/// Query service health: word0 = service index ->
+/// `0` running, `1` exited/unhealthy, `2` stopped by policy.
+pub const OP_HEALTH: u32 = 12;
+
+/// Default restart budget before a service is marked unhealthy (stopped).
+pub const DEFAULT_MAX_RESTARTS: u32 = 5;
 
 /// `OP_SPAWN` flags.
 pub const SPAWN_FROM_MANIFEST: u64 = 1 << 0;
@@ -214,6 +223,13 @@ mod tests {
         let v = pack_service_info(2, crate::service::RESTART_ALWAYS);
         assert_eq!(unpack_service_restarts(v), 2);
         assert_eq!(unpack_service_policy(v), crate::service::RESTART_ALWAYS);
+    }
+
+    #[test]
+    fn set_policy_and_health_opcodes() {
+        assert_eq!(OP_SET_POLICY, 11);
+        assert_eq!(OP_HEALTH, 12);
+        assert_eq!(DEFAULT_MAX_RESTARTS, 5);
     }
 
     #[test]

@@ -132,6 +132,14 @@ const EMPTY_SVC: SvcState = SvcState {
 };
 static mut SVC_ST: [SvcState; MAX_SVC] = [EMPTY_SVC; MAX_SVC];
 
+/// Per-service dynamic policy override (`OP_SET_POLICY`): policy 0xff =
+/// use the manifest value; max_restarts = restart budget before the service
+/// is marked unhealthy (stopped) by the supervisor.
+#[derive(Clone, Copy)]
+struct SvcPolicy { policy: u8, max_restarts: u32, stopped: bool }
+const EMPTY_POLICY: SvcPolicy = SvcPolicy { policy: 0xff, max_restarts: initctl::DEFAULT_MAX_RESTARTS, stopped: false };
+static mut SVC_POLICY: [SvcPolicy; MAX_SVC] = [EMPTY_POLICY; MAX_SVC];
+
 /// Dynamic spawn slots (OP_SPAWN): 8 on-demand instances at indices
 /// `MANIFEST_N .. MANIFEST_N+8`. Each has its own request endpoint, Reply
 /// object and badged fault/exit cap; the image/args frame is copied into the
@@ -2174,6 +2182,23 @@ fn spawn_svc(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) -> O
 unsafe fn restart_service(idx: usize) -> bool {
     if idx >= MANIFEST_N.min(MAX_SVC) { return false; }
     let (svc, _prov) = service(MANIFEST_VA as usize, idx);
+    // Dynamic policy override (OP_SET_POLICY) and restart budget: a service
+    // that exceeds its budget is marked unhealthy and not respawned.
+    {
+        let pol = SVC_POLICY[idx];
+        let eff = if pol.policy != 0xff { pol.policy } else { svc.restart };
+        if eff == easy_svc::service::RESTART_NEVER {
+            SVC_POLICY[idx].stopped = true;
+            e::console_write(b"[init] policy never: "); e::console_write(svc.name); e::console_write(b"\n");
+            return false;
+        }
+        if SVC_ST[idx].restarts >= pol.max_restarts {
+            SVC_POLICY[idx].stopped = true;
+            e::console_write(b"[init] restart budget exhausted: "); e::console_write(svc.name);
+            e::console_write(b" restarts="); put_num(SVC_ST[idx].restarts as u64); e::console_write(b"\n");
+            return false;
+        }
+    }
     reclaim_service(idx);
     SVC_ST[idx].restarts = SVC_ST[idx].restarts.wrapping_add(1);
     e::console_write(b"[init] restarting "); e::console_write(svc.name);
@@ -2595,6 +2620,28 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
             out[0] = if ok { reply_result(Ok(0)) } else { reply_err(ENOSYS_ERR) };
             1
         }
+        initctl::OP_SET_POLICY => {
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let pol = if words.len() > 1 { words[1] as u8 } else { 0xff };
+            let maxr = if words.len() > 2 && words[2] != 0 { words[2] as u32 } else { initctl::DEFAULT_MAX_RESTARTS };
+            SVC_POLICY[idx] = SvcPolicy { policy: pol, max_restarts: maxr, stopped: false };
+            SVC_ST[idx].restarts = 0;
+            e::console_write(b"[init] set_policy idx="); put_num(idx as u64);
+            e::console_write(b" policy="); put_num(pol as u64);
+            e::console_write(b" max="); put_num(maxr as u64); e::console_write(b"\n");
+            out[0] = reply_result(Ok(0));
+            1
+        }
+        initctl::OP_HEALTH => {
+            let idx = arg as usize;
+            if idx >= MANIFEST_N.min(MAX_SVC) { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let h = if SVC_POLICY[idx].stopped { 2u64 }
+                    else if SVC_ST[idx].present { 0u64 }
+                    else { 1u64 };
+            out[0] = reply_result(Ok(h));
+            1
+        }
         initctl::OP_SPAWN => dyn_spawn(words, caps_in, out),
         initctl::OP_WAIT => {
             let idx = arg as usize;
@@ -2954,8 +3001,11 @@ fn main() -> ! {
                 e::console_write(b"\n");
                 if idx < n.min(MAX_SVC) {
                     let (svc, _p) = service(va, idx);
-                    let policy = svc.restart;
-                    if policy == RESTART_ON_FAULT || policy == RESTART_ALWAYS {
+                    let policy = if SVC_POLICY[idx].policy != 0xff { SVC_POLICY[idx].policy } else { svc.restart };
+                    if SVC_POLICY[idx].stopped {
+                        SVC_ST[idx].present = false;
+                        e::console_write(b"[init] stopped (unhealthy): "); e::console_write(svc.name); e::console_write(b"\n");
+                    } else if policy == RESTART_ON_FAULT || policy == RESTART_ALWAYS {
                         let _ = restart_service(idx);
                     } else {
                         SVC_ST[idx].present = false;
