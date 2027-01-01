@@ -3072,6 +3072,52 @@ unsafe fn handle_initctl(op: u64, words: &[u64], out: &mut [u64], caps_in: &[u64
             if r < 0 { out[0] = reply_err((-r) as u64); } else { out[0] = reply_result(Ok(r as u64)); }
             1
         }
+        initctl::OP_PUBLISH_IF => {
+            // P0-2: publish a runtime provider endpoint for interface `kind`.
+            // word0 = kind, extra cap 0 = endpoint cap (installed into init's
+            // receive slot). init copies it into its permanent CNode and
+            // registers it in IFACES so later/restarted services resolve the
+            // interface as usual.
+            let kind = if words.is_empty() { 0 } else { words[0] } as u16;
+            let fcap = caps_in.first().copied().unwrap_or(0);
+            if kind == 0 || fcap == 0 || NIFACES >= 32 { out[0] = reply_err(EINVAL_ERR); return 1; }
+            let dup = caps::alloc_slot();
+            if e::cnode_copy(dup, e::ROOT_DEPTH as u64, e::SELF_CNODE, fcap, e::ROOT_DEPTH as u64,
+                             e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT, e::SELF_CNODE).is_err() {
+                out[0] = reply_err(ENOMEM_ERR); return 1;
+            }
+            // Replace an existing provider of the same kind (last provider
+            // wins, matching the startup resolution order).
+            let mut replaced = false;
+            for k in 0..NIFACES {
+                if IFACES[k].kind == kind { IFACES[k].ep_slot = dup; replaced = true; break; }
+            }
+            if !replaced {
+                IFACES[NIFACES] = IfaceEp { kind, ep_slot: dup };
+                NIFACES += 1;
+            }
+            // Grant the published endpoint to already-running services that
+            // declared this interface as a requirement: they received a null
+            // cap at spawn time because the provider only became available now
+            // (e.g. zoned's optional IF_RECONFIG served by linuxserver). The
+            // requirement index i maps to child slot 16+i.
+            for si in 0..MANIFEST_N.min(MAX_SVC) {
+                if SVC_ST[si].cnode == 0 || !SVC_ST[si].present { continue; }
+                let (svc2, _) = service(MANIFEST_VA as usize, si);
+                for (ci, &c) in svc2.caps.iter().enumerate() {
+                    if c & CAP_IF_KIND == 0 { continue; }
+                    if (c & 0xffff) as u16 != kind { continue; }
+                    let _ = e::cnode_copy(16 + ci as u64, CHILD_CNODE_DEPTH, e::SELF_CNODE, dup,
+                                          e::ROOT_DEPTH as u64,
+                                          e::CAP_READ | e::CAP_WRITE | e::CAP_GRANT,
+                                          SVC_ST[si].cnode);
+                }
+            }
+            e::console_write(b"[init] publish_if kind="); put_num(kind as u64);
+            e::console_write(b"\n");
+            out[0] = reply_result(Ok(1));
+            1
+        }
         initctl::OP_MANIFEST_GEN => {
             out[0] = reply_result(Ok(ACTIVE_MANIFEST_GEN));
             1

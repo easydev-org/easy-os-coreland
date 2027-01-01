@@ -113,6 +113,12 @@ pub const OP_MANIFEST_GEN: u32 = 21;
 /// least the manifest size; init copies the active EASYSVM3 bytes into it and
 /// returns the byte length.
 pub const OP_MANIFEST_READ: u32 = 22;
+/// Publish a provider endpoint at runtime (P0-2): word0 = interface kind
+/// (IF_*), extra cap 0 = endpoint cap. The caller (e.g. linuxserver serving
+/// IF_RECONFIG on a dedicated endpoint) hands init the endpoint so services
+/// declared later (or restarted via OP_APPLY_MANIFEST/OP_RESTART) resolve it
+/// through interface kind -> endpoint. Returns 1 on success.
+pub const OP_PUBLISH_IF: u32 = 23;
 /// `OP_APPLY_MANIFEST` flags: restart services whose configuration changed.
 pub const APPLY_MANIFEST_RESTART: u64 = 1 << 0;
 /// `OP_APPLY_OVERRIDE` flags.
@@ -293,6 +299,7 @@ mod tests {
         assert_eq!(OP_ROLLBACK_MANIFEST, 20);
         assert_eq!(OP_MANIFEST_GEN, 21);
         assert_eq!(OP_MANIFEST_READ, 22);
+        assert_eq!(OP_PUBLISH_IF, 23);
         assert_eq!(APPLY_MANIFEST_RESTART, 1);
         assert_eq!(DEFAULT_MAX_RESTARTS, 5);
     }

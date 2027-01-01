@@ -19,11 +19,11 @@ rm -rf "$OUT"; mkdir -p "$OUT/elfs"
 echo "[1] kernel"
 ( cd "$K" && bash build.sh >/dev/null 2>&1 )
 echo "[2] coreland services"
-( cd "$C" && cargo build --release --offline --target "$TGT" -p init -p platformd -p stored -p consoled -p timerd -p named -p virtio-netd -p netd -p virtio-gpud -p virtio-inputd -p displayd -p imagefsd -p vfsd -p memd -p vmmd >/dev/null 2>&1 )
+( cd "$C" && cargo build --release --offline --target "$TGT" -p init -p platformd -p stored -p consoled -p timerd -p named -p virtio-netd -p netd -p virtio-gpud -p virtio-inputd -p displayd -p imagefsd -p vfsd -p memd -p vmmd -p zoned -p zoneprobe >/dev/null 2>&1 )
 echo "[3] linuxserver + reconfigured"
 ( cd "$UX" && cargo build --release --offline 2>&1 | grep -E '^error' -A5 | head -5 || true )
 ( cd "$HERE" && cargo build --release --offline --target x86_64-unknown-linux-musl >/dev/null 2>&1 )
-for b in init platformd stored consoled timerd named virtio-netd netd virtio-gpud virtio-inputd displayd imagefsd vfsd memd vmmd; do
+for b in init platformd stored consoled timerd named virtio-netd netd virtio-gpud virtio-inputd displayd imagefsd vfsd memd vmmd zoned zoneprobe; do
   cp "$C/target/$TGT/release/$b" "$OUT/elfs/$b"
 done
 cp "$UX/target/$TGT/release/linuxserver" "$OUT/elfs/linuxserver"
@@ -43,7 +43,7 @@ cfg = b'''{
 '''
 ents = [(b"/", 1, 0o040755, b""), (b"/bin", 1, 0o040755, b""), (b"/bin/reconfigured", 0, 0o100755, data),
         (b"/etc", 1, 0o040755, b""), (b"/etc/cube", 1, 0o040755, b""),
-        (b"/etc/cube/cmd", 0, 0o100644, b"/bin/reconfigured\x00--apply-manifest\x00"),
+        (b"/etc/cube/cmd", 0, 0o100644, b"/bin/reconfigured\x00--apply-manifest\x00--zone-plan\x003=timerd\x00"),
         (b"/etc/easyos", 1, 0o040755, b""),
         (b"/etc/easyos/configuration.ncl", 0, 0o100644, cfg)]
 n = len(ents); table_off = 32
@@ -79,6 +79,8 @@ let vfsd = import "$C/vfsd/service.ncl" in
 let memd = import "$C/memd/service.ncl" in
 let linuxserver = import "$UX/service.ncl" in
 let vmmd = import "$C/vmmd/service.ncl" in
+let zoned = import "$C/zoned/service.ncl" in
+let zoneprobe = import "$C/tests/zoneprobe/service.ncl" in
 {
   generation = 1,
   services = [
@@ -97,6 +99,10 @@ let vmmd = import "$C/vmmd/service.ncl" in
     memd.apply { options = { pool_bits = 27 } },
     vmmd.apply {},
     linuxserver.apply { deps = ["vfsd", "displayd", "virtio-inputd", "netd", "memd"] },
+    # zoned after linuxserver so its optional IF_RECONFIG resolves to the
+    # shared evaluator endpoint.
+    zoned.apply { env = [ "ZONE_PLAN=idx=7;zone=plan-7;preset=vm;quota=3;services=;dma=;vm=1", "ZONE_RECONFIG_PLAN=3=timerd" ] },
+    zoneprobe.apply { deps = ["zoned"] },
   ],
 }
 NCL
@@ -113,8 +119,8 @@ echo "[5] run"
   -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
   -drive id=hd0,file=disk.img,if=none,format=raw -device virtio-blk-device,drive=hd0 \
   -initrd elfs/init -kernel kernel.elf > serial.log 2>&1 || true )
-tr -d '\r' < "$OUT/serial.log" | grep -a -E 'reconfigured|RECONFIG|apply_manifest|restarting vmmd|restarted vmmd|FAIL|panic' | tail -20
-if grep -aq 'RECONFIGURED_OK' "$OUT/serial.log" && grep -aq 'apply_manifest ok' "$OUT/serial.log" && grep -aq 'restarted vmmd' "$OUT/serial.log"; then
+tr -d '\r' < "$OUT/serial.log" | grep -a -E 'reconfigured|RECONFIG|apply_manifest|restarting vmmd|restarted vmmd|ZONEPROBE|FAIL|panic' | tail -20
+if grep -aq 'RECONFIGURED_OK' "$OUT/serial.log" && grep -aq 'apply_manifest ok' "$OUT/serial.log" && grep -aq 'restarted vmmd' "$OUT/serial.log" && grep -aq 'ZONEPROBE_OK' "$OUT/serial.log"; then
   echo "RECONFIG_SMOKE_PASS"
 else
   echo "RECONFIG_SMOKE_FAIL"; exit 1

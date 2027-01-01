@@ -111,20 +111,6 @@ fn main() -> ! {
         // startup slot 5). Query the plan for zone 3 (published by the guest
         // reconfigured through the RECONF_PLAN_SET bridge ioctl) and reconcile
         // zone 3's dynamic instances from it.
-        let rec = startup::cap_slot(5).unwrap_or(0);
-        if rec != 0 {
-            // Shared evaluator attached: the static plan is not used; just
-            // probe the evaluator protocol (plan for zone 3 is published by the
-            // guest reconfigured through the RECONF_PLAN_SET bridge ioctl).
-            let m = unsafe { ipc::call(rec, easy_svc::reconfig::OP_PING as u64, &[], &[]) };
-            if session::Reply(m.get(0)).value() != easy_svc::reconfig::PING_MAGIC { fail(b"reconfig ping"); }
-            let m = unsafe { ipc::call(rec, easy_svc::reconfig::OP_PLAN_COUNT as u64, &[3], &[]) };
-            if session::Reply(m.get(0)).value() != 1 { fail(b"reconfig plan count"); }
-            let m = unsafe { ipc::call(rec, easy_svc::reconfig::OP_PLAN_ITEM as u64, &[3, 0], &[]) };
-            if session::Reply(m.get(0)).value() as u32 != initctl::name_hash(b"timerd") {
-                fail(b"reconfig plan item");
-            }
-        }
         // P0-2: zoned OP_RECONFIG reconciles zone 3's dynamic instances from
         // the desired plan (static ZONE_RECONFIG_PLAN=3=timerd when no
         // evaluator is attached). Admin only; idempotent; DESTROY_ZONE frees

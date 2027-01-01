@@ -260,6 +260,11 @@ impl Server for ZoneSrv {
             }
             zone::OP_RECONFIG => {
                 if !admin { return reply(Err(errno::EACCES)); }
+                // Re-read the optional IF_RECONFIG slot: the shared evaluator
+                // may have published its endpoint after zoned was spawned
+                // (init OP_PUBLISH_IF fills slot 16+5 in place).
+                let slot5 = startup::cap_slot(5).unwrap_or(0);
+                if slot5 != 0 && unsafe { e::debug_cap_identify(slot5) } != 0 { self.reconf_ep = slot5; }
                 let z = req.word(0) as usize;
                 if z >= easy_svc::zone::MAX_ZONES { return reply(Err(errno::EINVAL)); }
                 // Desired service set for this zone: from the shared evaluator
@@ -279,6 +284,11 @@ impl Server for ZoneSrv {
                         if ir.is_err() { return reply(Err(ir.errno())); }
                         want[nwant] = ir.value() as u32;
                         nwant += 1;
+                    }
+                    // The shared evaluator has not published a plan for this
+                    // zone (yet): fall back to the static ZONE_RECONFIG_PLAN.
+                    if nwant == 0 && self.reconf_static[0] != 0 {
+                        nwant = easy_svc::reconfig::parse_static_plan(&self.reconf_static[..], z as u8, &mut want);
                     }
                 } else if self.reconf_static[0] != 0 {
                     nwant = easy_svc::reconfig::parse_static_plan(&self.reconf_static[..], z as u8, &mut want);

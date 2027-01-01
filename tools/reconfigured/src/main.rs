@@ -412,4 +412,9 @@ fn main() {
     let t3 = now_ns(&bridge);
     println!("[reconfigured] total={}ns", t3 - t0);
     println!("RECONFIGURED_OK");
+    // Stay resident: the evaluated zone plan served over IF_RECONFIG (through
+    // linuxserver's RECONF_PLAN_SET bridge) must remain queryable by zone
+    // managers after this pass, and a real reconfiguration daemon keeps
+    // watching for new configuration changes.
+    loop { std::thread::sleep(std::time::Duration::from_millis(500)); }
 }
