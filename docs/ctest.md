@@ -13,7 +13,7 @@ ctest --test-dir build/ctest --output-on-failure
 
 | test | what it runs | pass marker | covers |
 |---|---|---|---|
-| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for `easy-svc`, `stored`, `imagefsd`, `displayd`, `minixfsd`, `sqfsd`, `vfsd`, `consoled`, `timerd`, `named`, `memd`, `easy-alloc`, `netd`, `platformd`; 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
+| `coreland_host` | `scripts/test.sh` | `SERVERS_TESTS_PASS` | host unit tests for the workspace libs/services (see `scripts/test.sh` for the current `-p` list); 3-arch bare-metal workspace builds; `easy-manifests --check` (`.easy_svc_meta` vs `service.ncl` requires/provides); every service ELF has a non-zero entry point (`easy_entry!`); manifest v3 rootfs record + disk blob layout |
 | `coreland_qemu` | `tests/run_qemu.sh` | `QEMU_INTEGRATION_PASS` | real kernel + `init` + coreland services in QEMU/KVM: `CAPCHECK_OK` (startup page, timerd Call/Reply, displayd multi-frame arena for 1024x768x32, disk rootfs read through `imagefsd` -> `IF_STORE`), `BIGSVC_OK` (>2 MiB ELF loaded straight from the disk store), `MEMCHECK_OK` (issue #4: >8 startup caps, all granted untypeds usable, `memd` alloc/retype/free/stats/quota), `SAFECHECK_OK` (`#![deny(unsafe_code)]` service over `easyrt::safe` stage 2: typed + IDL-generated timerd clients, frame map/unmap, MMIO/DMA, ProcessBuilder, `easy-alloc` growing `Vec`/`BTreeMap` through `memd`) |
 
 `coreland_qemu` is enabled automatically when `/dev/kvm` exists or

@@ -51,10 +51,13 @@ pub const PING_MAGIC: u64 = 0x564d_4d31;
 /// HLT-exiting (bit 7) | activate secondary controls (bit 31). The kernel
 /// writes MR1 to VMCS_CTL_PRIMARY each entry (seL4 vcpu_update_state_sysvmenter),
 /// so passing 0 would clear HLT-exiting and a guest `hlt` would spin.
+#[allow(dead_code)]
 const PPC: u64 = (1 << 7) | (1 << 31);
 /// Fixed scratch VA in our own VSpace for filling guest pages.
+#[allow(dead_code)]
 const SCRATCH_VA: u64 = 0x7000_0000_0000;
 
+#[allow(dead_code)]
 fn put_num(mut v: u64) {
     let mut b = [0u8; 20]; let mut n = 0usize;
     if v == 0 { b[0] = b'0'; n = 1; }
@@ -71,8 +74,11 @@ fn fail(what: &[u8]) -> ! {
 /// One VM: its VCPU cap, EPT root, guest RAM pages and page-table caps.
 struct Vm {
     vcpu: u64,
+    #[allow(dead_code)]
     ept: u64,
+    #[allow(dead_code)]
     pages: [u64; 64],
+    #[allow(dead_code)]
     n_pages: usize,
     last: [u64; 25],
     /// Last virtual interrupt vector injected into this VCPU (0 = none).
@@ -182,7 +188,7 @@ unsafe fn build_vm(n_pages: u64, code: [u8; 2]) -> Vm {
     w(0x2804, 0x0007_0406_0007_0406);
     w(0x4000, 0);
     w(0x4002, (1 << 7) | (1 << 31));
-    w(0x401e, (1 << 1));
+    w(0x401e, 1 << 1);
     w(0x400c, 0);
     w(0x4012, 1 << 9);
     w(0x4004, 0);

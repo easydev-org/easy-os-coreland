@@ -31,7 +31,7 @@
 //! signal/epoll/kqueue semantics, struct layouts, ELF interpreter paths).
 
 #![no_std]
-#![allow(unsafe_code, dead_code)]
+#![allow(unsafe_code, dead_code, static_mut_refs, unused_unsafe)]
 
 extern crate alloc;
 

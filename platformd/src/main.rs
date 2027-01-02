@@ -42,6 +42,7 @@ const ECAM_VA: u64 = 0x7100_0000_0000;
 const MAX_TABLES: usize = 16;
 const MAX_LEAVES: usize = 64;
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 struct Domain {
     rid: u16,
     domain: u16,
@@ -72,9 +73,12 @@ struct PlatformSrv {
     ios_space: u64,
     /// PCI requester ids known to this platform instance (inventory): the
     /// broker only mints IOSpace caps for these (P1.4 least privilege).
+    #[allow(dead_code)]
     pci_rids: [u16; 32],
+    #[allow(dead_code)]
     pci_rid_n: usize,
     /// DMA domains (issue #18).
+    #[allow(dead_code)]
     domains: [Option<Domain>; 8],
 }
 
@@ -303,6 +307,7 @@ impl Server for PlatformSrv {
 /// PCI device id -> virtio DeviceID (mirrors virtio-core::pci::virtio_device_type):
 /// modern 0x1040+d; transitional 0x1000=net, 0x1001=blk, 0x1002=balloon,
 /// 0x1003=console, 0x1005=rng.
+#[allow(dead_code)]
 fn virtio_did_of(pci_device: u16) -> u32 {
     let d = pci_device as u32;
     if d >= 0x1040 && d < 0x1080 { d - 0x1040 }
@@ -311,6 +316,7 @@ fn virtio_did_of(pci_device: u16) -> u32 {
 
 impl PlatformSrv {
     /// True when the platform's ECAM window covers function `rid` (bus 0).
+    #[allow(dead_code)]
     fn ecam_va_covers(&self, rid: u16) -> bool {
         if self.ecam_va == 0 { return false; }
         let dev = (rid >> 3) as u8;

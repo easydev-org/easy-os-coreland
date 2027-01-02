@@ -5,10 +5,10 @@ This document is for developers working on the `easy-os-coreland` repository
 current state, verification commands, completed work, open issues, and the
 next concrete steps.
 
-Last updated: 2026-12-29
+Last updated: 2027-01-02
 Branch: `main`
-HEAD: `04a80da` (`platform: PCI/ECAM config-space read/enum opcodes + init ECAM
-frame grant (issue #17)`; plus this `Develop.md`)
+HEAD: `2c8a9af` (`vmmd: assign EPT ASID before mapping frames`, release-candidate
+hardening on top; see `CHANGELOG.md` for the v0.0.1 gate)
 
 ## 1. Repository overview
 
@@ -181,9 +181,14 @@ Frame/PageTable caps (issue #40)`, on top of `1da01e34` VSpace teardown #39).
 - **QEMU script**: waits for every probe verdict (`CAPCHECK_OK`, `SAFECHECK_OK`,
   `BIGSVC_OK`, `MEMCHECK_OK`, `RESILIENCE_OK`, `BIGPOOL_OK`, `DYNPROBE_OK`,
   `VFSPROBE_OK`, `DYNCHILD_STARTUP_OK`) before taking the QMP screendump.
-- **CI**: `.github/workflows/regress.yml` has only `coreland-selftest`
-  (`coreland-host-and-qemu`). The old `regress-*` jobs referenced scripts that
-  no longer exist in this repo and were removed.
+- **CI**: `.github/workflows/regress.yml` has `coreland-selftest`,
+  `coreland-q35`, `coreland-arch` (aarch64/riscv64 matrix), `coreland-smoke`,
+  `coreland-issues` (issue #46, #29/#30, q35 PCI+IOMMU) and `coreland-persist`;
+  all are manual `workflow_dispatch`. `reconfigure_boot_smoke.sh` needs the
+  out-of-tree `unixulator` build and is not wired into CI.
+- **Dependencies**: `easyrt`/`easy-abi` are pinned to kernel tag `v0.0.1`
+  (`Cargo.toml` + `Cargo.lock`). Bump the tag and refresh `Cargo.lock` together
+  with a kernel release.
 
 ## 5. Remaining work / next steps
 

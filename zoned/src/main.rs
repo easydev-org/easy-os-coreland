@@ -12,14 +12,13 @@
 
 #![no_std]
 #![no_main]
-#![allow(unsafe_code)]
-
+#![allow(unsafe_code, unused_unsafe)]
 mod service;
 
 use easyrt as e;
 use easy_svc::platform;
 use easy_svc::service::CAP_OWN_EP;
-use easy_svc::zone::{self, SpawnOps, ZoneMgr, IF_ZONE_ADMIN_CTL, IF_ZONE_CTL};
+use easy_svc::zone::{self, SpawnOps, ZoneMgr};
 use easy_svc::{errno, initctl, ipc, session, startup, Request, Server};
 
 /// Delegated spawn/kill over `init`'s IF_INIT_CTL endpoint.
@@ -106,6 +105,7 @@ const EMPTY_PZ: PlanZone = PlanZone {
     svc_hashes: [0; 8], nsvc: 0, dma: [0; 8], ndma: 0,
 };
 
+#[allow(dead_code)]
 fn hex_nib(c: u8) -> Option<u8> {
     match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None }
 }
@@ -156,7 +156,7 @@ fn parse_zone_plan(buf: &[u8]) -> ([PlanZone; 8], usize) {
     (out, n)
 }
 
-struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, vmm: VmmOps, admin: bool,
+struct ZoneSrv { mgr: ZoneMgr, ops: InitOps, plat: PlatOps, vmm: VmmOps, #[allow(dead_code)] admin: bool,
     /// Guest RAM pages requested per zone (for transparent VM re-creation after
     /// the vmmd backend restarted and lost its VM table).
     vm_pages: [u32; 8],

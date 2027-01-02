@@ -55,6 +55,7 @@ pub fn unpack_Seg_w(w: &[u64]) -> Seg {
     s
 }
 
+#[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Color {
@@ -73,6 +74,7 @@ impl Color {
 pub fn pack_Color(v: Color) -> u32 { v as u32 }
 pub fn unpack_Color(x: u32) -> Color { Color::from_u32(x).unwrap_or(Color::Red) }
 
+#[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Error {

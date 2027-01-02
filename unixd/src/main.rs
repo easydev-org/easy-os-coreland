@@ -22,7 +22,6 @@
 mod service;
 
 use easyrt as e;
-use easy_svc::service::CAP_OWN_EP;
 use easy_svc::unixsock;
 use easy_svc::{caps, errno, ipc, session, startup, Request, Server};
 use easy_svc::zone;
@@ -82,7 +81,7 @@ impl Server for UnixSrv {
                 if id >= MAX_PEERS || !self.peers[id].used || !self.peers[id].open { return session::Action::Reply(session::reply_result(Err(errno::EPIPE))); }
                 let dest = self.peers[id].peer;
                 if !self.peers[dest].open { return session::Action::Reply(session::reply_result(Err(errno::EPIPE))); }
-                let mut got = 0usize;
+                let got;
                 unsafe {
                     match ipc::with_recv_frame(&req, false, |va| {
                         let src = core::slice::from_raw_parts(va as *const u8, len.min(RING));
@@ -103,7 +102,7 @@ impl Server for UnixSrv {
                 let id = req.word(0) as usize;
                 let len = req.word(1) as usize;
                 if id >= MAX_PEERS || !self.peers[id].used { return session::Action::Reply(session::reply_result(Err(errno::EINVAL))); }
-                let mut got = 0usize;
+                let got;
                 unsafe {
                     match ipc::with_recv_frame(&req, true, |va| {
                         let dst = core::slice::from_raw_parts_mut(va as *mut u8, len.min(RING));
@@ -144,7 +143,7 @@ impl Server for UnixSrv {
                 let id = req.word(0) as usize;
                 if id >= MAX_PEERS || !self.peers[id].used { return session::Action::Reply(session::reply_result(Err(errno::EINVAL))); }
                 let mut out = [0u64; MAX_CAPS];
-                let mut n = 0usize;
+                let n;
                 {
                     let p = &mut self.peers[id];
                     n = p.cap_len as usize;

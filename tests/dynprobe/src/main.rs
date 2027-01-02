@@ -8,7 +8,7 @@
 
 #![no_std]
 #![no_main]
-#![allow(unsafe_code)]
+#![allow(unsafe_code, unused_unsafe)]
 
 mod service;
 

@@ -15,6 +15,15 @@ only through declared interface endpoints and Frame capabilities.
 This repository replaces the retired `easy-os-servers` repository on branch
 `main`.
 
+## Version and dependencies
+
+- Version: `0.0.1` (release candidate; the `v0.0.1` tag is cut only after the
+  open issues and functional gaps in `CHANGELOG.md` are closed).
+- Kernel dependency: `easyrt` / `easy-abi` are pinned to `easy-os-kernel` tag
+  `v0.0.1` (`Cargo.toml` workspace dependency + `Cargo.lock`); build coreland
+  against the matching kernel tag. `virtio-core` is pinned by `rev`, `smoltcp`
+  by tag `v0.11.0`.
+
 ## Layout
 
 | crate | kind | role |

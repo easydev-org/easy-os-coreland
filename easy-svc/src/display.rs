@@ -24,7 +24,6 @@
 //! arena Frame is an owned `easyrt::safe::Frame`.
 
 use crate::errno;
-use crate::ipc::RECV_SLOT;
 use crate::session::Reply;
 use easyrt::safe::{Endpoint, Frame, ReceivedCap};
 

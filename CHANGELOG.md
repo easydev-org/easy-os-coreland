@@ -1,0 +1,62 @@
+# Changelog
+
+## Unreleased (v0.0.1 candidate)
+
+Release-candidate notes for the first coreland release. The tag is **not yet
+cut**: open issues and the remaining functional gaps listed below are tracked
+until the release gate is met.
+
+### Release gate status
+
+Done:
+- `easyrt`/`easy-abi` pinned to `easy-os-kernel` tag `v0.0.1` (`Cargo.lock` at
+  `6bc2983`, both crates 0.0.1); all workspace/tests/easy-manifests crate
+  versions aligned to `0.0.1`.
+- warning-free workspace builds on `x86_64-unknown-none`,
+  `aarch64-unknown-none`, `riscv64gc-unknown-none-elf` (only the external
+  `easy-os-zone/policy` crate still emits 2 unused-import warnings).
+- `regress.yml` extended with the issue #46, issue #29/#30, q35 PCI+IOMMU and
+  aarch64 EL2 VMM smokes; q35/q35-pci/arch/smoke/persist/selftest jobs run on
+  `workflow_dispatch`.
+- docs refreshed (README/Develop/coreland.md/ctest.md) to match the current
+  layout and test matrix.
+
+Still open before tagging (see `Develop.md` §5 / `docs/p0-p2-status.md`):
+- cross-reboot persistence: `minixfsd` default backend is a memory Frame, not
+  `virtio-blkd`; `persist_smoke.sh` only covers sync/restore within one boot;
+- aarch64/riscv64 ring-3 coverage beyond `archprobe` (virtio drivers, netd,
+  displayd);
+- q35 IOMMU domain × zone: "zone exit destroys domain" regression;
+- `OP_CHMOD` for vfsd overlay modes (issue #22 optional);
+- `reconfigure_boot_smoke.sh` needs the out-of-tree `unixulator` build, so it
+  is not wired into CI;
+- GitHub Actions `regress.yml` must be dispatched on the release commit and
+  confirmed green before the tag.
+
+### Highlights
+
+- Ring-4 coreland on the seL4 ABI (`easyrt` + `easy-abi`): `init` root task
+  and capability broker, virtio device drivers, `stored` A/B store,
+  `imagefsd`/`minixfsd`/`sqfsd`/`vfsd` filesystems, `netd` TCP/IP, `displayd`
+  framebuffer arena, `consoled`/`timerd`/`named`/`memd`/`platformd`,
+  `zoned`/`zonepolicyd`, `unixd`, `vmmd`, `audiod`.
+- IOMMU/DMA-domain broker (`platformd` `OP_DOMAIN_*` + q35 intel-iommu,
+  aarch64 SMMUv3) and per-zone domain teardown.
+- Runtime reconfiguration (`reconfigured` Nickel evaluator, `--boot`/`--rollback`
+  A/B generation switch, `OP_PUBLISH_IF`, multi-zone `--zone-plan`).
+- FsSession / store / generation robustness fixes (issue #29/#30, issue #46
+  non-PIE ET_EXEC at 0x401000, displayd multi-head protocol, PCI/ECAM).
+
+### Regression evidence (candidate)
+
+| suite | result |
+|---|---|
+| `scripts/test.sh` (host unit tests + 3-arch builds + manifest checks) | PASS |
+| `tests/issue46_smoke.sh` | ISSUE46_SMOKE_PASS |
+| `tests/issue29_30_smoke.sh` | ISSUE29_30_SMOKE_PASS |
+| `tests/run_qemu.sh` (microvm KVM) | QEMU_INTEGRATION_PASS |
+| `tests/run_qemu_arch.sh aarch64` / `riscv64` | QEMU_ARCH_PASS |
+| `tests/minix_smoke.sh`, `poweroff_smoke.sh`, `unix_smoke.sh`, `no_vmm_smoke.sh`, `zonepolicyd_smoke.sh` | PASS |
+| `tests/persist_smoke.sh` | PERSIST_SMOKE_PASS |
+| `tests/q35_pci_smoke.sh` | Q35_PCI_PASS |
+| `tests/vmm_a64_smoke.sh` | VMM_A64_SMOKE_PASS |

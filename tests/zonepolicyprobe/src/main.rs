@@ -17,16 +17,13 @@
 
 #![no_std]
 #![no_main]
-#![allow(unsafe_code)]
-
+#![allow(unsafe_code, unused_unsafe)]
 extern crate alloc;
 
 mod service;
 
-use alloc::vec::Vec;
 use easy_zone::ZoneConfig;
 use easyrt as e;
-use easy_svc::zone;
 use easy_svc::startup;
 use zone_policy::driver::{table_of, ZonedDriver, ZoneIpc};
 use zone_policy::{reconcile, stop, Spawner, Workload};

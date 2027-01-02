@@ -50,6 +50,7 @@ struct Lease {
     used: bool,
     size_bits: u8,
     arena: u8,
+    #[allow(dead_code)]
     owner: u32,
     /// Manager's own capability slot for the child untyped (deleted on free).
     cap_slot: u64,

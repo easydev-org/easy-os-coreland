@@ -110,11 +110,13 @@ static mut ACTIVE_MANIFEST_GEN: u64 = 0;
 static mut BOOT_SLOT: u8 = 1;
 static mut BOOT_GEN: u64 = 0;
 /// True when the runtime-manifest frames were allocated (after boot).
+#[allow(dead_code)]
 static mut MANIFEST_FRAME_READY: bool = false;
 /// Block device handle for image re-loading during OP_APPLY_MANIFEST. Kept
 /// alive for the whole init lifetime (the disk is only used by init before
 /// stored starts; afterwards runtime manifest activation reuses the loaded
 /// clean image frames instead).
+#[allow(dead_code)]
 static mut BLK_READY: bool = false;
 
 static mut FAULT_EP: u64 = 0;
@@ -487,13 +489,18 @@ static mut PCI_N: usize = 0;
 /// ACPI RSDP physical address + XSDT/RSDT physical address (issue #19),
 /// discovered by `acpi_discover()` at platform spawn and passed to `platform`
 /// via the `ACPI_RSDP_PA` / `ACPI_ROOT_PA` startup env.
+#[allow(dead_code)]
 static mut ACPI_RSDP_PA: u64 = 0;
+#[allow(dead_code)]
 static mut ACPI_ROOT_PA: u64 = 0;
 /// Physical base of the ACPI table region granted to `platform` (0 = none).
+#[allow(dead_code)]
 static mut ACPI_TABLE_BASE: u64 = 0;
 /// Number of 4 KiB ACPI table pages granted to `platform` (0 = none).
+#[allow(dead_code)]
 static mut ACPI_TABLE_PAGES: u64 = 0;
 /// True when the GED register page Frame was granted to `platform`.
+#[allow(dead_code)]
 static mut ACPI_GED_FRAME_GRANTED: bool = false;
 /// PCI requester id (bus<<8|dev<<3|fn) of the virtio-pci function granted to
 /// the service currently being spawned (0 = none); passed to the driver as
@@ -517,6 +524,7 @@ const VIRTIO_SCAN_VA: u64 = 0x7600_1000_0000;
 /// with 2 MiB frames up to the 2 MiB chunk containing `want_base`, then
 /// retypes 4 KiB frames around the declared scan base and reads the virtio
 /// magic/version/DeviceID registers.
+#[allow(dead_code)]
 unsafe fn scan_virtio_untyped(slot: u64, base: u64, size: u64, want_base: u64) {
     let scan_end = want_base.saturating_add(0x200 * 32).min(base.saturating_add(size));
     let chunk = 2u64 << 20;
@@ -624,7 +632,7 @@ unsafe fn scan_virtio_devices() {
             // 4 KiB page (0x1000 stride) and the rest of the page is unmapped
             // in QEMU (reading past offset 0 would raise a load access fault).
             #[cfg(target_arch = "riscv64")]
-            let mut offs: [u64; 1] = [0];
+            let offs: [u64; 1] = [0];
             #[cfg(not(target_arch = "riscv64"))]
             let offs: [u64; 8] = [0, 0x200, 0x400, 0x600, 0x800, 0xa00, 0xc00, 0xe00];
             let mut oi = 0usize;
@@ -1128,8 +1136,11 @@ fn service(va: usize, i: usize) -> (Svc<'static>, u32) {
 
 /// Scratch VA where init maps the OP_APPLY_OVERRIDE startup-strings Frame.
 #[cfg(target_arch = "riscv64")]
+#[allow(dead_code)]
+#[allow(dead_code)]
 const OVR_VA: u64 = 0x3F_0000_0000;
 #[cfg(not(target_arch = "riscv64"))]
+#[allow(dead_code)]
 const OVR_VA: u64 = 0x90_0000_0000;
 
 #[cfg(target_arch = "riscv64")]
@@ -2015,13 +2026,20 @@ fn spawn_inner(svc: &Svc, ifaces: &[IfaceEp; 32], nifaces: usize, idx: usize) ->
         // forwarded yet (drivers still receive them directly from init).
         let mut plat_buf = [0u8; 256];
         let mut plat_len = 0usize;
+        #[allow(unused_variables, unused_mut)]
         let mut ecam_env_buf = [0u8; 96];
+        #[allow(unused_variables, unused_mut)]
         let mut acpi_rsdp_buf = [0u8; 96];
+        #[allow(unused_variables, unused_mut)]
         let mut acpi_root_buf = [0u8; 96];
+        #[allow(unused_variables, unused_mut)]
         let mut acpi_table_buf = [0u8; 96];
+        #[allow(unused_variables, unused_mut)]
         let mut acpi_pages_buf = [0u8; 32];
+        #[allow(unused_variables, unused_mut)]
         let mut acpi_ged_buf = [0u8; 96];
         let mut cap_base_buf = [0u8; 48];
+        #[allow(unused_variables, unused_mut)]
         let mut pci_rids_buf = [0u8; 128];
         if svc.name == b"platformd" {
             // P6.24 unified device model: always emit PLATFORM_DEVS, listing

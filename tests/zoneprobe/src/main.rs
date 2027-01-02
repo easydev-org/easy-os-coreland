@@ -13,11 +13,11 @@
 //! Prints ZONEPROBE_OK / ZONEPROBE_FAIL.
 #![no_std]
 #![no_main]
-#![allow(unsafe_code)]
+#![allow(unsafe_code, unused_unsafe)]
 mod service;
 
 use easyrt as e;
-use easy_svc::zone::{self, IF_ZONE_ADMIN_CTL, IF_ZONE_CTL};
+use easy_svc::zone::{self};
 use easy_svc::{initctl, ipc, session, startup};
 
 fn put_num(mut v: u64) {

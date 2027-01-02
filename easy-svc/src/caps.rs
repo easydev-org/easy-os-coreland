@@ -324,7 +324,7 @@ pub unsafe fn frame_map(frame: u64, vspace: u64, vaddr: u64, rights: u64, attrs:
     #[cfg(target_arch = "x86_64")]
     let (max_attempts, last_level) = (3u8, 3u8);
     #[cfg(not(target_arch = "x86_64"))]
-    let (max_attempts, last_level) = (4u8, 3u8);
+    let (max_attempts, _last_level) = (4u8, 3u8);
     for attempt in 0..=max_attempts {
         match e::frame_map(frame, vspace, vaddr, rights, attrs) {
             Ok(()) => return Ok(()),

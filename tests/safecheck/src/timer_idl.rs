@@ -1,4 +1,3 @@
-#![allow(dead_code, non_camel_case_types)]
 // AUTO-GENERATED from timer.idl by easy-svc/idlgen_safe.py — do not edit.
 // (module included inside a service crate or test module)
 

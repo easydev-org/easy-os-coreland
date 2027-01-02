@@ -406,13 +406,13 @@ unsafe fn map_chunk(g: &mut GrowState, child: Untyped, pages: u64) -> Option<(*m
 unsafe fn map_raw_frame(frame_slot: u64, va: u64, pt: &Untyped) -> Result<(), easyrt::Error> {
     let vs = easyrt::SELF_VSPACE;
     let mut last = easyrt::Error::FailedLookup;
-    for attempt in 0..4u8 {
+    for _attempt in 0..4u8 {
         match easyrt::frame_map(frame_slot, vs, va, easyrt::CAP_READ_WRITE, 0) {
             Ok(()) => return Ok(()),
             Err(easyrt::Error::FailedLookup) => {
                 last = easyrt::Error::FailedLookup;
                 #[cfg(target_arch = "x86_64")]
-                let level = (attempt + 1).min(3);
+                let level = (_attempt + 1).min(3);
                 #[cfg(not(target_arch = "x86_64"))]
                 let level = 3u8;
                 let ty = pt_type_for_level(level);

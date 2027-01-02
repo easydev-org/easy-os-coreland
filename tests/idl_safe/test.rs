@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 #![allow(dead_code)]
 
+#[allow(dead_code, non_camel_case_types)]
 mod calc {
     include!("calc_idl.rs");
 }

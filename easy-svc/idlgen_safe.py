@@ -233,6 +233,7 @@ def gen(name, methods, structs, enums, width):
         a("")
 
     for en, variants in enums.items():
+        a("#[allow(non_camel_case_types)]")
         a("#[derive(Clone, Copy, PartialEq, Eq, Debug)]")
         a("#[repr(u32)]")
         a(f"pub enum {en} {{")
@@ -257,6 +258,7 @@ def gen(name, methods, structs, enums, width):
             if e not in errs:
                 errs.append(e)
     if errs:
+        a("#[allow(non_camel_case_types)]")
         a("#[derive(Clone, Copy, PartialEq, Eq, Debug)]")
         a("#[repr(u8)]")
         a("pub enum Error {")
@@ -280,7 +282,7 @@ def gen(name, methods, structs, enums, width):
         total = sum(width(t) for _, t in mth.params)
         sig = ", ".join(f"{pn}: {pt}" for pn, pt in mth.params)
         a(f"pub fn args_{mth.name}({sig}) -> u32 {{")
-        a("    let mut v: u32 = 0;")
+        a("    let mut v: u32 = 0;" if mth.params else "    let v: u32 = 0;")
         sh = total
         for pn, pt in mth.params:
             w = width(pt); sh -= w; mask = (1 << w) - 1
@@ -293,7 +295,7 @@ def gen(name, methods, structs, enums, width):
         a("}")
         tup = ", ".join(t for _, t in mth.params)
         trail = "," if len(mth.params) == 1 else ""
-        a(f"pub fn split_{mth.name}(v: u32) -> ({tup}{trail}) {{")
+        a(f"pub fn split_{mth.name}({'v' if mth.params else '_v'}: u32) -> ({tup}{trail}) {{")
         sh = total
         parts = []
         for pn, pt in mth.params:

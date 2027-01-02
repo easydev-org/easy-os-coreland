@@ -24,7 +24,7 @@ use smoltcp::socket::tcp::{Socket as TcpSocket, SocketBuffer as TcpBuffer, State
 use smoltcp::socket::dhcpv4::{Event as DhcpEvent, Socket as DhcpSocket};
 use smoltcp::socket::dns::{Socket as DnsSocket, DnsQuery};
 use smoltcp::socket::udp::{Socket as UdpSocket, PacketBuffer as UdpBuffer};
-use smoltcp::time::{Duration, Instant};
+use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr, Ipv6Address, DnsQueryType};
 use smoltcp::storage::PacketMetadata;
 
@@ -135,6 +135,7 @@ struct Stack {
     /// virtio-net device; each instance has its own smoltcp Interface).
     nic: u32,
     /// MAC of this NIC (from the virtio-net device, 0 when absent).
+    #[allow(dead_code)]
     mac: [u8; 6],
 }
 
@@ -564,7 +565,9 @@ fn main() -> ! {
 
         let mut handles = [SocketHandle::default(); MAX_SOCKETS];
         let mut udp_handles = [SocketHandle::default(); MAX_SOCKETS];
+        #[allow(unused_assignments)]
         let mut dhcp = SocketHandle::default();
+        #[allow(unused_assignments)]
         let mut dns = SocketHandle::default();
         let sockets = {
             let storage: *mut [SocketStorage<'static>; MAX_SOCKS] =

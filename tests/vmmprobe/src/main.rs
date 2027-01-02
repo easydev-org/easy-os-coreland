@@ -13,7 +13,7 @@
 //! Prints VMMPROBE_OK / VMMPROBE_FAIL.
 #![no_std]
 #![no_main]
-#![allow(unsafe_code)]
+#![allow(unsafe_code, unused_unsafe)]
 mod service;
 
 use easyrt as e;
@@ -56,6 +56,8 @@ fn main() -> ! {
             e::console_write(b"[vmmprobe] aarch64: vmmd ping ok (VMM ABI x86_64-only)\n");
             e::console_write(b"VMMPROBE_OK\n");
             loop { e::yield_now(); }
+            #[allow(unreachable_code)]
+            {}
         }
         // VM 0: 1 page, run cpuid at RIP 0, then hlt at RIP 2.
         // The first index may be > 0 when another service (zoned's P3.1 zone

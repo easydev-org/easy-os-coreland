@@ -25,8 +25,7 @@
 
 #![no_std]
 #![no_main]
-#![allow(unsafe_code)]
-
+#![allow(unsafe_code, unused_unsafe)]
 extern crate alloc;
 
 mod service;
@@ -36,7 +35,7 @@ use easyrt as e;
 use easy_svc::session::Reply;
 use easy_svc::{ipc, startup};
 use zone_policy::driver::{table_of, ZonedDriver, ZoneIpc};
-use zone_policy::{pack_status, reconcile, stop, Spawner, Workload};
+use zone_policy::{pack_status, reconcile, Workload};
 
 const OP_STATUS: u32 = 0x100;
 const OP_UNHEALTHY: u32 = 0x101;

@@ -26,6 +26,7 @@ const BLK_WRITE: u64 = 0x02;
 const BLK_INFO: u64 = 0x04;
 
 /// 1 KiB block device over a mapped image frame (cap[2]).
+#[allow(dead_code)]
 struct FrameDev { base: *mut u8, nblocks: usize }
 
 impl minixfsd::BlockDev for FrameDev {
@@ -117,6 +118,7 @@ impl Server for MinixSrv {
 const IMAGE_VA: u64 = 0x3D_8000_0000;
 #[cfg(not(target_arch = "riscv64"))]
 const IMAGE_VA: u64 = 0x7000_0000_0000;
+#[allow(dead_code)]
 const IMAGE_SIZE: usize = 16 << 20;
 
 fn main() -> ! {

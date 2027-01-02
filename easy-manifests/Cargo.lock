@@ -162,12 +162,12 @@ dependencies = [
 
 [[package]]
 name = "easy-abi"
-version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#14376b7645650146320e0d6701ee7b69b4c8b27d"
+version = "0.0.1"
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?tag=v0.0.1#6bc2983e50de42746e531cc824c51f85c4d51a1c"
 
 [[package]]
 name = "easy-manifests"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "nickel-lang-core",
@@ -177,15 +177,15 @@ dependencies = [
 
 [[package]]
 name = "easy-svc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easyrt",
 ]
 
 [[package]]
 name = "easyrt"
-version = "0.1.0"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#14376b7645650146320e0d6701ee7b69b4c8b27d"
+version = "0.0.1"
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?tag=v0.0.1#6bc2983e50de42746e531cc824c51f85c4d51a1c"
 dependencies = [
  "easy-abi",
 ]

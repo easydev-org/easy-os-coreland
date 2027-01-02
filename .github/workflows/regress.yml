@@ -298,6 +298,17 @@ jobs:
           bash tests/zonepolicyd_smoke.sh 2>&1 | tee "${{ github.workspace }}/coreland-zonepolicyd.log"
           grep -q "ZONEPOLICYD_SMOKE_PASS" "${{ github.workspace }}/coreland-zonepolicyd.log"
 
+      - name: aarch64 EL2 VMM VCPU smoke (vmmd + vmmprobe)
+        env:
+          EASY_KERNEL: ${{ github.workspace }}/easy-os-kernel
+          QEMU_TIMEOUT: "150"
+          CORE_QEMU_OUT: ${{ github.workspace }}/out-vmm-a64
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd easy-os-coreland
+          bash tests/vmm_a64_smoke.sh 2>&1 | tee "${{ github.workspace }}/coreland-vmm-a64.log"
+          grep -q "VMM_A64_SMOKE_PASS" "${{ github.workspace }}/coreland-vmm-a64.log"
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -314,6 +325,87 @@ jobs:
             /tmp/coreland-unix/serial.log
             /tmp/coreland-no-vmm/serial.log
             /tmp/coreland-zonepolicyd/serial.log
+          if-no-files-found: ignore
+
+  coreland-issues:
+    name: coreland-issue-regressions
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout coreland
+        uses: actions/checkout@v4
+        with:
+          path: easy-os-coreland
+
+      - name: Checkout kernel (main)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-kernel
+          path: easy-os-kernel
+
+      - name: Require KVM (NO TCG fallback)
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm not available - KVM required, refusing TCG."
+            exit 1
+          fi
+          sudo chmod 666 /dev/kvm
+          sudo aa-complain /usr/bin/qemu-system-x86_64 2>/dev/null || true
+          sudo apparmor_parser -R /etc/apparmor.d/usr.bin.qemu-system-x86_64 2>/dev/null || true
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-system-arm qemu-system-misc device-tree-compiler \
+            squashfs-tools util-linux-extra cpio python3
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu
+          rustup target add aarch64-unknown-none riscv64gc-unknown-none-elf || true
+
+      - name: issue #46 smoke (non-PIE ET_EXEC at 0x401000)
+        env:
+          EASY_KERNEL: ${{ github.workspace }}/easy-os-kernel
+          QEMU_TIMEOUT: "120"
+          ISSUE46_OUT: ${{ github.workspace }}/out-issue46
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd easy-os-coreland
+          bash tests/issue46_smoke.sh 2>&1 | tee "${{ github.workspace }}/coreland-issue46.log"
+          grep -q "ISSUE46_SMOKE_PASS" "${{ github.workspace }}/coreland-issue46.log"
+
+      - name: issue #29/#30 smoke (imagefsd BadFs + memd default pool_bits)
+        env:
+          EASY_KERNEL: ${{ github.workspace }}/easy-os-kernel
+          QEMU_TIMEOUT: "120"
+          OUT: ${{ github.workspace }}/out-issue29
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd easy-os-coreland
+          bash tests/issue29_30_smoke.sh 2>&1 | tee "${{ github.workspace }}/coreland-issue29.log"
+          grep -q "ISSUE29_30_SMOKE_PASS" "${{ github.workspace }}/coreland-issue29.log"
+
+      - name: q35 PCI + IOMMU smoke (virtio-pci + intel-iommu)
+        env:
+          EASY_KERNEL: ${{ github.workspace }}/easy-os-kernel
+          QEMU_TIMEOUT: "150"
+          CORE_QEMU_OUT: ${{ github.workspace }}/out-q35-pci
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd easy-os-coreland
+          bash tests/q35_pci_smoke.sh 2>&1 | tee "${{ github.workspace }}/coreland-q35-pci.log"
+          grep -q "Q35_PCI_PASS" "${{ github.workspace }}/coreland-q35-pci.log"
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coreland-issues-logs
+          path: |
+            coreland-issue46.log
+            coreland-issue29.log
+            coreland-q35-pci.log
           if-no-files-found: ignore
 
   coreland-persist:

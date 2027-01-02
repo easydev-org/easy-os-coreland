@@ -10,7 +10,8 @@
 set -euo pipefail
 [ -d /root/.cargo/bin ] && export PATH=/root/.cargo/bin:$PATH
 cd "$(dirname "$0")/.."
-FIX=/tmp/mtest
+TMPBASE="${TMPDIR:-/tmp}"
+FIX="$TMPBASE/mtest"
 mkdir -p "$FIX"
 if command -v mkfs.minix >/dev/null 2>&1; then
   if [ ! -s "$FIX/m256.img" ]; then
@@ -135,11 +136,11 @@ python3 scripts/idl_gate.py
 python3 scripts/capview.py "${CORE_QEMU_OUT:-/tmp/coreland-qemu}/manifest.bin" --check 2>/dev/null || true
 python3 scripts/security_audit.py "${CORE_QEMU_OUT:-/tmp/coreland-qemu}/manifest.bin" 2>/dev/null || true
 python3 tests/idl_safe/test_py.py
-python3 easy-svc/idlgen_safe.py easy-svc/idl/timerd.idl tests/safecheck/src/timer_idl.rs >/dev/null
+python3 easy-svc/idlgen_safe.py easy-svc/idl/timer.idl tests/safecheck/src/timer_idl.rs >/dev/null
 python3 easy-svc/idlgen_safe.py easy-svc/idl/calc.idl tests/idl_safe/calc_idl.rs >/dev/null
-mkdir -p /tmp/idl_safe
-rustc --edition 2021 --crate-type rlib --crate-name easyrt -o /tmp/idl_safe/libeasyrt.rlib tests/idl_safe/shim_easyrt.rs
-rustc --edition 2021 --extern easyrt=/tmp/idl_safe/libeasyrt.rlib -o /tmp/idl_safe/test tests/idl_safe/test.rs
-/tmp/idl_safe/test | grep -q IDL_SAFE_CODECS_OK
+mkdir -p "$TMPBASE/idl_safe"
+rustc --edition 2021 --crate-type rlib --crate-name easyrt -o "$TMPBASE/idl_safe/libeasyrt.rlib" tests/idl_safe/shim_easyrt.rs
+rustc --edition 2021 --extern easyrt="$TMPBASE/idl_safe/libeasyrt.rlib" -o "$TMPBASE/idl_safe/test" tests/idl_safe/test.rs
+"$TMPBASE/idl_safe/test" | grep -q IDL_SAFE_CODECS_OK
 echo "IDL_SAFE_CODECS_OK"
 echo "SERVERS_TESTS_PASS"

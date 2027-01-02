@@ -22,13 +22,20 @@ ring 5   userland                           ABI servers (linuxserver/darwinserve
 | `easy-virtio` | lib | easyos `HalTable` glue for the external `virtio-core` crate (`easy-vm-virtio`) |
 | `easy-manifests` | host tool | Nickel `service.ncl` + ELF `.easy_svc_meta` → `EASYSVM2` manifest + three-region A/B virtio-blk boot disk |
 | `init` | root task | the single root task: parses `EASYSVM2`, creates child VSpaces/CNodes/TCBs/SCs, maps images + startup pages, grants caps, spawns services |
-| `virtio-blk/net/gpu/input/rng/serial/scsi/p9/vsock/balloon/snd` | drivers | virtio-mmio device servers on `virtio-core`; each declares its virtio DeviceID; **only these hold device untyped Frames and DMA** |
+| `virtio-blk/net/gpu/input/rng/serial/balloon` | drivers | virtio-mmio device servers on `virtio-core`; each declares its virtio DeviceID; **only these hold device untyped Frames and DMA** (no scsi/p9/vsock/snd servers exist) |
 | `stored` | server | persistent content-addressed store + A/B generation manager (`IF_STORE`) over a boot-disk Frame |
 | `imagefsd`, `minixfsd`, `sqfsd` | servers | filesystem backends (`FsSession`, `IF_FS_OPEN`) |
 | `vfsd` | server | writable copy-on-write overlay over a lower fs server |
 | `netd` | server | TCP/IP stack over `virtio-netd` (smoltcp); no device access; bulk data via client Frame caps |
 | `displayd` | server | framebuffer arena / buffer lifecycle / damage mechanism (`IF_DISPLAY_MGR`); `OP_GET_FRAME` hands clients the arena Frame cap; no window policy |
 | `consoled`, `timerd`, `named` | servers | base mechanisms |
+| `platformd` | server | platform mechanism service (`IF_PLATFORM`): virtio-mmio/PCI inventory, IRQ issue, ACPI, DMA-domain broker (`OP_DOMAIN_*`) |
+| `memd` | server | memory manager (`IF_MEMMGR`): arena carving, quota, leases; backs `easy-alloc` heap growth |
+| `zoned`, `zonepolicyd` | servers | zone manager (spawn/kill, edges, domain bind/destroy) and resident zone-policy reconcile daemon |
+| `unixd` | server | AF_UNIX socketpair + SCM_RIGHTS server |
+| `vmmd` | server | VM/VCPU broker (`IF_VMM`): x86 VMX and aarch64 EL2 guest runs, EPT/stage-2 roots |
+| `audiod` | server | audio sink server (virtio-snd device on `virtio-core`) |
+| `stdcompat`, `easy-alloc`, `easy-abirt`, `easy-manifests` | libs/tools | no_std std-style layer, allocator, ABI-neutral lator runtime, host Nickel manifest tool |
 
 ## Coreland boundary rules
 

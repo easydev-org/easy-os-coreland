@@ -18,7 +18,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use crate::backend::{backend, GuestBackend};
+use crate::backend::backend;
 
 /// Reference-counted mutable state shared between the threads of a process
 /// (CLONE_VM/CLONE_FILES): every thread of a thread group points at the same

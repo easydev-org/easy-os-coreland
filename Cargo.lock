@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "archprobe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "audiod"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "bigpool"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "bigsvc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -56,7 +56,7 @@ checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "capcheck"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -70,7 +70,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "consoled"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "displayd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "dynchild"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "dynprobe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -103,11 +103,11 @@ dependencies = [
 [[package]]
 name = "easy-abi"
 version = "0.0.1"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#6bc2983e50de42746e531cc824c51f85c4d51a1c"
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?tag=v0.0.1#6bc2983e50de42746e531cc824c51f85c4d51a1c"
 
 [[package]]
 name = "easy-abirt"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -115,21 +115,21 @@ dependencies = [
 
 [[package]]
 name = "easy-alloc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easyrt",
 ]
 
 [[package]]
 name = "easy-svc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easyrt",
 ]
 
 [[package]]
 name = "easy-virtio"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -146,7 +146,7 @@ dependencies = [
 [[package]]
 name = "easyrt"
 version = "0.0.1"
-source = "git+https://github.com/easydev-org/easy-os-kernel.git?branch=main#6bc2983e50de42746e531cc824c51f85c4d51a1c"
+source = "git+https://github.com/easydev-org/easy-os-kernel.git?tag=v0.0.1#6bc2983e50de42746e531cc824c51f85c4d51a1c"
 dependencies = [
  "easy-abi",
 ]
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "imagefsd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "init"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -196,7 +196,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 
 [[package]]
 name = "memcheck"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "memd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "minixfsd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "minixprobe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "named"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "netd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "persistprobe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "platformd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "poweroff"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "resilience"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "safecheck"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-alloc",
  "easy-svc",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "sqfsd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -370,7 +370,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stdcompat"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-alloc",
  "easyrt",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "stored"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "timerd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -413,7 +413,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "unixd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "unixprobe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "vfsd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "vfsprobe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-balloond"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-blkd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -470,7 +470,7 @@ source = "git+https://github.com/easydev-org/easy-vm-virtio.git?rev=8256023313be
 
 [[package]]
 name = "virtio-gpud"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-inputd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-netd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-rngd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-seriald"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easy-virtio",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "vmmd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "vmmprobe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "zoned"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "zonepolicyd"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-alloc",
  "easy-svc",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "zonepolicyprobe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-alloc",
  "easy-svc",
@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "zoneprobe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "easy-svc",
  "easyrt",

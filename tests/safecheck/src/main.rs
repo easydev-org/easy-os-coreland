@@ -22,6 +22,7 @@
 extern crate alloc;
 
 mod service;
+#[allow(dead_code, non_camel_case_types)]
 mod timer_idl;
 
 use alloc::collections::BTreeMap;
