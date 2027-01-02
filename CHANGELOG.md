@@ -35,6 +35,20 @@ Still open before tagging (see `Develop.md` §5 / `docs/p0-p2-status.md`):
 
 ### Highlights
 
+- **Zero-copy hostmem blob access**: `virtio-gpud` keeps the Frame caps of
+  the mapped hostmem BAR4 pages (granted by init) and hands a page cap to
+  clients on request (`OP_3D_BLOB_BAR` → reply word = BAR page count + 4 KiB
+  Frame cap). `easy-svc::gpu::GpuClient::blob_bar_page(index)` returns the
+  owned Frame; clients map the BAR window into their own VSpace and access
+  blob data in place (no `OP_3D_BLOB_READ/WRITE` copy). `venusprobe` maps the
+  BAR page and polls the Venus replies directly from the window (and checks
+  the copy path still matches).
+- **q35 platformd #PF fix (kernel)**: `set_iopt_ios` masked bits 32..47 of
+  the IO_PAGE_TABLE base pointer, breaking `sameRegionAs` on the parent
+  untyped; the next `Untyped_Retype` then reset the untyped and zeroed the
+  service's VSpace page tables (platformd faulted reading the ECAM mapping at
+  0x7100_0000_0000). Fixed in `easy-os-kernel` commit `40185a9`; the q35 wait
+  loop in `tests/run_qemu.sh` also waits for `ZONEPROBE_OK` now.
 - **Vulkan (Venus) device path**: `virtio-gpud` now negotiates
   `VIRTIO_GPU_F_RESOURCE_BLOB` + `VIRTIO_GPU_F_CONTEXT_INIT` on QEMU
   `virtio-gpu-gl-pci,venus=on,blob=on,hostmem=...` and serves the Venus

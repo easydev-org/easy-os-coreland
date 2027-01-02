@@ -20,7 +20,10 @@
 //!   `capset_find(id)` -> `(id, max_version, max_size)` (zeros when absent);
 //! * Venus blob resources: `blob_create(size)` -> rid, `blob_map(rid, offset)`
 //!   (maps into the hostmem BAR window, returns map_info), `blob_unmap(rid)`,
-//!   `blob_write(rid, offset, frame, len)` / `blob_read(rid, offset, frame, len)`.
+//!   `blob_write(rid, offset, frame, len)` / `blob_read(rid, offset, frame, len)`;
+//! * zero-copy: `blob_bar_page(index)` returns the hostmem BAR page count and
+//!   transfers the 4 KiB Frame cap of BAR page `index` so the client can map
+//!   the BAR window into its own VSpace and access blob data in place.
 //!
 //! The client is `#![deny(unsafe_code)]`-compatible.
 
@@ -50,6 +53,7 @@ pub const OP_3D_BLOB_MAP: u32 = 0x31;
 pub const OP_3D_BLOB_UNMAP: u32 = 0x32;
 pub const OP_3D_BLOB_WRITE: u32 = 0x33;
 pub const OP_3D_BLOB_READ: u32 = 0x34;
+pub const OP_3D_BLOB_BAR: u32 = 0x35;
 
 /// `caps()` flag bit: the device negotiated VIRTIO_GPU_F_VIRGL (bit 62:
 /// the session reply envelope reserves bit 63 for the error flag).
@@ -236,5 +240,19 @@ impl GpuClient {
         let m = self.ep.call_with_caps(OP_3D_BLOB_READ as u64,
             &[rid as u64, offset, len], &[frame.slot()]);
         decode(m).map(|_| ())
+    }
+
+    /// Zero-copy hostmem BAR access: request BAR page `index` (0..count-1).
+    /// Returns the BAR page count and the owned 4 KiB Frame of that page
+    /// (map it with `Frame::map_self`; blob windows at `offset` in the BAR
+    /// appear at `va + offset`). The caller unmaps/drops the Frame when done.
+    pub fn blob_bar_page(&self, index: u64) -> Result<(u64, Frame), u32> {
+        let m = self.ep.call_with_caps(OP_3D_BLOB_BAR as u64, &[index], &[]);
+        let r = Reply(m.word(0));
+        if r.is_err() { return Err(r.errno()); }
+        match m.cap {
+            Some(easyrt::safe::ReceivedCap::Frame(f)) => Ok((r.value(), f)),
+            _ => Err(errno::EINVAL),
+        }
     }
 }

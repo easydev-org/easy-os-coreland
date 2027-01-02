@@ -30,6 +30,31 @@ const CFG_BAR0: u16 = 0x10;
 
 static ECAM_BASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// Frame cap slots of the mapped BAR pages, in the order init granted them
+/// (ECAM cap 4, then BAR pages 5..). Used by virtio-gpud to hand the hostmem
+/// BAR4 pages to clients for zero-copy blob access.
+static mut BAR_FRAMES: [u64; 128] = [0; 128];
+static mut BAR_FRAME_N: usize = 0;
+
+/// Frame cap slots of the mapped BAR pages, in BAR order.
+pub fn bar_frames() -> &'static [u64] {
+    let n = unsafe { BAR_FRAME_N };
+    if n == 0 { return &[]; }
+    unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(BAR_FRAMES) as *const u64, n) }
+}
+/// Index of the first page of BAR `bar` in [`bar_frames`] and its page count.
+pub fn bar_frame_range(bar: u8) -> (usize, usize) {
+    unsafe {
+        let n = BAR_FRAME_N;
+        let mut idx = 0usize;
+        for i in 0..bar as usize { idx += BAR_PAGES[i] as usize; }
+        if idx >= n { return (0, 0); }
+        let cnt = (BAR_PAGES[bar as usize] as usize).min(n - idx);
+        (idx, cnt)
+    }
+}
+static mut BAR_PAGES: [u8; 6] = [0; 6];
+
 #[inline]
 fn ecam_base() -> u64 { ECAM_BASE.load(Ordering::Relaxed) }
 
@@ -110,6 +135,12 @@ unsafe fn map_transport(ecam_cap: u64, bar_caps: &[u64], _did: u32) -> Option<Ba
     let mut bars = BarMap::default();
     let mut next = 0usize;
     let mut i = 0u8;
+    // Record BAR page Frame cap slots (flat order) for zero-copy handoff.
+    unsafe {
+        BAR_FRAME_N = 0;
+        BAR_PAGES = [0; 6];
+    }
+    let mut bar_frame_idx = [0usize; 6];
     while i < 6 {
         let off = CFG_BAR0 + (i as u16) * 4;
         let raw = pci_read(off, 4);
@@ -126,15 +157,29 @@ unsafe fn map_transport(ecam_cap: u64, bar_caps: &[u64], _did: u32) -> Option<Ba
         let pages = core::cmp::min(16u64, core::cmp::max(1u64, size / 0x1000));
         let base_va = BAR_VA + (i as u64) * 0x10000;
         let mut mapped = 0u64;
+        bar_frame_idx[i as usize] = unsafe { BAR_FRAME_N };
         while mapped < pages && next < bar_caps.len() {
             let cap = bar_caps[next];
             next += 1;
             if cap == 0 || e::debug_cap_identify(cap) != 1 { break; }
             if easy_svc::caps::frame_map(cap, e::SELF_VSPACE,
                 base_va + mapped * 0x1000, e::CAP_READ_WRITE, 0).is_err() { break; }
+            unsafe {
+                if BAR_FRAME_N < 128 {
+                    let p = core::ptr::addr_of_mut!(BAR_FRAMES) as *mut u64;
+                    *p.add(BAR_FRAME_N) = cap;
+                    BAR_FRAME_N += 1;
+                }
+            }
             mapped += 1;
         }
-        if mapped == pages { bars.bases[i as usize] = base_va as usize; }
+        if mapped == pages {
+            bars.bases[i as usize] = base_va as usize;
+            unsafe { BAR_PAGES[i as usize] = mapped as u8; }
+        } else {
+            // Roll back the partial page list for this BAR.
+            unsafe { BAR_FRAME_N = bar_frame_idx[i as usize]; BAR_PAGES[i as usize] = 0; }
+        }
         i += if is64 { 2 } else { 1 };
     }
     if bars.bases.iter().all(|&b| b == 0) { return None; }

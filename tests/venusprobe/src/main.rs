@@ -10,6 +10,9 @@
 //!   * `CTX_CREATE` with context_init = VENUS(4) creates a Venus context;
 //!   * a HOST3D mappable blob is created and mapped into the hostmem BAR4
 //!     (MAP_BLOB), and a command stream is written through the BAR;
+//!   * zero-copy: the probe takes the BAR4 Frame cap from the driver
+//!     (`OP_3D_BLOB_BAR`), maps the BAR page into its own VSpace and reads
+//!     the host replies directly from the BAR window (no blob_read copy);
 //!   * a Venus command stream (vkEnumerateInstanceVersion, vkCreateInstance,
 //!     vkEnumeratePhysicalDevices) is executed through
 //!     vkSetReplyCommandStreamMESA + vkExecuteCommandStreamsMESA, the host
@@ -205,6 +208,21 @@ fn main() -> ! {
             fail(b"OP_3D_BLOB_WRITE(inner)");
         }
 
+        // Zero-copy BAR access: take the BAR4 page Frame cap from the driver
+        // and map it into our VSpace. The blob window is at offset 0 of the
+        // BAR, so replies can be read in place (no OP_3D_BLOB_READ copy).
+        let (bar_pages, bar_frame) = match gpu.blob_bar_page(0) {
+            Ok(v) => v,
+            Err(_) => fail(b"OP_3D_BLOB_BAR"),
+        };
+        e::console_write(b"[venusprobe] bar pages="); put_num(bar_pages);
+        e::console_write(b"\n");
+        let bar_va = 0x3D_C900_0000u64;
+        let bar_slot = bar_frame.into_raw();
+        if easy_svc::caps::frame_map(bar_slot, e::SELF_VSPACE, bar_va, e::CAP_READ_WRITE, 0).is_err() {
+            fail(b"map BAR page");
+        }
+
         // Outer stream 1: vkSetReplyCommandStreamMESA -> reply area in the blob.
         let outer = core::slice::from_raw_parts_mut(cmd_va as *mut u8, 4096);
         let mut w = W::new(outer);
@@ -234,12 +252,10 @@ fn main() -> ! {
 
         // Poll the reply stream through the BAR4 mapping until the three
         // replies are present (the host render server runs asynchronously).
-        let rd = core::slice::from_raw_parts_mut(rd_va as *mut u8, 4096);
+        // Zero-copy: read the BAR window directly, no blob_read copy.
+        let rd = core::slice::from_raw_parts_mut(bar_va as *mut u8, 4096);
         let mut ok = false;
         for _ in 0..2000u32 {
-            if gpu.blob_read(rid, REPLY_OFF, &rd_handle, 72).is_err() {
-                fail(b"OP_3D_BLOB_READ(reply)");
-            }
             let ty0 = u32::from_le_bytes([rd[0], rd[1], rd[2], rd[3]]);
             let ty1 = u32::from_le_bytes([rd[20], rd[21], rd[22], rd[23]]);
             let ty2 = u32::from_le_bytes([rd[44], rd[45], rd[46], rd[47]]);
@@ -269,6 +285,14 @@ fn main() -> ! {
         if (ver >> 22) < 1 || ((ver >> 12) & 0x3ff) < 1 { fail(b"Vulkan instance version < 1.1"); }
         if ret1 != 0 || ptr1 != 1 || inst != 1 { fail(b"vkCreateInstance failed"); }
         if ret2 != 0 || count == 0 { fail(b"vkEnumeratePhysicalDevices found no device"); }
+
+        // Verify the copy path still works on the same blob window (reads the
+        // same bytes via OP_3D_BLOB_READ into rd_va).
+        let rd_copy = core::slice::from_raw_parts_mut(rd_va as *mut u8, 4096);
+        if gpu.blob_read(rid, REPLY_OFF, &rd_handle, 64).is_err() { fail(b"OP_3D_BLOB_READ(reply)"); }
+        if rd_copy[..64] != rd[..64] { fail(b"BAR readback mismatch"); }
+        let _ = e::frame_unmap(bar_slot);
+        let _ = e::cnode_delete(bar_slot, e::ROOT_DEPTH as u64);
 
         // Unmap + unref the blob (exercises RESOURCE_UNMAP_BLOB).
         if gpu.blob_unmap(rid).is_err() { fail(b"OP_3D_BLOB_UNMAP"); }

@@ -180,3 +180,11 @@ Venus stream (`vkEnumerateInstanceVersion`, `vkCreateInstance`,
 `vkExecuteCommandStreamsMESA`, and reads the host replies back through the
 BAR4 mapping (Vulkan >= 1.1, VK_SUCCESS, >= 1 physical device). Pass marker:
 `GPU_VENUS_SMOKE_PASS`.
+
+### Zero-copy BAR blob access
+
+`venusprobe` also exercises the zero-copy path: it asks `virtio-gpud` for the
+hostmem BAR4 page cap (`OP_3D_BLOB_BAR` -> 8 pages + a 4 KiB Frame), maps the
+BAR page into its own VSpace, and reads the Venus replies directly from the
+mapped window (no `OP_3D_BLOB_READ` copy); the copy path is still checked to
+return the same bytes.

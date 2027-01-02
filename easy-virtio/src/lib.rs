@@ -34,6 +34,7 @@ use easy_svc::startup;
 use virtio_core::hal::{DmaBuf, HalTable};
 pub use virtio_core::pci::BarMap;
 pub use pci::init_pci_caps;
+pub use pci::{bar_frames, bar_frame_range};
 
 /// Fixed VA where the driver maps its MMIO window. The x86 microvm host
 /// bridge aperture is 0xfeb0_0000..0x100000000, which falls inside the

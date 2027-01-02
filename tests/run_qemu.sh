@@ -126,6 +126,7 @@ while kill -0 \$QPID 2>/dev/null; do
      && grep -aq "VFSPROBE_OK" serial.log 2>/dev/null \
      && grep -aq "EASYOS_VMM_OK" serial.log 2>/dev/null \
      && (grep -aq "VMMPROBE_OK" serial.log 2>/dev/null || grep -aq "vmmd protocol ok" serial.log 2>/dev/null) \
+     && grep -aq "ZONEPROBE_OK" serial.log 2>/dev/null \
      && grep -aq "ZONEPOLICYPROBE_OK" serial.log 2>/dev/null; then
     sleep 1
     break

@@ -107,6 +107,7 @@ unsafe fn teardown_domain(dom: &Domain) {
     let _ = e::cnode_delete(dom.ios_cap, e::ROOT_DEPTH as u64);
 }
 
+
 impl Server for PlatformSrv {
     fn handle(&mut self, req: Request) -> session::Action {
         let r: Result<u64, u32> = match req.op {
@@ -712,6 +713,20 @@ fn main() -> ! {
                     if c != 0 && e::debug_cap_identify(c) == 15 { ios_space = c; break; }
                 }
             }
+        }
+        // The appended startup caps (device frames, ECAM, ACPI, GED) are
+        // placed by init at slots 64.. (seL4 initial-cap region). Keep the
+        // dynamic slot allocator above them so freshly retyped/minted
+        // objects (IOSpace caps, IOPageTables, Frame copies) never overwrite
+        // an init-granted capability.
+        {
+            let mut hi = 0u64;
+            if let Some((_, _, ncaps)) = startup::header() {
+                for i in 0..ncaps.min(startup::MAX_CAPS) {
+                    if let Some(c) = startup::cap_slot(i) { if c > hi { hi = c; } }
+                }
+            }
+            if hi != 0 { easy_svc::caps::bump_slot_allocator(hi + 1); }
         }
         let mut domains: [Option<Domain>; 8] = [None; 8];
         let _ = &mut domains;

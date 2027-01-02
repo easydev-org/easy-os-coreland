@@ -37,6 +37,11 @@
 //!                              extra cap 0 = Frame -> 0
 //!     OP_3D_BLOB_READ (0x34): word0 = rid, word1 = off, word2 = len,
 //!                             extra cap 0 = Frame -> 0
+//!     OP_3D_BLOB_BAR (0x35): word0 = BAR page index (0..count-1) ->
+//!                            reply word = BAR page count, extra cap 0 =
+//!                            4 KiB Frame cap of that hostmem BAR page
+//!                            (zero-copy: the client maps the BAR page and
+//!                            accesses blob windows directly)
 //!
 //! Startup: reads `DISPLAY_GEO=<w>:<h>:<bpp>` from the startup env (set by
 //! `virtio-gpud/service.ncl`, matching displayd's geometry) and creates a 2D
@@ -74,6 +79,7 @@ const OP_3D_BLOB_MAP: u32 = 0x31;
 const OP_3D_BLOB_UNMAP: u32 = 0x32;
 const OP_3D_BLOB_WRITE: u32 = 0x33;
 const OP_3D_BLOB_READ: u32 = 0x34;
+const OP_3D_BLOB_BAR: u32 = 0x35;
 
 struct GpuSrv;
 
@@ -268,6 +274,20 @@ impl Server for GpuSrv {
                             Some(r) if r >= 0 => Ok(0),
                             Some(_) => Err(easy_svc::errno::EIO),
                             None => Err(easy_svc::errno::EINVAL),
+                        }
+                    }
+                }
+                OP_3D_BLOB_BAR => {
+                    let idx = req.word(0) as usize;
+                    let (start, cnt) = easy_virtio::bar_frame_range(4);
+                    let frames = easy_virtio::bar_frames();
+                    if cnt == 0 || idx >= cnt || start + idx >= frames.len() {
+                        Err(easy_svc::errno::EINVAL)
+                    } else {
+                        let slot = frames[start + idx];
+                        if slot == 0 { Err(easy_svc::errno::EINVAL) } else {
+                            return session::Action::ReplyCaps(
+                                session::Reply::ok(cnt as u64), [slot, 0, 0], 1);
                         }
                     }
                 }
