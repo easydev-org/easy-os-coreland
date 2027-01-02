@@ -155,7 +155,7 @@ fn main() -> ! {
         e::console_write(b"\n");
         if caps & gpu::CAP_VIRGL == 0 { fail(b"device did not negotiate VIRTIO_GPU_F_VIRGL"); }
 
-        let (capset_id, capset_ver, capset_size) = match gpu.capset_info() {
+        let (capset_id, capset_ver, capset_size) = match gpu.capset_info(0) {
             Ok(v) => v,
             Err(_) => fail(b"OP_3D_CAPSET_INFO"),
         };
@@ -186,7 +186,7 @@ fn main() -> ! {
             fail(b"map readback Frame");
         }
 
-        if gpu.ctx_create().is_err() { fail(b"OP_3D_CTX_CREATE"); }
+        if gpu.ctx_create(gpu::CAPSET_VIRGL2).is_err() { fail(b"OP_3D_CTX_CREATE"); }
         e::console_write(b"[gpuprobe] virgl context created\n");
 
         let rid = match gpu.res_create_3d(RES, RES, gpu::vfmt::R8G8B8A8_UNORM,

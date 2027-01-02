@@ -5,8 +5,10 @@
 //! offers `VIRTIO_GPU_F_VIRGL` (QEMU `virtio-gpu-gl-pci` with a GL display),
 //! the 3D virgl path:
 //!
-//! * `caps()` — negotiated features, `has_virgl()`;
-//! * `ctx_create()` — create the virgl context;
+//! * `caps()` — negotiated features, `has_virgl()` / `has_blob()` /
+//!   `has_context_init()` / `has_hostmem()`;
+//! * `ctx_create(capset)` — create the 3D context (`CAPSET_VIRGL` = classic
+//!   virgl/OpenGL, `CAPSET_VENUS` = Vulkan via `context_init`);
 //! * `res_create_3d(w, h, format, bind)` -> resource id;
 //! * `res_attach(rid)` — attach the resource to the context;
 //! * `res_submit(rid, cmd)` — submit a virgl command stream (4-byte aligned);
@@ -14,7 +16,11 @@
 //! * `res_read(rid, offset, frame)` / `res_write(rid, offset, frame)` — bulk
 //!   read/write of the resource backing through a caller-owned Frame;
 //! * `res_unref(rid)`;
-//! * `capset_info()` -> `(id, max_version, max_size)`.
+//! * `capset_info(index)` -> `(id, max_version, max_size)` and
+//!   `capset_find(id)` -> `(id, max_version, max_size)` (zeros when absent);
+//! * Venus blob resources: `blob_create(size)` -> rid, `blob_map(rid, offset)`
+//!   (maps into the hostmem BAR window, returns map_info), `blob_unmap(rid)`,
+//!   `blob_write(rid, offset, frame, len)` / `blob_read(rid, offset, frame, len)`.
 //!
 //! The client is `#![deny(unsafe_code)]`-compatible.
 
@@ -38,10 +44,31 @@ pub const OP_3D_RES_READ: u32 = 0x2B;
 pub const OP_3D_RES_WRITE: u32 = 0x2C;
 pub const OP_3D_RES_UNREF: u32 = 0x2D;
 pub const OP_3D_CAPSET_INFO: u32 = 0x2E;
+pub const OP_3D_CAPSET_FIND: u32 = 0x2F;
+pub const OP_3D_BLOB_CREATE: u32 = 0x30;
+pub const OP_3D_BLOB_MAP: u32 = 0x31;
+pub const OP_3D_BLOB_UNMAP: u32 = 0x32;
+pub const OP_3D_BLOB_WRITE: u32 = 0x33;
+pub const OP_3D_BLOB_READ: u32 = 0x34;
 
 /// `caps()` flag bit: the device negotiated VIRTIO_GPU_F_VIRGL (bit 62:
 /// the session reply envelope reserves bit 63 for the error flag).
 pub const CAP_VIRGL: u64 = 1 << 62;
+/// `caps()` flag bit: VIRTIO_GPU_F_RESOURCE_BLOB negotiated (bit 61).
+pub const CAP_BLOB: u64 = 1 << 61;
+/// `caps()` flag bit: VIRTIO_GPU_F_CONTEXT_INIT negotiated (bit 60).
+pub const CAP_CONTEXT_INIT: u64 = 1 << 60;
+/// `caps()` flag bit: a hostmem BAR window is mapped (bit 59).
+pub const CAP_HOSTMEM: u64 = 1 << 59;
+
+/// Capset ids (virtio_gpu.h).
+pub const CAPSET_VIRGL: u32 = 1;
+pub const CAPSET_VIRGL2: u32 = 2;
+/// Venus (Vulkan) capset id.
+pub const CAPSET_VENUS: u32 = 4;
+
+/// Host-memory BAR window size granted by init (8 x 4 KiB pages).
+pub const HOSTMEM_LEN: u64 = 32768;
 
 /// virgl formats (virgl_hw.h).
 pub mod vfmt {
@@ -100,10 +127,24 @@ impl GpuClient {
     pub fn has_virgl(&self) -> bool {
         self.caps().map(|c| c & CAP_VIRGL != 0).unwrap_or(false)
     }
+    /// True when the device negotiated blob resources (Venus).
+    pub fn has_blob(&self) -> bool {
+        self.caps().map(|c| c & CAP_BLOB != 0).unwrap_or(false)
+    }
+    /// True when the device negotiated context_init (Venus contexts).
+    pub fn has_context_init(&self) -> bool {
+        self.caps().map(|c| c & CAP_CONTEXT_INIT != 0).unwrap_or(false)
+    }
+    /// True when the driver mapped the hostmem BAR (Venus reply stream).
+    pub fn has_hostmem(&self) -> bool {
+        self.caps().map(|c| c & CAP_HOSTMEM != 0).unwrap_or(false)
+    }
 
-    /// Create the virgl context (`OP_3D_CTX_CREATE`, idempotent).
-    pub fn ctx_create(&self) -> Result<(), u32> {
-        self.call(OP_3D_CTX_CREATE, &[]).map(|_| ())
+    /// Create the 3D context (`OP_3D_CTX_CREATE`, idempotent). `capset` 0 or
+    /// `CAPSET_VIRGL`/`CAPSET_VIRGL2` = classic virgl (OpenGL), `CAPSET_VENUS`
+    /// = Venus (Vulkan, requires `CAP_CONTEXT_INIT`).
+    pub fn ctx_create(&self, capset: u32) -> Result<(), u32> {
+        self.call(OP_3D_CTX_CREATE, &[capset as u64]).map(|_| ())
     }
 
     /// Create a 3D resource (width, height, virgl format, bind flags);
@@ -151,10 +192,49 @@ impl GpuClient {
         self.call(OP_3D_RES_UNREF, &[rid as u64]).map(|_| ())
     }
 
-    /// First capset advertised by the device: `(id, max_version, max_size)`.
-    pub fn capset_info(&self) -> Result<(u32, u32, u32), u32> {
-        self.call(OP_3D_CAPSET_INFO, &[]).map(|v| {
+    /// Capset `index` advertised by the device: `(id, max_version, max_size)`.
+    pub fn capset_info(&self, index: u32) -> Result<(u32, u32, u32), u32> {
+        self.call(OP_3D_CAPSET_INFO, &[index as u64]).map(|v| {
             ((v & 0xffff) as u32, ((v >> 16) & 0xffff) as u32, ((v >> 32) & 0xffff_ffff) as u32)
         })
+    }
+
+    /// Look up capset `id`: `(id, max_version, max_size)`; `id == 0` when the
+    /// device does not advertise it.
+    pub fn capset_find(&self, id: u32) -> Result<(u32, u32, u32), u32> {
+        self.call(OP_3D_CAPSET_FIND, &[id as u64]).map(|v| {
+            ((v & 0xffff) as u32, ((v >> 16) & 0xffff) as u32, ((v >> 32) & 0xffff_ffff) as u32)
+        })
+    }
+
+    /// Create a HOST3D mappable blob resource (`OP_3D_BLOB_CREATE`) for a
+    /// Venus context; returns the resource id. `size` <= [`HOSTMEM_LEN`].
+    pub fn blob_create(&self, size: u32) -> Result<u32, u32> {
+        self.call(OP_3D_BLOB_CREATE, &[size as u64]).map(|v| v as u32)
+    }
+
+    /// Map a blob into the hostmem BAR window at `offset` (`OP_3D_BLOB_MAP`);
+    /// returns the device's `map_info` cache hint.
+    pub fn blob_map(&self, rid: u32, offset: u64) -> Result<u32, u32> {
+        self.call(OP_3D_BLOB_MAP, &[rid as u64, offset]).map(|v| v as u32)
+    }
+
+    /// Unmap a blob from the hostmem BAR (`OP_3D_BLOB_UNMAP`).
+    pub fn blob_unmap(&self, rid: u32) -> Result<(), u32> {
+        self.call(OP_3D_BLOB_UNMAP, &[rid as u64]).map(|_| ())
+    }
+
+    /// Write `len` bytes of `frame` into a mapped blob at `offset`.
+    pub fn blob_write(&self, rid: u32, offset: u64, frame: &Frame, len: u64) -> Result<(), u32> {
+        let m = self.ep.call_with_caps(OP_3D_BLOB_WRITE as u64,
+            &[rid as u64, offset, len], &[frame.slot()]);
+        decode(m).map(|_| ())
+    }
+
+    /// Read `len` bytes of a mapped blob at `offset` into `frame`.
+    pub fn blob_read(&self, rid: u32, offset: u64, frame: &Frame, len: u64) -> Result<(), u32> {
+        let m = self.ep.call_with_caps(OP_3D_BLOB_READ as u64,
+            &[rid as u64, offset, len], &[frame.slot()]);
+        decode(m).map(|_| ())
     }
 }

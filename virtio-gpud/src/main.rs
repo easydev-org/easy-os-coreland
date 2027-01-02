@@ -25,7 +25,18 @@
 //!     OP_3D_RES_WRITE (0x2C): word0 = rid, word1 = offset, word2 = len,
 //!                             extra cap 0 = Frame -> copies Frame -> backing
 //!     OP_3D_RES_UNREF (0x2D): word0 = rid -> 0
-//!     OP_3D_CAPSET_INFO (0x2E): -> capset_id | ver<<16 | size<<32
+//!     OP_3D_CAPSET_INFO (0x2E): word0 = capset index -> capset_id | ver<<16 | size<<32
+//!   3D Venus (Vulkan):
+//!     OP_3D_CTX_CREATE word0 = capset id (0 = virgl, 4 = VENUS)
+//!     OP_CAPS bits 62 = virgl, 61 = blob, 60 = context_init, 59 = hostmem BAR
+//!     OP_3D_CAPSET_FIND (0x2F): word0 = capset id -> id | ver<<16 | size<<32 (0 = absent)
+//!     OP_3D_BLOB_CREATE (0x30): word0 = size -> rid
+//!     OP_3D_BLOB_MAP (0x31): word0 = rid, word1 = hostmem offset -> map_info
+//!     OP_3D_BLOB_UNMAP (0x32): word0 = rid -> 0
+//!     OP_3D_BLOB_WRITE (0x33): word0 = rid, word1 = off, word2 = len,
+//!                              extra cap 0 = Frame -> 0
+//!     OP_3D_BLOB_READ (0x34): word0 = rid, word1 = off, word2 = len,
+//!                             extra cap 0 = Frame -> 0
 //!
 //! Startup: reads `DISPLAY_GEO=<w>:<h>:<bpp>` from the startup env (set by
 //! `virtio-gpud/service.ncl`, matching displayd's geometry) and creates a 2D
@@ -57,6 +68,12 @@ const OP_3D_RES_READ: u32 = 0x2B;
 const OP_3D_RES_WRITE: u32 = 0x2C;
 const OP_3D_RES_UNREF: u32 = 0x2D;
 const OP_3D_CAPSET_INFO: u32 = 0x2E;
+const OP_3D_CAPSET_FIND: u32 = 0x2F;
+const OP_3D_BLOB_CREATE: u32 = 0x30;
+const OP_3D_BLOB_MAP: u32 = 0x31;
+const OP_3D_BLOB_UNMAP: u32 = 0x32;
+const OP_3D_BLOB_WRITE: u32 = 0x33;
+const OP_3D_BLOB_READ: u32 = 0x34;
 
 struct GpuSrv;
 
@@ -117,13 +134,17 @@ impl Server for GpuSrv {
                 OP_CAPS => {
                     // Session replies carry a 63-bit value (bit 63 = error),
                     // so the caps word packs the feature bits below bit 63 and
-                    // has_virgl in bit 62.
-                    let f = gpu::features();
-                    let v = if gpu::has_virgl() { 1u64 << 62 } else { 0 };
+                    // the 3D capability flags in bits 59..62.
+                    let f = gpu::features() & !(0xf << 59);
+                    let mut v = 0u64;
+                    if gpu::has_virgl() { v |= 1u64 << 62; }
+                    if gpu::has_blob() { v |= 1u64 << 61; }
+                    if gpu::has_context_init() { v |= 1u64 << 60; }
+                    if gpu::has_hostmem() { v |= 1u64 << 59; }
                     Ok(f | v)
                 }
                 OP_3D_CTX_CREATE => {
-                    let rc = gpu::ctx_create();
+                    let rc = gpu::ctx_create(req.word(0) as u32);
                     if rc == 0 { Ok(0) } else { Err(easy_svc::errno::EIO) }
                 }
                 OP_3D_RES_CREATE => {
@@ -207,8 +228,64 @@ impl Server for GpuSrv {
                     if rc >= 0 { Ok(0) } else { Err(easy_svc::errno::EINVAL) }
                 }
                 OP_3D_CAPSET_INFO => {
-                    let (id, ver, size) = gpu::capset_info();
+                    let (id, ver, size) = gpu::capset_info(req.word(0) as u32);
                     Ok(id as u64 | ((ver as u64) << 16) | ((size as u64) << 32))
+                }
+                OP_3D_CAPSET_FIND => {
+                    let (id, ver, size) = gpu::find_capset(req.word(0) as u32);
+                    Ok(id as u64 | ((ver as u64) << 16) | ((size as u64) << 32))
+                }
+                OP_3D_BLOB_CREATE => {
+                    let size = req.word(0) as usize;
+                    match gpu::res_create_blob(size) {
+                        Ok(rid) => Ok(rid as u64),
+                        Err(e) => Err(match e {
+                            -95 => easy_svc::errno::ENOSYS,
+                            -28 => easy_svc::errno::ENOSPC,
+                            -22 => easy_svc::errno::EINVAL,
+                            _ => easy_svc::errno::EIO,
+                        }),
+                    }
+                }
+                OP_3D_BLOB_MAP => {
+                    let rc = gpu::res_map_blob(req.word(0) as u32, req.word(1));
+                    if rc >= 0 { Ok(rc as u64) } else { Err(easy_svc::errno::EIO) }
+                }
+                OP_3D_BLOB_UNMAP => {
+                    let rc = gpu::res_unmap_blob(req.word(0) as u32);
+                    if rc >= 0 { Ok(0) } else { Err(easy_svc::errno::EINVAL) }
+                }
+                OP_3D_BLOB_WRITE => {
+                    let rid = req.word(0) as u32;
+                    let off = req.word(1) as usize;
+                    let len = req.word(2) as usize;
+                    if len == 0 || len > gpu::HOSTMEM_LEN { Err(easy_svc::errno::EINVAL) }
+                    else {
+                        match easy_svc::ipc::with_recv_frame(&req, false, |va| {
+                            let data = core::slice::from_raw_parts(va, len);
+                            gpu::blob_write(rid, off, data)
+                        }) {
+                            Some(r) if r >= 0 => Ok(0),
+                            Some(_) => Err(easy_svc::errno::EIO),
+                            None => Err(easy_svc::errno::EINVAL),
+                        }
+                    }
+                }
+                OP_3D_BLOB_READ => {
+                    let rid = req.word(0) as u32;
+                    let off = req.word(1) as usize;
+                    let len = req.word(2) as usize;
+                    if len == 0 || len > gpu::HOSTMEM_LEN { Err(easy_svc::errno::EINVAL) }
+                    else {
+                        match easy_svc::ipc::with_recv_frame(&req, true, |va| {
+                            let data = core::slice::from_raw_parts_mut(va, len);
+                            gpu::blob_read(rid, off, data)
+                        }) {
+                            Some(r) if r >= 0 => Ok(0),
+                            Some(_) => Err(easy_svc::errno::EIO),
+                            None => Err(easy_svc::errno::EINVAL),
+                        }
+                    }
                 }
                 _ => Err(easy_svc::errno::ENOSYS),
             }

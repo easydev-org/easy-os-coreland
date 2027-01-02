@@ -799,11 +799,11 @@ unsafe fn scan_pci_virtio(ecam_base: u64) {
     let ut = match device_untyped_slot_at(ecam_base) { Some(s) => s, None => return };
     let scratch = [0u64; 1];
     let _ = scratch;
-    let mut bar_want: [(u64, u16, u8, u8); 128] = [(0, 0, 0, 0); 128]; // (pa, devidx, bar, page)
+    let mut bar_want: [(u64, u16, u8, u8); 512] = [(0, 0, 0, 0); 512]; // (pa, devidx, bar, page)
     let mut nw = 0usize;
     // 32 devices x 8 functions = 256 function pages (bus 0).
     let mut devs: [PciVirtioDev; 16] = [PciVirtioDev { did: 0, bus: 0, dev: 0, func: 0, ecam: 0, bars: [[0; 8]; 6], bar_pages: [0; 6] }; 16];
-    let mut dev_bar_idx: [[(u64, u8); 8]; 16] = [[(0, 0); 8]; 16]; // bar pa + page per (device, flat bar page idx)
+    let mut dev_bar_idx: [[(u64, u8); 32]; 16] = [[(0, 0); 32]; 16]; // bar pa + page per (device, flat bar page idx)
     let mut nbarpage = [0u8; 16];
     // The untyped's pages are handed out in ascending physical order; derive
     // the device/function from each frame's physical offset from the ECAM
@@ -867,7 +867,7 @@ unsafe fn scan_pci_virtio(ecam_base: u64) {
                         while k < pages {
                             let bpa = base + k * 0x1000;
                             let ni = nbarpage[PCI_N] as usize;
-                            if ni < 8 && nw < bar_want.len() {
+                            if ni < 32 && nw < bar_want.len() {
                                 bar_want[nw] = (bpa, PCI_N as u16, i as u8, k as u8);
                                 nw += 1;
                                 dev_bar_idx[PCI_N][ni] = (bpa, (i as u8) << 4 | k as u8);

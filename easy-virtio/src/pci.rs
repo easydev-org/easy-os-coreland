@@ -145,9 +145,10 @@ unsafe fn map_transport(ecam_cap: u64, bar_caps: &[u64], _did: u32) -> Option<Ba
 /// fill the BarMap. Returns true when a functional PCI transport is up.
 pub unsafe fn init_pci_from_caps(cap1: u64, did: u32) -> bool {
     let ecam_cap = startup::cap_slot(4).unwrap_or(0);
-    let mut bars_caps = [0u64; 32];
+    let mut bars_caps = [0u64; 128];
     let mut n = 0usize;
     // BAR frames follow the ECAM page: startup caps 5.. while they are Frames.
+    // (virtio-gpu's hostmem BAR4 alone contributes 8 pages for a 32 KiB window.)
     let mut i = 5usize;
     while i < startup::MAX_CAPS {
         let c = match startup::cap_slot(i) { Some(v) => v, None => break };

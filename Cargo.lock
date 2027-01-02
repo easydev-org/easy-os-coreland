@@ -436,6 +436,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "venusprobe"
+version = "0.0.1"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
 name = "vfsd"
 version = "0.0.1"
 dependencies = [

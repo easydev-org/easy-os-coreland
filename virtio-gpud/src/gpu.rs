@@ -32,8 +32,16 @@ const CMD_BUF_LEN: usize = 256;
 
 /// `VIRTIO_GPU_F_VIRGL` feature bit (virtio spec 5.7.2).
 pub const F_VIRGL: u64 = 1 << 0;
+/// `VIRTIO_GPU_F_RESOURCE_BLOB` (blob resources, needed for Venus).
+pub const F_RESOURCE_BLOB: u64 = 1 << 3;
 /// `VIRTIO_GPU_F_CONTEXT_INIT` (context_init / capsets in CTX_CREATE).
 pub const F_CONTEXT_INIT: u64 = 1 << 4;
+
+/// Host-memory BAR window size granted by init (8 x 4 KiB pages).
+pub const HOSTMEM_LEN: usize = 32768;
+/// `VIRTIO_GPU_BLOB_MEM_HOST3D` + `VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE`.
+pub const BLOB_MEM_HOST3D: u32 = 2;
+pub const BLOB_FLAG_USE_MAPPABLE: u32 = 1;
 
 /// VIRTIO_GPU 3D control commands (virtio_gpu.h).
 pub mod cmd3d {
@@ -45,13 +53,21 @@ pub mod cmd3d {
     pub const TRANSFER_TO_HOST_3D: u32 = 0x0205;
     pub const TRANSFER_FROM_HOST_3D: u32 = 0x0206;
     pub const SUBMIT_3D: u32 = 0x0207;
+    pub const RESOURCE_MAP_BLOB: u32 = 0x0208;
+    pub const RESOURCE_UNMAP_BLOB: u32 = 0x0209;
     pub const GET_CAPSET_INFO: u32 = 0x0108;
     pub const GET_CAPSET: u32 = 0x0109;
+    pub const RESOURCE_CREATE_BLOB: u32 = 0x010c;
 }
+
+/// `VIRTIO_GPU_RESP_OK_MAP_INFO`.
+pub const RESP_OK_MAP_INFO: u32 = 0x1106;
 
 /// VIRGL capset ids (virtio_gpu.h).
 pub const CAPSET_VIRGL: u32 = 1;
 pub const CAPSET_VIRGL2: u32 = 2;
+/// Venus (Vulkan) capset id (virtio_gpu.h `VIRTIO_GPU_CAPSET_VENUS`).
+pub const CAPSET_VENUS: u32 = 4;
 
 /// virgl formats (virgl_hw.h).
 pub mod vfmt {
@@ -84,6 +100,12 @@ pub struct Res3d {
     pub backing: Option<DmaBuf>,
     /// Byte size of the backing allocation.
     pub size: usize,
+    /// Blob resource (HOST3D, mapped into the hostmem BAR at `hm_off`).
+    pub is_blob: bool,
+    /// Offset of this blob inside the hostmem BAR window.
+    pub hm_off: u64,
+    /// True when the blob is currently mapped into the hostmem BAR.
+    pub mapped: bool,
 }
 
 struct GpuState {
@@ -110,6 +132,14 @@ struct GpuState {
     next_ctx: u32,
     /// Fixed table of 3D resources (no heap).
     res: [Res3d; MAX_RES3D],
+    /// `F_RESOURCE_BLOB` negotiated.
+    blob: bool,
+    /// `F_CONTEXT_INIT` negotiated.
+    context_init: bool,
+    /// The capset id of the context created by `ctx_create` (0 = none).
+    ctx_capset: u32,
+    /// Hostmem BAR (BAR4) base VA mapped into our VSpace, 0 when absent.
+    hostmem: usize,
 }
 
 /// Maximum number of live 3D resources.
@@ -140,7 +170,7 @@ impl GpuState {
         // Negotiate VIRGL when the device offers it (virtio-gpu-gl); the 2D
         // features stay negotiated either way.
         let wanted = VERSION_1 | RING_INDIRECT_DESC | RING_EVENT_IDX | EVIO_ALL
-            | F_VIRGL | F_CONTEXT_INIT;
+            | F_VIRGL | F_RESOURCE_BLOB | F_CONTEXT_INIT;
         let negotiated = {
             let t = match transport(&self.hal, &self.cfg) {
                 Some(t) => t,
@@ -156,6 +186,11 @@ impl GpuState {
         };
         self.negotiated = negotiated;
         self.virgl = negotiated & F_VIRGL != 0;
+        self.blob = negotiated & F_RESOURCE_BLOB != 0;
+        self.context_init = negotiated & F_CONTEXT_INIT != 0;
+        if let GpuTransportCfg::Pci { bars } = self.cfg {
+            self.hostmem = bars.bases[4];
+        }
         let event_idx = negotiated & RING_EVENT_IDX != 0;
         let (q, _) = {
             let t = match transport(&self.hal, &self.cfg) {
@@ -374,12 +409,20 @@ impl GpuState {
 
     // ---- 3D (virgl) -----------------------------------------------------
 
-    fn ctx_create(&mut self) -> i32 {
+    /// Create the 3D context. `capset` 0 = classic virgl (VIRGL/VIRGL2),
+    /// `CAPSET_VENUS` = a Vulkan (Venus) context via `context_init`.
+    fn ctx_create(&mut self, capset: u32) -> i32 {
         if !self.virgl {
             return -95;
         }
+        let capset = if capset == 0 { CAPSET_VIRGL2 } else { capset };
         if self.ctx_id != 0 {
-            return 0;
+            return if self.ctx_capset == capset { 0 } else { -16 };
+        }
+        if capset != CAPSET_VIRGL && capset != CAPSET_VIRGL2 {
+            if !self.context_init {
+                return -95;
+            }
         }
         let ctx = self.next_ctx;
         self.next_ctx += 1;
@@ -387,8 +430,10 @@ impl GpuState {
         let mut b = [0u8; HDR_LEN + 72];
         let mut c = CmdBuf::new(cmd3d::CTX_CREATE);
         c.u32(9);        // nlen: "easyosgl\0" (9 bytes incl. NUL)
-        c.u32(0);        // context_init = 0 (classic virgl context)
-        let name = b"easyosgl\0";
+        // context_init: 0 = classic virgl context; a capset id selects
+        // `virgl_renderer_context_create_with_flags`.
+        c.u32(if capset == CAPSET_VIRGL2 { 0 } else { capset });
+        let name = if capset == CAPSET_VENUS { b"easyosvk\0" } else { b"easyosgl\0" };
         for i in 0..name.len() { b[HDR_LEN + 8 + i] = name[i]; }
         let hdr = c.as_slice();
         b[..hdr.len()].copy_from_slice(hdr);
@@ -398,6 +443,137 @@ impl GpuState {
             return r;
         }
         self.ctx_id = ctx;
+        self.ctx_capset = capset;
+        0
+    }
+
+    /// Create a HOST3D blob resource (mappable; `blob_id == 0` makes
+    /// virglrenderer allocate an anonymous shm).
+    fn res_create_blob(&mut self, size: usize) -> Result<u32, i32> {
+        if !self.virgl || !self.blob {
+            return Err(-95);
+        }
+        if self.ctx_id == 0 {
+            return Err(-22);
+        }
+        if size == 0 || size > HOSTMEM_LEN {
+            return Err(-22);
+        }
+        let slot = match self.res.iter().position(|r| r.id == 0) {
+            Some(i) => i,
+            None => return Err(-28),
+        };
+        let rid = self.next_resource;
+        self.next_resource += 1;
+        // virtio_gpu_resource_create_blob:
+        // hdr(24) + resource_id, blob_mem, blob_flags, nr_entries (16) +
+        // blob_id(8) + size(8) = 56 bytes.
+        let mut b = [0u8; HDR_LEN + 32];
+        b[0..4].copy_from_slice(&cmd3d::RESOURCE_CREATE_BLOB.to_le_bytes());
+        b[16..20].copy_from_slice(&self.ctx_id.to_le_bytes());
+        let o = HDR_LEN;
+        b[o..o + 4].copy_from_slice(&rid.to_le_bytes());
+        b[o + 4..o + 8].copy_from_slice(&BLOB_MEM_HOST3D.to_le_bytes());
+        b[o + 8..o + 12].copy_from_slice(&BLOB_FLAG_USE_MAPPABLE.to_le_bytes());
+        b[o + 12..o + 16].copy_from_slice(&0u32.to_le_bytes()); // nr_entries
+        b[o + 16..o + 24].copy_from_slice(&0u64.to_le_bytes()); // blob_id
+        b[o + 24..o + 32].copy_from_slice(&(size as u64).to_le_bytes());
+        let r = self.ctrl_copy(&b, core::ptr::null_mut(), 0);
+        if r < 0 {
+            return Err(-5);
+        }
+        self.res[slot] = Res3d {
+            id: rid, width: 0, height: 0, format: 0, bind: 0, backing: None,
+            size, is_blob: true, hm_off: 0, mapped: false,
+        };
+        Ok(rid)
+    }
+
+    /// Map a blob resource into the hostmem BAR window at `offset`.
+    /// Returns the device's `map_info` cache hint.
+    fn res_map_blob(&mut self, rid: u32, offset: u64) -> i32 {
+        if self.hostmem == 0 {
+            return -95;
+        }
+        let Some(i) = self.res.iter().position(|r| r.id == rid && r.is_blob) else {
+            return -22;
+        };
+        let size = self.res[i].size as u64;
+        if offset + size > HOSTMEM_LEN as u64 {
+            return -22;
+        }
+        // virtio_gpu_resource_map_blob: hdr(24) + resource_id(4) + pad(4) + offset(8)
+        let mut b = [0u8; HDR_LEN + 16];
+        b[0..4].copy_from_slice(&cmd3d::RESOURCE_MAP_BLOB.to_le_bytes());
+        b[HDR_LEN..HDR_LEN + 4].copy_from_slice(&rid.to_le_bytes());
+        b[HDR_LEN + 8..HDR_LEN + 16].copy_from_slice(&offset.to_le_bytes());
+        let mut resp = [0u8; 64];
+        let r = self.ctrl_copy(&b, resp.as_mut_ptr(), 64);
+        if r < (HDR_LEN + 8) as i32 {
+            return -5;
+        }
+        let ty = u32::from_le_bytes(resp[0..4].try_into().unwrap());
+        if ty != RESP_OK_MAP_INFO {
+            return -5;
+        }
+        let map_info = u32::from_le_bytes(resp[HDR_LEN..HDR_LEN + 4].try_into().unwrap());
+        self.res[i].hm_off = offset;
+        self.res[i].mapped = true;
+        map_info as i32
+    }
+
+    fn res_unmap_blob(&mut self, rid: u32) -> i32 {
+        let Some(i) = self.res.iter().position(|r| r.id == rid && r.is_blob) else {
+            return -22;
+        };
+        if !self.res[i].mapped {
+            return 0;
+        }
+        // virtio_gpu_resource_unmap_blob: hdr(24) + resource_id(4) + pad(4)
+        let mut b = [0u8; HDR_LEN + 8];
+        b[0..4].copy_from_slice(&cmd3d::RESOURCE_UNMAP_BLOB.to_le_bytes());
+        b[HDR_LEN..HDR_LEN + 4].copy_from_slice(&rid.to_le_bytes());
+        let r = self.ctrl_copy(&b, core::ptr::null_mut(), 0);
+        if r < 0 {
+            return -5;
+        }
+        self.res[i].mapped = false;
+        0
+    }
+
+    /// Copy `data` into a mapped blob's hostmem window at `off`.
+    fn blob_write(&mut self, rid: u32, off: usize, data: &[u8]) -> i32 {
+        let Some(r) = self.res.iter().find(|r| r.id == rid && r.is_blob) else {
+            return -22;
+        };
+        if !r.mapped || off > r.size || data.len() > r.size - off {
+            return -22;
+        }
+        if self.hostmem == 0 {
+            return -95;
+        }
+        let dst = (self.hostmem as u64 + r.hm_off + off as u64) as *mut u8;
+        unsafe {
+            for i in 0..data.len() { core::ptr::write_volatile(dst.add(i), data[i]); }
+        }
+        0
+    }
+
+    /// Copy `out.len()` bytes of a mapped blob's hostmem window at `off`.
+    fn blob_read(&mut self, rid: u32, off: usize, out: &mut [u8]) -> i32 {
+        let Some(r) = self.res.iter().find(|r| r.id == rid && r.is_blob) else {
+            return -22;
+        };
+        if !r.mapped || off > r.size || out.len() > r.size - off {
+            return -22;
+        }
+        if self.hostmem == 0 {
+            return -95;
+        }
+        let src = (self.hostmem as u64 + r.hm_off + off as u64) as *const u8;
+        unsafe {
+            for i in 0..out.len() { out[i] = core::ptr::read_volatile(src.add(i)); }
+        }
         0
     }
 
@@ -453,7 +629,7 @@ impl GpuState {
             unsafe { self.hal.dma_free(backing) };
             return Err(-5);
         }
-        self.res[slot] = Res3d { id: rid, width, height, format, bind, backing: Some(backing), size };
+        self.res[slot] = Res3d { id: rid, width, height, format, bind, backing: Some(backing), size, is_blob: false, hm_off: 0, mapped: false };
         Ok(rid)
     }
 
@@ -531,6 +707,9 @@ impl GpuState {
 
     fn res_unref(&mut self, rid: u32) -> i32 {
         if let Some(i) = self.res.iter().position(|r| r.id == rid) {
+            if self.res[i].is_blob && self.res[i].mapped {
+                let _ = self.res_unmap_blob(rid);
+            }
             let r = self.res[i];
             let mut u = CmdBuf::new(cmd::RESOURCE_UNREF);
             u.u32(rid);
@@ -538,17 +717,20 @@ impl GpuState {
             if let Some(b) = r.backing { unsafe { self.hal.dma_free(b) }; }
             self.res[i].id = 0;
             self.res[i].backing = None;
+            self.res[i].is_blob = false;
+            self.res[i].mapped = false;
             0
         } else {
             -22
         }
     }
 
-    /// Query the device's first capset (GET_CAPSET_INFO index 0) and return
+    /// Query capset `index` (GET_CAPSET_INFO) and return
     /// `(capset_id, max_version, max_size)`, or zeros when unsupported.
-    fn capset_info(&mut self) -> (u32, u32, u32) {
+    fn capset_info(&mut self, index: u32) -> (u32, u32, u32) {
         let mut b = [0u8; HDR_LEN + 8];
         b[0..4].copy_from_slice(&cmd3d::GET_CAPSET_INFO.to_le_bytes());
+        b[HDR_LEN..HDR_LEN + 4].copy_from_slice(&index.to_le_bytes());
         let mut resp = [0u8; 64];
         let Some(cb) = self.cmd_buf else { return (0, 0, 0) };
         let slice = unsafe { core::slice::from_raw_parts_mut(cb.virt, CMD_BUF_LEN) };
@@ -561,6 +743,16 @@ impl GpuState {
         let ver = u32::from_le_bytes(resp[HDR_LEN + 4..HDR_LEN + 8].try_into().unwrap());
         let size = u32::from_le_bytes(resp[HDR_LEN + 8..HDR_LEN + 12].try_into().unwrap());
         (id, ver, size)
+    }
+
+    /// Find the advertised capset `target` (0..8 index scan).
+    fn find_capset(&mut self, target: u32) -> (u32, u32, u32) {
+        for idx in 0..8u32 {
+            let (id, ver, size) = self.capset_info(idx);
+            if id == 0 { break; }
+            if id == target { return (id, ver, size); }
+        }
+        (0, 0, 0)
     }
 }
 
@@ -593,7 +785,11 @@ unsafe fn init_with(hal: *const HalTable, cfg: GpuTransportCfg) -> i32 {
         virgl: false,
         ctx_id: 0,
         next_ctx: 1,
-        res: [Res3d { id: 0, width: 0, height: 0, format: 0, bind: 0, backing: None, size: 0 }; MAX_RES3D],
+        res: [Res3d { id: 0, width: 0, height: 0, format: 0, bind: 0, backing: None, size: 0, is_blob: false, hm_off: 0, mapped: false }; MAX_RES3D],
+        blob: false,
+        context_init: false,
+        ctx_capset: 0,
+        hostmem: 0,
     };
     if !st.init() {
         IN_USE.store(false, Ordering::SeqCst);
@@ -614,6 +810,9 @@ pub unsafe fn init_mmio(hal: *const HalTable, base: usize) -> i32 {
 
 pub fn features() -> u64 { with_dev(|d| d.negotiated).unwrap_or(0) }
 pub fn has_virgl() -> bool { with_dev(|d| d.virgl).unwrap_or(false) }
+pub fn has_blob() -> bool { with_dev(|d| d.blob).unwrap_or(false) }
+pub fn has_context_init() -> bool { with_dev(|d| d.context_init).unwrap_or(false) }
+pub fn has_hostmem() -> bool { with_dev(|d| d.hostmem != 0).unwrap_or(false) }
 pub fn width() -> u32 { with_dev(|d| d.width).unwrap_or(0) }
 pub fn height() -> u32 { with_dev(|d| d.height).unwrap_or(0) }
 pub fn stride() -> u32 { with_dev(|d| d.stride).unwrap_or(0) }
@@ -639,10 +838,23 @@ pub fn framebuffer_init(w: u32, h: u32) -> i32 {
     with_dev(|d| d.setup_fb(w, h, true)).unwrap_or(-19)
 }
 
-pub fn capset_info() -> (u32, u32, u32) { with_dev(|d| d.capset_info()).unwrap_or((0, 0, 0)) }
+pub fn capset_info(index: u32) -> (u32, u32, u32) { with_dev(|d| d.capset_info(index)).unwrap_or((0, 0, 0)) }
+pub fn find_capset(target: u32) -> (u32, u32, u32) { with_dev(|d| d.find_capset(target)).unwrap_or((0, 0, 0)) }
 
-/// Create the virgl context (idempotent). Returns 0 on success.
-pub fn ctx_create() -> i32 { with_dev(|d| d.ctx_create()).unwrap_or(-19) }
+/// Create the 3D context (idempotent): `capset` 0 = classic virgl,
+/// `CAPSET_VENUS` = Venus (Vulkan). Returns 0 on success.
+pub fn ctx_create(capset: u32) -> i32 { with_dev(|d| d.ctx_create(capset)).unwrap_or(-19) }
+/// Create a HOST3D blob resource (size <= HOSTMEM_LEN); returns the rid.
+pub fn res_create_blob(size: usize) -> Result<u32, i32> {
+    with_dev(|d| d.res_create_blob(size)).unwrap_or(Err(-19))
+}
+/// Map a blob into the hostmem BAR at `offset`; returns map_info or -errno.
+pub fn res_map_blob(rid: u32, offset: u64) -> i32 { with_dev(|d| d.res_map_blob(rid, offset)).unwrap_or(-19) }
+pub fn res_unmap_blob(rid: u32) -> i32 { with_dev(|d| d.res_unmap_blob(rid)).unwrap_or(-19) }
+/// Write `data` into a mapped blob's hostmem window.
+pub fn blob_write(rid: u32, off: usize, data: &[u8]) -> i32 { with_dev(|d| d.blob_write(rid, off, data)).unwrap_or(-19) }
+/// Read `out.len()` bytes from a mapped blob's hostmem window.
+pub fn blob_read(rid: u32, off: usize, out: &mut [u8]) -> i32 { with_dev(|d| d.blob_read(rid, off, out)).unwrap_or(-19) }
 /// Create a 3D resource backed by our DMA arena; returns the resource id.
 pub fn res_create_3d(w: u32, h: u32, format: u32, bind: u32) -> Result<u32, i32> {
     with_dev(|d| d.res_create_3d(w, h, format, bind)).unwrap_or(Err(-19))

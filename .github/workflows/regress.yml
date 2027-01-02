@@ -408,6 +408,63 @@ jobs:
             coreland-q35-pci.log
           if-no-files-found: ignore
 
+  coreland-gpu-venus:
+    name: coreland-gpu-venus-vulkan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout coreland
+        uses: actions/checkout@v4
+        with:
+          path: easy-os-coreland
+
+      - name: Checkout kernel (main)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ORG }}/easy-os-kernel
+          path: easy-os-kernel
+
+      - name: Require KVM (NO TCG fallback)
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm not available - KVM required, refusing TCG."
+            exit 1
+          fi
+          sudo chmod 666 /dev/kvm
+          sudo aa-complain /usr/bin/qemu-system-x86_64 2>/dev/null || true
+          sudo apparmor_parser -R /etc/apparmor.d/usr.bin.qemu-system-x86_64 2>/dev/null || true
+
+      - name: Install tools (QEMU + virglrenderer/render server for Venus)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 libvirglrenderer1 virgl-server libegl1 libgl1 libgbm1 \
+            libvulkan1 mesa-vulkan-drivers util-linux-extra cpio python3
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu
+
+      - name: virtio-gpu Venus (Vulkan) smoke
+        env:
+          EASY_KERNEL: ${{ github.workspace }}/easy-os-kernel
+          QEMU_TIMEOUT: "120"
+          CORE_QEMU_OUT: ${{ github.workspace }}/out-gpu-venus
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd easy-os-coreland
+          bash tests/gpu_venus_smoke.sh 2>&1 | tee "${{ github.workspace }}/coreland-gpu-venus.log"
+          grep -q "GPU_VENUS_SMOKE_PASS" "${{ github.workspace }}/coreland-gpu-venus.log"
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coreland-gpu-venus-logs
+          path: |
+            coreland-gpu-venus.log
+            out-gpu-venus/serial.log
+          if-no-files-found: ignore
+
   coreland-gpu-gl:
     name: coreland-gpu-gl-virgl
     runs-on: ubuntu-26.04

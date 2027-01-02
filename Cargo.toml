@@ -51,6 +51,7 @@ members = [
     "tests/persistprobe",
     "tests/vmmprobe",
     "tests/gpuprobe",
+    "tests/venusprobe",
 ]
 
 [profile.release]

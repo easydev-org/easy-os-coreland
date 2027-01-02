@@ -166,3 +166,17 @@ context + 32x32 RGBA 3D render-target resource, submits a virgl command stream
 (surface/blend/DSA/rasterizer/framebuffer/viewport/scissor/CLEAR) with
 `SUBMIT_3D`, reads the pixels back with `TRANSFER_FROM_HOST_3D` and verifies
 the clear colour (64,127,191,255). Pass marker: `GPU_GL_SMOKE_PASS`.
+
+## Vulkan (Venus) smoke
+
+`tests/gpu_venus_smoke.sh` runs the minimal `tests/qemu_venus.ncl` system on
+QEMU q35 with `-device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=32768
+-display egl-headless,gl=on` (host Vulkan via virglrenderer's render server,
+KVM required). `venusprobe` checks `OP_CAPS` (VIRGL + BLOB + CONTEXT_INIT +
+hostmem BAR mapped), the Venus capset id 4, `CTX_CREATE(context_init=VENUS)`,
+creates a HOST3D mappable blob and maps it into the hostmem BAR4, submits a
+Venus stream (`vkEnumerateInstanceVersion`, `vkCreateInstance`,
+`vkEnumeratePhysicalDevices`) wrapped in `vkSetReplyCommandStreamMESA` +
+`vkExecuteCommandStreamsMESA`, and reads the host replies back through the
+BAR4 mapping (Vulkan >= 1.1, VK_SUCCESS, >= 1 physical device). Pass marker:
+`GPU_VENUS_SMOKE_PASS`.
