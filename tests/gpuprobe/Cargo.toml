@@ -1,0 +1,12 @@
+[package]
+name = "gpuprobe"
+version = "0.0.1"
+edition = "2021"
+
+[[bin]]
+name = "gpuprobe"
+path = "src/main.rs"
+
+[dependencies]
+easyrt = { workspace = true }
+easy-svc = { path = "../../easy-svc" }

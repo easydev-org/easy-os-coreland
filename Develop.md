@@ -41,6 +41,7 @@ Design constraints:
 | `init/` | Root task / service manager. Reads the manifest from the disk store, spawns services, supervises faults/restarts, implements `IF_INIT_CTL` (`OP_PING/STAT/SERVICE_INFO/NAME/RESTART/SPAWN/WAIT/KILL/EXIT/IRQ_ISSUE`), grants capabilities from `service.ncl` declarations. |
 | `platformd/` | Platform mechanism service (`IF_PLATFORM = 22`): virtio-mmio device inventory (`OP_DEVICE_COUNT/INFO/LIST/DEVICE_BY_ID`), IRQ issue (`OP_IRQ_ISSUE`), PCI/ECAM config read/enum (`OP_PCI_READ/OP_PCI_ENUM`). |
 | `stored/`, `virtio-blkd`, `virtio-gpud`, `virtio-netd`, `virtio-*` | Device drivers; all virtio drivers now get their MMIO Frame from `platformd` (`IF_PLATFORM`) at startup via `easy-virtio::init`. |
+| `virtio-gpud/` | virtio-gpu server (2D scanout + 3D VIRGL): `src/gpu.rs` owns the control queue (virtio-core transport/queue/HAL), negotiates `VIRTIO_GPU_F_VIRGL` on `virtio-gpu-gl-pci`, and serves the 3D opcodes (`OP_CAPS`/`OP_3D_CTX_CREATE`/`RES_CREATE`/`RES_ATTACH`/`SUBMIT`/`TRANSFER_TO_HOST`/`TRANSFER_FROM_HOST`/`RES_READ`/`RES_WRITE`/`RES_UNREF`/`CAPSET_INFO`); `easy-svc::gpu` is the client |
 | `displayd/` | Display server: 3-buffer pools per head (multi-head up to `MAX_HEADS = 4`), damage tracking, single head-scoped protocol `OP_HEAD_COUNT/OP_ACQUIRE_HEAD/OP_RELEASE_HEAD/OP_PRESENT_HEAD/OP_PRESENTED_HEAD/OP_DAMAGE_HEAD/OP_DAMAGE_TAKE_HEAD` + `OP_GET_FRAME`; `DISPLAY_HEADS` env; legacy single-head op codes removed. |
 | `netd/` | smoltcp-based TCP/ICMP stack over `virtio-netd`; per-badge ACL/quota policy (`netd/src/policy.rs`, `OP_POLICY_SET/GET`), `NetClient`/`NetPolicyClient`. |
 | `vfsd/` | Writable copy-on-write overlay over a lower fs server. `MAX_ENTRIES = 1024`, 2 MiB path storage, 4 x 2 MiB arena, path/data free-lists, `dump_upper` (`CUBELAYER1`), `OP_DUMP_OVERLAY`, `OP_SYMLINK`, directory rename, 2 MiB shared lower-forwarding frame (`SHM_LEN`). |
@@ -181,6 +182,12 @@ Frame/PageTable caps (issue #40)`, on top of `1da01e34` VSpace teardown #39).
 - **QEMU script**: waits for every probe verdict (`CAPCHECK_OK`, `SAFECHECK_OK`,
   `BIGSVC_OK`, `MEMCHECK_OK`, `RESILIENCE_OK`, `BIGPOOL_OK`, `DYNPROBE_OK`,
   `VFSPROBE_OK`, `DYNCHILD_STARTUP_OK`) before taking the QMP screendump.
+- **3D GL smoke**: `tests/gpu_gl_smoke.sh` boots q35 + `-device virtio-gpu-gl-pci
+  -display egl-headless,gl=on` (host OpenGL via virglrenderer, KVM) with
+  `init`/`platformd`/`consoled`/`timerd`/`virtio-gpud`/`gpuprobe` and asserts
+  the virgl context, 3D resource, `SUBMIT_3D` clear and readback
+  (`GPU_GL_SMOKE_PASS`). Host needs `libvirglrenderer1` and a working EGL
+  device (the pod has `/dev/dri/renderD128`).
 - **CI**: `.github/workflows/regress.yml` has `coreland-selftest`,
   `coreland-q35`, `coreland-arch` (aarch64/riscv64 matrix), `coreland-smoke`,
   `coreland-issues` (issue #46, #29/#30, q35 PCI+IOMMU) and `coreland-persist`;

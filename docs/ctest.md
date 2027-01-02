@@ -155,3 +155,14 @@ DTB virtio scan coverage lives in `easy-os-kernel`'s ktest workflow
   `platform/src/lib.rs`, `easy-svc/src/platform.rs` and `easy-svc/src/initctl.rs`.
   DTB scan verification: kernel `ktest` on aarch64 reports `[mk-arm] virtio
   slots=32` (506 passed), on riscv64 `[mk-rv] virtio slots=8` (501 passed).
+
+## 3D GL (virgl) smoke
+
+`tests/gpu_gl_smoke.sh` runs the minimal `tests/qemu_gl.ncl` system on QEMU
+q35 with `-device virtio-gpu-gl-pci -display egl-headless,gl=on` (host GL via
+virglrenderer, KVM required). `gpuprobe` checks that `virtio-gpud` negotiated
+`VIRTIO_GPU_F_VIRGL`, that the virgl capset is advertised, creates a virgl
+context + 32x32 RGBA 3D render-target resource, submits a virgl command stream
+(surface/blend/DSA/rasterizer/framebuffer/viewport/scissor/CLEAR) with
+`SUBMIT_3D`, reads the pixels back with `TRANSFER_FROM_HOST_3D` and verifies
+the clear colour (64,127,191,255). Pass marker: `GPU_GL_SMOKE_PASS`.

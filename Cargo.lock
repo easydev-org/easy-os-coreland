@@ -152,6 +152,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpuprobe"
+version = "0.0.1"
+dependencies = [
+ "easy-svc",
+ "easyrt",
+]
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

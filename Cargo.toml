@@ -50,6 +50,7 @@ members = [
     "tests/archprobe",
     "tests/persistprobe",
     "tests/vmmprobe",
+    "tests/gpuprobe",
 ]
 
 [profile.release]

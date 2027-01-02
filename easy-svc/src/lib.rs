@@ -33,6 +33,7 @@ pub mod fs;
 pub mod fsd;
 pub mod net;
 pub mod display;
+pub mod gpu;
 pub mod platform;
 pub mod acpi;
 pub mod rng;

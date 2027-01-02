@@ -35,6 +35,15 @@ Still open before tagging (see `Develop.md` §5 / `docs/p0-p2-status.md`):
 
 ### Highlights
 
+- **3D GL device driver (`virtio-gpu-gl` / VIRGL)**: `virtio-gpud` now drives
+  the virtio-gpu control queue itself (`virtio-gpud/src/gpu.rs`), negotiates
+  `VIRTIO_GPU_F_VIRGL` on QEMU `virtio-gpu-gl-pci` (`-display egl-headless,gl=on`)
+  and serves the virgl 3D path over `IF_DISPLAY`: context creation, 3D
+  resource create/attach, `SUBMIT_3D` virgl command streams, host transfers
+  and DMA-backed read/write, alongside the existing 2D scanout. `easy-svc::gpu`
+  is the typed client; `tests/gpuprobe` + `tests/gpu_gl_smoke.sh` create a
+  real host GL context, render a `CLEAR` into a 32x32 RGBA render target and
+  verify the readback pixels (`64,127,191,255`) — `GPU_GL_SMOKE_PASS`.
 - Ring-4 coreland on the seL4 ABI (`easyrt` + `easy-abi`): `init` root task
   and capability broker, virtio device drivers, `stored` A/B store,
   `imagefsd`/`minixfsd`/`sqfsd`/`vfsd` filesystems, `netd` TCP/IP, `displayd`
@@ -60,3 +69,4 @@ Still open before tagging (see `Develop.md` §5 / `docs/p0-p2-status.md`):
 | `tests/persist_smoke.sh` | PERSIST_SMOKE_PASS |
 | `tests/q35_pci_smoke.sh` | Q35_PCI_PASS |
 | `tests/vmm_a64_smoke.sh` | VMM_A64_SMOKE_PASS |
+| `tests/gpu_gl_smoke.sh` (QEMU q35 + virtio-gpu-gl + egl-headless GL) | GPU_GL_SMOKE_PASS |
