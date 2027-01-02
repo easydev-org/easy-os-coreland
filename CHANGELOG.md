@@ -20,18 +20,26 @@ Done:
   `workflow_dispatch`.
 - docs refreshed (README/Develop/coreland.md/ctest.md) to match the current
   layout and test matrix.
+- 3D GL (VIRGL) driver, Venus (Vulkan) path and zero-copy hostmem blob access
+  (`OP_3D_BLOB_BAR`), each with a QEMU smoke (`GPU_GL_SMOKE_PASS`,
+  `GPU_VENUS_SMOKE_PASS`).
+- q35 `platformd` #PF fixed via the kernel `set_iopt_ios` fix (kernel `v0.0.1`
+  tag moved to `40185a9`; `Cargo.lock` updated).
+- `OP_CHMOD` for vfsd overlay modes is covered by `vfsprobe`
+  (`vfsprobe: chmod+statfs ok`).
+- q35 IOMMU domain × zone is covered by `zoneprobe` (`OP_BIND_DOMAIN` /
+  `OP_DESTROY_ZONE`, `domain active=3`).
 
 Still open before tagging (see `Develop.md` §5 / `docs/p0-p2-status.md`):
 - cross-reboot persistence: `minixfsd` default backend is a memory Frame, not
   `virtio-blkd`; `persist_smoke.sh` only covers sync/restore within one boot;
 - aarch64/riscv64 ring-3 coverage beyond `archprobe` (virtio drivers, netd,
   displayd);
-- q35 IOMMU domain × zone: "zone exit destroys domain" regression;
-- `OP_CHMOD` for vfsd overlay modes (issue #22 optional);
 - `reconfigure_boot_smoke.sh` needs the out-of-tree `unixulator` build, so it
   is not wired into CI;
 - GitHub Actions `regress.yml` must be dispatched on the release commit and
-  confirmed green before the tag.
+  confirmed green before the tag (last green dispatch: 2026-12-30, before the
+  GL/Venus/zero-copy commits).
 
 ### Highlights
 
