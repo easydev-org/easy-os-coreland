@@ -136,6 +136,10 @@ unsafe fn build_vm(n_pages: u64, code: [u8; 2]) -> Vm {
         w64(0, val);
         let _ = e::frame_unmap(frame);
     }
+    // seL4 decodeX86EPTPageMap: the EPT PML4 cap must be mapped (ASID
+    // assigned via ASIDPoolAssign, findEPTForASID resolves it) before frames
+    // can be mapped into it.
+    if caps::assign_asid(ept).is_err() { fail(b"asid"); }
     // EPT: code page at GPA 0, the rest of guest RAM identity at their PAs,
     // page tables identity at their PAs.
     if e::frame_map_ept(pages[0], ept, 0, e::CAP_READ_WRITE, 0).is_err() { fail(b"ept code"); }
@@ -146,7 +150,6 @@ unsafe fn build_vm(n_pages: u64, code: [u8; 2]) -> Vm {
         if e::frame_map_ept(frame, ept, p, e::CAP_READ_WRITE, 0).is_err() { fail(b"ept tables"); }
     }
     // EPT root on our TCB, VCPU object bound to our TCB.
-    if caps::assign_asid(ept).is_err() { fail(b"asid"); }
     if e::tcb_set_ept_root(e::SELF_TCB, ept).is_err() { fail(b"tcb ept root"); }
     let vcpu = retype(e::OT_X86_VCPU, 12);
     if e::vcpu_set_tcb(vcpu, e::SELF_TCB).is_err() { fail(b"vcpu set tcb"); }
